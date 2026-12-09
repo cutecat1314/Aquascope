@@ -1,0 +1,354 @@
+{
+  "version": 1,
+  "description": "Stable compatibility error names; independent of previous runtime source files",
+  "errors": [
+    {
+      "code": "abi_retired",
+      "retriable": false
+    },
+    {
+      "code": "breakpoint_expired",
+      "retriable": false
+    },
+    {
+      "code": "busy",
+      "retriable": true
+    },
+    {
+      "code": "capture_busy",
+      "retriable": false
+    },
+    {
+      "code": "capture_rejected",
+      "retriable": false
+    },
+    {
+      "code": "chunk_limit",
+      "retriable": false
+    },
+    {
+      "code": "client_certificate_expired",
+      "retriable": false
+    },
+    {
+      "code": "config_busy",
+      "retriable": false
+    },
+    {
+      "code": "config_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "config_write_failed",
+      "retriable": false
+    },
+    {
+      "code": "copy_limit",
+      "retriable": false
+    },
+    {
+      "code": "decoded_preview_limit",
+      "retriable": false
+    },
+    {
+      "code": "disk_error",
+      "retriable": false
+    },
+    {
+      "code": "draining",
+      "retriable": true
+    },
+    {
+      "code": "editor_busy",
+      "retriable": false
+    },
+    {
+      "code": "editor_closed",
+      "retriable": false
+    },
+    {
+      "code": "editor_file_limit",
+      "retriable": false
+    },
+    {
+      "code": "editor_operation_failed",
+      "retriable": false
+    },
+    {
+      "code": "editor_output_limit",
+      "retriable": false
+    },
+    {
+      "code": "editor_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "export_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "favorite_expired",
+      "retriable": false
+    },
+    {
+      "code": "feature_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "frame_expired",
+      "retriable": false
+    },
+    {
+      "code": "history_expired",
+      "retriable": false
+    },
+    {
+      "code": "invalid_argument",
+      "retriable": false
+    },
+    {
+      "code": "invalid_body_mode",
+      "retriable": false
+    },
+    {
+      "code": "invalid_capture_state",
+      "retriable": false
+    },
+    {
+      "code": "invalid_config_arguments",
+      "retriable": false
+    },
+    {
+      "code": "invalid_detail_arguments",
+      "retriable": false
+    },
+    {
+      "code": "invalid_detail_side",
+      "retriable": false
+    },
+    {
+      "code": "invalid_editor_arguments",
+      "retriable": false
+    },
+    {
+      "code": "invalid_editor_field",
+      "retriable": false
+    },
+    {
+      "code": "invalid_editor_fields",
+      "retriable": false
+    },
+    {
+      "code": "invalid_file_field",
+      "retriable": false
+    },
+    {
+      "code": "invalid_image",
+      "retriable": false
+    },
+    {
+      "code": "invalid_limit",
+      "retriable": false
+    },
+    {
+      "code": "invalid_request_id",
+      "retriable": false
+    },
+    {
+      "code": "invalid_section",
+      "retriable": false
+    },
+    {
+      "code": "invalid_structure_arguments",
+      "retriable": false
+    },
+    {
+      "code": "invalid_tool_arguments",
+      "retriable": false
+    },
+    {
+      "code": "javascript_busy",
+      "retriable": false
+    },
+    {
+      "code": "javascript_error",
+      "retriable": false
+    },
+    {
+      "code": "javascript_timeout",
+      "retriable": false
+    },
+    {
+      "code": "javascript_worker_failed",
+      "retriable": false
+    },
+    {
+      "code": "json_depth_limit",
+      "retriable": false
+    },
+    {
+      "code": "json_preview_limit",
+      "retriable": false
+    },
+    {
+      "code": "json_tree_limit",
+      "retriable": false
+    },
+    {
+      "code": "library_busy",
+      "retriable": false
+    },
+    {
+      "code": "message_expired",
+      "retriable": false
+    },
+    {
+      "code": "native_route_required",
+      "retriable": false
+    },
+    {
+      "code": "native_ui_disposed",
+      "retriable": false
+    },
+    {
+      "code": "navigation_busy",
+      "retriable": false
+    },
+    {
+      "code": "no_response",
+      "retriable": false
+    },
+    {
+      "code": "not_implemented",
+      "retriable": false
+    },
+    {
+      "code": "not_media",
+      "retriable": false
+    },
+    {
+      "code": "picker_already_active",
+      "retriable": false
+    },
+    {
+      "code": "port_in_use",
+      "retriable": true
+    },
+    {
+      "code": "qr_input_limit",
+      "retriable": false
+    },
+    {
+      "code": "remote_source_limit",
+      "retriable": false
+    },
+    {
+      "code": "replay_expired",
+      "retriable": false
+    },
+    {
+      "code": "request_expired",
+      "retriable": false
+    },
+    {
+      "code": "rollback_failed",
+      "retriable": false
+    },
+    {
+      "code": "rule_changed",
+      "retriable": false
+    },
+    {
+      "code": "rule_expired",
+      "retriable": false
+    },
+    {
+      "code": "rule_size_limit",
+      "retriable": false
+    },
+    {
+      "code": "rules_busy",
+      "retriable": false
+    },
+    {
+      "code": "session_expired",
+      "retriable": false
+    },
+    {
+      "code": "settings_busy",
+      "retriable": false
+    },
+    {
+      "code": "stale_handle",
+      "retriable": true
+    },
+    {
+      "code": "tool_input_limit",
+      "retriable": false
+    },
+    {
+      "code": "tool_output_limit",
+      "retriable": false
+    },
+    {
+      "code": "unknown_config",
+      "retriable": false
+    },
+    {
+      "code": "unknown_editor",
+      "retriable": false
+    },
+    {
+      "code": "unknown_editor_action",
+      "retriable": false
+    },
+    {
+      "code": "unknown_library_action",
+      "retriable": false
+    },
+    {
+      "code": "unknown_media_action",
+      "retriable": false
+    },
+    {
+      "code": "unknown_native_library",
+      "retriable": false
+    },
+    {
+      "code": "unknown_native_settings",
+      "retriable": false
+    },
+    {
+      "code": "unknown_remote_action",
+      "retriable": false
+    },
+    {
+      "code": "unknown_rule_action",
+      "retriable": false
+    },
+    {
+      "code": "unknown_rule_field",
+      "retriable": false
+    },
+    {
+      "code": "unknown_rules",
+      "retriable": false
+    },
+    {
+      "code": "unknown_settings_action",
+      "retriable": false
+    },
+    {
+      "code": "unknown_tool_operation",
+      "retriable": false
+    },
+    {
+      "code": "unsupported_preview_encoding",
+      "retriable": false
+    },
+    {
+      "code": "websocket_not_connected",
+      "retriable": false
+    }
+  ]
+}

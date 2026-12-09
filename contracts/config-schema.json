@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "file": "config.cnf",
+  "root": "ProxyConfigRoot",
+  "unknown_field_policy": "drop_unknown (native ConfigStore KnownKeys)",
+  "fields": [
+    {
+      "field": "port",
+      "type": "int",
+      "default": 9099,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 10
+      }
+    },
+    {
+      "field": "enableSsl",
+      "type": "bool",
+      "default": "raw == true",
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 10
+      }
+    },
+    {
+      "field": "startup",
+      "type": "bool",
+      "default": false,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 10
+      }
+    },
+    {
+      "field": "enableSystemProxy",
+      "type": "bool",
+      "default": true,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 11
+      }
+    },
+    {
+      "field": "enableDesktop",
+      "type": "bool",
+      "default": null,
+      "persist": false,
+      "unknown": "legacy-alias-for-enableSystemProxy",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 11
+      }
+    },
+    {
+      "field": "enableSocks5",
+      "type": "bool",
+      "default": true,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 11
+      }
+    },
+    {
+      "field": "proxyPassDomains",
+      "type": "string",
+      "default": "SystemProxy.proxyPassDomains",
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 12
+      }
+    },
+    {
+      "field": "externalProxy",
+      "type": "object|null",
+      "default": null,
+      "persist": true,
+      "unknown": "normalized-to-six-keys",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 12
+      }
+    },
+    {
+      "field": "appWhitelist",
+      "type": "string[]",
+      "default": [],
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 12
+      }
+    },
+    {
+      "field": "appWhitelistEnabled",
+      "type": "bool",
+      "default": true,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 13
+      }
+    },
+    {
+      "field": "appBlacklist",
+      "type": "string[]|null",
+      "default": null,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 13
+      }
+    },
+    {
+      "field": "historyCacheTime",
+      "type": "int",
+      "default": 0,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 13
+      }
+    },
+    {
+      "field": "enabledHttp2",
+      "type": "bool",
+      "default": false,
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 14
+      }
+    },
+    {
+      "field": "whitelist",
+      "type": "host-list",
+      "default": {
+        "list": [],
+        "enabled": false
+      },
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 14
+      }
+    },
+    {
+      "field": "blacklist",
+      "type": "host-list",
+      "default": {
+        "list": [
+          ".*.apple.com",
+          ".*.icloud.com"
+        ],
+        "enabled": true
+      },
+      "persist": true,
+      "unknown": "drop",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 14
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "limits": {
+    "input_bytes": 65536,
+    "output_bytes": 524288
+  },
+  "nondeterministic": [
+    "time.now"
+  ],
+  "results": {
+    "base64.decode": "aquascope-fixture",
+    "base64.encode": "YXF1YXNjb3BlLWZpeHR1cmU=",
+    "hash.md5": "41062c6c05a9a1d55ccd16c5cea69445",
+    "hash.sha256": "6c4110cfe0e4292b6cbbec6cad96158ae0825d61a7969e3732b8317b4df25f2d",
+    "hex.decode": "proxy",
+    "hex.encode": "70 72 6f 78 79",
+    "json.format": "{\n  \"b\": 1,\n  \"a\": [\n    2,\n    3\n  ]\n}",
+    "json.minify": "{\"a\":1,\"b\":[2,3]}",
+    "time.milliseconds": "2026-01-01T00:00:00.000Z",
+    "time.now": "<iso8601-utc>",
+    "time.seconds": "2026-01-01T00:00:00.000Z",
+    "url.decode": "a b/c?d=e&f",
+    "url.encode": "a%20b%2Fc%3Fd%3De%26f"
+  }
+}

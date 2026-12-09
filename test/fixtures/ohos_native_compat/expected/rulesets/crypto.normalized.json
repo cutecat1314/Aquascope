@@ -1,0 +1,1 @@
+{"enabled":true,"list":[{"name":"crypto-sample","urlPattern":"https://crypto.test/.*","field":"data","enabled":true,"config":{"key":"0011223344556677","iv":"","ivSource":"manual","ivPrefixLength":16,"mode":"ECB","padding":"PKCS7","keyLength":128}}]}

@@ -1,0 +1,9 @@
+{
+  "__unknown": "drop-me",
+  "enabled": true,
+  "host": "api.test",
+  "id": "hosts-sample",
+  "isFolder": false,
+  "parent": null,
+  "toAddress": "127.0.0.1"
+}

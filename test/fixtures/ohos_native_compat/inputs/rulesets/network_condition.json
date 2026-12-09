@@ -1,0 +1,1 @@
+{"enabled":false,"rules":[{"enabled":true,"url":"https://slow.test/*","profileId":"profile-1"}],"customProfiles":[{"id":"profile-1","name":"slow-3g","uploadKbps":384,"downloadKbps":384,"latencyMs":200,"packetLossPercent":0}]}

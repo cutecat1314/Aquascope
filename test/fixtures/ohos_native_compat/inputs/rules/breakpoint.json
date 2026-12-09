@@ -1,0 +1,9 @@
+{
+  "__unknown": "drop-me",
+  "enabled": true,
+  "interceptRequest": true,
+  "interceptResponse": true,
+  "method": "get",
+  "name": "breakpoint-sample",
+  "url": "^https://api.test/.*$"
+}

@@ -1,0 +1,140 @@
+{
+  "version": 2,
+  "sources": [
+    {
+      "path": "native-backend/src/runtime/router.cpp",
+      "sha256": "c1e7311e7324cc0e62f6155d2410e4249cd044da66b39fd67ce470b4567575c6"
+    },
+    {
+      "path": "native-backend/src/tools/features.cpp",
+      "sha256": "951632bf9197be070eba18d480b56fe23f2b34e3140b6b77bd41ad96d4e594ff"
+    },
+    {
+      "path": "native-backend/src/tools/tools.cpp",
+      "sha256": "35a4336b7dc1a00e2949fdbcb2c97bbe386f2a2fbba2007996bdb656736fe950"
+    },
+    {
+      "path": "native-backend/src/mcp/surface.cpp",
+      "sha256": "7bec334ade37c64392f044efd8b6b7d0d2d22bfb8e17904997384451519e6da7"
+    },
+    {
+      "path": "native-backend/src/core/core.cpp",
+      "sha256": "c2580130ae64ec317b56a12b7e4737909561ecc449221d6d1d2e3f14c4d9d98a"
+    },
+    {
+      "path": "ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets",
+      "sha256": "626d945adb4e84317ef20ece4d89cface15227e552cbb4bafb4abf6829bc214a"
+    },
+    {
+      "path": "contracts/baseline/ui-errors.json",
+      "sha256": "43e31748e3445620d13f2ae186f94df7fbf7ed25962f919c3475e5bb0c4c6607"
+    }
+  ],
+  "count": 13,
+  "operations": [
+    {
+      "operation": "json.format",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 463
+    },
+    {
+      "operation": "json.minify",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 463
+    },
+    {
+      "operation": "url.encode",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 475
+    },
+    {
+      "operation": "url.decode",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 477
+    },
+    {
+      "operation": "base64.encode",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 482
+    },
+    {
+      "operation": "base64.decode",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 484
+    },
+    {
+      "operation": "hex.encode",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 502
+    },
+    {
+      "operation": "hex.decode",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 504
+    },
+    {
+      "operation": "hash.md5",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 516
+    },
+    {
+      "operation": "hash.sha256",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 518
+    },
+    {
+      "operation": "time.seconds",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 520
+    },
+    {
+      "operation": "time.milliseconds",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 520
+    },
+    {
+      "operation": "time.now",
+      "input_bytes_limit": 65536,
+      "output_bytes_limit": 524288,
+      "input_encoding": "utf8",
+      "output_encoding": "utf8",
+      "line": 532
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "active_capture_must_not_trim": true,
+  "favorite_trim": {
+    "max_frames": 200,
+    "max_payload_bytes": 1048576
+  },
+  "input_message_count": 250
+}

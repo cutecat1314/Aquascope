@@ -1,0 +1,862 @@
+#include "native_backend.h"
+
+#include <openssl/rand.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <regex>
+
+#include "../common/match.h"
+#include "../export/exporter.h"
+#include "../storage/atomic_file.h"
+#include "../storage/config_store.h"
+#include "../storage/sha256.h"
+#include "json_helpers.h"
+#include "write_coordinator.h"
+
+namespace aquascope::runtime {
+namespace {
+json::Value EmptyRules() {
+  auto doc = json::Value::Object();
+  doc.Set("enabled", json::Value::Bool(false));
+  doc.Set("list", json::Value::Array());
+  return doc;
+}
+void Erase(json::Value* v, const std::string& key) {
+  auto& rows = v->object;
+  rows.erase(std::remove_if(rows.begin(), rows.end(),
+                            [&](const auto& row) { return row.first == key; }),
+             rows.end());
+}
+std::string Token() {
+  unsigned char bytes[24];
+  if (RAND_bytes(bytes, sizeof(bytes)) != 1)
+    throw std::runtime_error("secure_random_failed");
+  const char* hex = "0123456789abcdef";
+  std::string text;
+  for (auto byte : bytes) {
+    text += hex[byte >> 4];
+    text += hex[byte & 15];
+  }
+  return text;
+}
+const std::vector<std::string> names = {
+    "hosts", "map",         "rewrite",           "breakpoint", "script",
+    "block", "environment", "network_condition", "crypto"};
+}  // namespace
+struct NativeBackend::LeaseSet {
+  WriteCoordinator owner;
+  std::vector<WriteLease> held;
+  uint64_t epoch = 1;
+  explicit LeaseSet(const std::string& root)
+      : owner(root + "/.native-ownership") {
+    owner.RecoverStaleLocks();
+    for (int index = 0; index < 8; ++index)
+      epoch = std::max(
+          epoch, owner.CurrentEpoch(static_cast<ResourceGroup>(index)) + 1);
+    try {
+      for (int index = 0; index < 8; ++index) {
+        auto lease = owner.Acquire(static_cast<ResourceGroup>(index), epoch);
+        if (!lease.ok) throw std::runtime_error(lease.error);
+        held.push_back(lease);
+      }
+    } catch (...) {
+      for (const auto& lease : held) owner.Release(lease);
+      throw;
+    }
+  }
+  ~LeaseSet() {
+    for (const auto& lease : held) owner.Release(lease);
+  }
+};
+
+json::Value NativeBackend::ReadDocument(const std::string& path,
+                                        const json::Value& fallback) const {
+  std::string text;
+  if (!storage::ReadFileBytes(path, &text) ||
+      text.find_first_not_of(" \t\r\n") == std::string::npos)
+    return fallback;
+  json::Value doc;
+  if (!json::Parse(text, &doc).ok)
+    throw std::runtime_error("invalid_persisted_json:" +
+                             std::filesystem::path(path).filename().string());
+  return doc;
+}
+std::string NativeBackend::RulePath(const std::string& name) const {
+  std::string file = name;
+  if (name == "environment")
+    file = "environments";
+  else if (name != "hosts" && name != "script" && name != "network_condition")
+    file = "request_" + name;
+  return root_ +
+         ((name == "rewrite" || name == "crypto") ? "/.aquascope/" : "/") +
+         file + ".json";
+}
+NativeBackend::NativeBackend(std::string root, std::string ca_directory)
+    : root_(std::move(root)),
+      ca_directory_(std::move(ca_directory)),
+      leases_(std::make_unique<LeaseSet>(root_)),
+      upstream_ca_pem_(
+          Text(ReadDocument(root_ + "/ui_config.json", json::Value::Object()),
+               "nativeUpstreamCaPem")),
+      engine_(root_, &chain_),
+      bodies_(root_ + "/bodies", 64u * 1024u * 1024u),
+      index_(&bodies_),
+      history_(root_, root_ + "/history"),
+      capture_(&bodies_, &index_, &chain_) {
+  std::error_code ec;
+  std::filesystem::create_directories(root_ + "/.aquascope", ec);
+  if (ec) throw std::runtime_error("support_root_write_failed");
+  std::filesystem::create_directories(root_ + "/exports", ec);
+  auto recovery = storage::RecoverTransactions(root_ + "/.native-transactions");
+  if (recovery.failed_state)
+    throw std::runtime_error("transaction_recovery_failed");
+  auto defaults = json::Value::Object();
+  defaults.Set("enableSsl", json::Value::Bool(true));
+  defaults.Set("port", json::Value::Integer(9099));
+  config_ = ReadDocument(root_ + "/.aquascope/config.cnf", defaults);
+  auto loaded = storage::LoadConfig(json::Serialize(config_),
+                                    {false, "localhost,127.0.0.1"});
+  if (loaded.status != storage::ConfigLoadStatus::kOk)
+    throw std::runtime_error("invalid_proxy_config");
+  config_ = loaded.normalized;
+  preferences_ = ReadDocument(root_ + "/ui_config.json", json::Value::Object());
+  // Keep presentation defaults in the manager that serves and persists edits.
+  for (const auto& entry : std::vector<std::pair<std::string, json::Value>>{
+           {"theme", json::Value::String("system")}, {"locale", json::Value::String("")},
+           {"accent", json::Value::String("#FF4A6CF7")}, {"bottomNavigation", json::Value::Bool(true)},
+           {"clearConfirm", json::Value::Bool(true)}})
+    if (!preferences_.Find(entry.first)) preferences_.Set(entry.first, entry.second);
+  if (const auto* saved = preferences_.Find("nativeReplay");
+      saved && saved->IsArray()) {
+    std::vector<tools::ReplayEntry> entries;
+    for (const auto& item : saved->array) {
+      tools::ReplayEntry entry;
+      entry.id = static_cast<uint64_t>(Number(item, "id"));
+      entry.name = Text(item, "name");
+      entry.spec.url = Text(item, "url");
+      entry.spec.method = Text(item, "method", "GET");
+      entry.spec.body = Text(item, "body");
+      entry.spec.ca_directory = ca_directory_;
+      entry.spec.ca_pem = upstream_ca_pem_;
+      if (const auto* headers = item.Find("headers");
+          headers && headers->IsArray())
+        for (const auto& header : headers->array)
+          entry.spec.headers.push_back(
+              {Text(header, "name"), Text(header, "value")});
+      if (entry.id) entries.push_back(std::move(entry));
+    }
+    replay_.Restore(std::move(entries));
+  }
+  std::string error;
+  bool ca_exists = std::filesystem::exists(root_ + "/ca.crt") ||
+                   std::filesystem::exists(root_ + "/ca_key.pem");
+  if (ca_exists) {
+    if (!authority_.LoadFromFiles(root_ + "/ca.crt", root_ + "/ca_key.pem",
+                                  &error))
+      throw std::runtime_error("invalid_existing_ca");
+  } else {
+    tls::CertificateMaterial material;
+    if (!authority_.Generate(&error) || !authority_.ExportMaterial(&material, &error))
+      throw std::runtime_error("ca_generation_failed");
+    CommitCertificate(material, false);
+  }
+  version_.store(static_cast<uint64_t>(
+      Number(ReadDocument(root_ + "/.native-state.json", json::Value::Object()),
+             "version", 1)));
+  const auto recovered_bodies = bodies_.Recover();
+  if (!recovered_bodies.ok) throw std::runtime_error("body_recovery_failed");
+  recovered_corrupt_bodies_ = recovered_bodies.corrupted;
+  if (std::filesystem::exists(root_ + "/favorites.json")) {
+    if (!favorites_.Load(root_ + "/favorites.json", &error))
+      throw std::runtime_error("favorites_load_failed");
+  }
+  LoadRules();
+  reports_ = std::make_unique<interceptors::ReportQueue>(
+      32, 2000, [this](const std::string& payload, uint32_t timeout) {
+        auto servers =
+            ReadDocument(root_ + "/report_servers.json", json::Value::Array());
+        bool ok = true;
+        if (servers.IsArray())
+          for (const auto& server : servers.array) {
+            if (!Boolean(server, "enabled", true)) continue;
+            auto url = Text(server, "serverUrl");
+            if (interceptors::ReportQueue::IsSelfTarget(url, capture_.port()))
+              continue;
+            tools::HttpSpec request;
+            request.method = "POST";
+            request.url = url;
+            request.body = payload;
+            request.timeout_ms = timeout;
+            request.ca_directory = ca_directory_;
+            request.headers.push_back({"Content-Type", "application/json"});
+            ok = tools::ExecuteHttp(request).ok && ok;
+          }
+        return ok;
+      });
+  engine_.SetReport(
+      [this](const std::string& payload) { reports_->Enqueue(payload); });
+  engine_.SetFetch([this](const std::string& url) {
+    tools::HttpSpec spec;
+    spec.url = url;
+    spec.timeout_ms = 1500;
+    spec.ca_directory = ca_directory_;
+    spec.ca_pem = upstream_ca_pem_;
+    auto result = tools::ExecuteHttp(spec);
+    if (!result.ok) throw std::runtime_error(result.error);
+    script::FetchResponse out;
+    out.status_code = result.status;
+    out.body = std::move(result.body);
+    for (const auto& header : result.headers)
+      out.headers[header.name] = header.value;
+    return out;
+  });
+  if (!engine_.Apply(documents_, version_, &error))
+    throw std::runtime_error(error);
+  ConfigureProtocol();
+  capture_.OnFinished([this](uint64_t id) { PersistCapture(id); });
+  capture_.SetCapturing(false);
+  AppServicePorts ports;
+  ports.set_capture = [this](bool enabled) { return SetCapture(enabled); };
+  ports.clear_capture = [this] {
+    capture_.Clear();
+    return true;
+  };
+  ports.snapshot = [this] { return Snapshot(); };
+  ports.config = [this] { return Config(); };
+  ports.set_config = [this](const std::string& id, bool value) {
+    return SetConfig(id, value);
+  };
+  ports.editor = [this](const std::string& payload) { return Editor(payload); };
+  ports.copy_text = [this](const std::string& value) {
+    clipboard_ = value;
+    return true;
+  };
+  ports.save_file = [this](const std::string& name, const std::string& data) {
+    if (name.find_first_of("/\\") != std::string::npos || name == "..")
+      return false;
+    return storage::AtomicWriteFile(root_ + "/exports/" + name, data, false)
+        .ok();
+  };
+  ports.save_bytes = ports.save_file;
+  ports.interaction_begin = [] {};
+  ports.interaction_end = [] {};
+  services_ = std::make_unique<AppServices>(&bodies_, &index_, &history_,
+                                            &favorites_, &replay_, ports);
+  services_->SetStrictPorts(true);
+  mcp_context_.index = &index_;
+  mcp_context_.bodies = &bodies_;
+  mcp_context_.history = &history_;
+  mcp_context_.favorites = &favorites_;
+  mcp_context_.replay = &replay_;
+  mcp_context_.rules = &mcp_rules_;
+  mcp_context_.app = services_.get();
+  mcp_context_.ca_directory = ca_directory_;
+  mcp_context_.ca_pem = upstream_ca_pem_;
+  mcp_context_.proxy_status = [this] { return Snapshot(); };
+  mcp_context_.invoke = [this](const std::string& name,
+                               const std::string& arguments) {
+    return CallMcp(name, arguments);
+  };
+  mcp_context_.audit = [this](const std::string& name, bool ok) {
+    Audit(name, ok);
+  };
+  mcp_context_.runtime_action = [this](const std::string& name,
+                                       const std::string& arguments) {
+    auto args = Parse(arguments);
+    mcp::McpCallResult result;
+    result.ok = true;
+    if (name == "toggle_recording" || name == "set_system_proxy")
+      result.ok = PlatformCapture(
+          Boolean(args, "enabled", !capture_.capturing()), &result.error);
+    else if (name == "enable_ssl_proxying")
+      result.ok = !SetConfig("https", Boolean(args, "enabled", true)).empty();
+    else if (name == "get_certificate_status") {
+      auto status = json::Value::Object();
+      status.Set("available", json::Value::Bool(authority_.Valid()));
+      status.Set("sha256", json::Value::String(authority_.CaSha256()));
+      result.result_json = json::Serialize(status);
+      return result;
+    } else if (name == "get_ssl_proxying_list") {
+      result.result_json = json::Serialize(config_);
+      return result;
+    } else {
+      result.ok = false;
+      result.error = "system_proxy_is_vpn_managed";
+    }
+    result.result_json = Snapshot();
+    return result;
+  };
+  SyncMcpRules();
+  auto* mcp_settings = preferences_.Find("nativeMcp");
+  if (mcp_settings && Boolean(*mcp_settings, "enabled") && !StartMcp())
+    throw std::runtime_error("mcp_start_failed");
+}
+NativeBackend::~NativeBackend() { Stop(); }
+void NativeBackend::LoadRules() {
+  documents_ = json::Value::Object();
+  for (const auto& name : names)
+    documents_.Set(name, ReadDocument(RulePath(name), EmptyRules()));
+}
+void NativeBackend::ConfigureProtocol() {
+  ProtocolOptions options;
+  options.authority = &authority_;
+  options.epoch = static_cast<uint32_t>(leases_->epoch);
+  options.enable_ssl = Boolean(config_, "enableSsl");
+  options.http2 = Boolean(config_, "enabledHttp2");
+  options.upstream_ca_directory = ca_directory_;
+  options.upstream_ca_pem = upstream_ca_pem_;
+  auto certificates =
+      ReadDocument(root_ + "/client_certificates.json", json::Value::Object());
+  options.client_certificates = std::make_shared<tls::ClientCertMatcher>();
+  if (Boolean(certificates, "enabled", true))
+    for (const auto& item : Items(certificates)) {
+      if (!Boolean(item, "enabled", true)) continue;
+      auto id = Text(item, "id");
+      if (id.empty() ||
+          id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu"
+                               "vwxyz0123456789._-") != std::string::npos ||
+          id == "..")
+        throw std::runtime_error("invalid_client_certificate_id");
+      std::string cert, key;
+      if (!storage::ReadFileBytes(root_ + "/client_certificates/" + id + ".crt",
+                                  &cert) ||
+          !storage::ReadFileBytes(root_ + "/client_certificates/" + id + ".key",
+                                  &key))
+        throw std::runtime_error("client_certificate_files_missing");
+      auto imported = tls::ImportPem(cert, key);
+      if (imported.status != tls::ClientCertStatus::kOk)
+        throw std::runtime_error("client_certificate_invalid");
+      auto domains = item.Find("domains");
+      if (!domains) domains = item.Find("hosts");
+      if (domains && domains->IsArray())
+        for (const auto& domain : domains->array)
+          options.client_certificates->Add(domain.AsString(""),
+                                           imported.certificate);
+      else if (!Text(item, "host").empty())
+        options.client_certificates->Add(Text(item, "host"),
+                                         imported.certificate);
+    }
+  auto config = config_;
+  options.decrypt_host = [config](const std::string& host) {
+    for (const auto& name : {"whitelist", "blacklist"}) {
+      const auto* list = config.Find(name);
+      if (!list || !Boolean(*list, "enabled")) continue;
+      bool match = false;
+      for (const auto& item : Items(*list))
+        match = match || common::MatchHost(item.AsString(""), host).matched;
+      if (std::string(name) == "whitelist" && !match) return false;
+      if (std::string(name) == "blacklist" && match) return false;
+    }
+    return true;
+  };
+  options.connect = [this, config](const std::string& host, uint16_t port,
+                                   std::string* error) {
+    if (net::IsSelfEndpoint(host, port, capture_.port())) {
+      *error = "proxy_loop";
+      return std::unique_ptr<net::Stream>{};
+    }
+    const auto* proxy = config.Find("externalProxy");
+    if (proxy && proxy->IsObject() && Boolean(*proxy, "enabled", true) &&
+        !Text(*proxy, "host").empty()) {
+      auto stream = net::Stream::Connect(
+          Text(*proxy, "host"), static_cast<uint16_t>(Number(*proxy, "port")),
+          error);
+      if (!stream) return stream;
+      auto status =
+          Text(*proxy, "type") == "socks5"
+              ? net::ConnectViaSocks5(stream->socket(), host, port,
+                                      Text(*proxy, "username"),
+                                      Text(*proxy, "password"), error)
+              : net::ConnectViaHttpProxy(stream->socket(), host, port,
+                                         Text(*proxy, "username"),
+                                         Text(*proxy, "password"), error);
+      if (status != net::UpstreamStatus::kOk)
+        return std::unique_ptr<net::Stream>{};
+      return stream;
+    }
+    return net::Stream::Connect(host, port, error);
+  };
+  capture_.Configure(std::move(options));
+}
+void NativeBackend::PersistCapture(uint64_t id) {
+  query::RecordSummary summary;
+  if (index_.Find(id, &summary) != query::QueryStatus::kOk) return;
+  std::lock_guard<std::mutex> guard(history_mutex_);
+  std::string error;
+  capture::HistoryIndex index;
+  if (!history_.LoadIndex(&index, &error)) {
+    history_error_ = error;
+    return;
+  }
+  if (history_path_.empty())
+    history_path_ =
+        root_ + "/history/native-" + std::to_string(NowMs()) + ".har";
+  std::error_code code;
+  std::filesystem::create_directories(root_ + "/history", code);
+  std::FILE* file = std::fopen(history_path_.c_str(), "ab");
+  if (!file) {
+    history_error_ = "history_open_failed";
+    return;
+  }
+  auto result = exporting::WriteHarRecord(file, summary, &bodies_);
+  bool flushed = std::fflush(file) == 0;
+  std::fclose(file);
+  if (!result.ok() || !flushed) {
+    history_error_ = result.ok() ? "history_flush_failed" : result.error;
+    return;
+  }
+  auto found = std::find_if(
+      index.entries.begin(), index.entries.end(),
+      [&](const auto& entry) { return entry.path == history_path_; });
+  if (found == index.entries.end()) {
+    capture::HistoryEntry entry;
+    entry.path = history_path_;
+    entry.create_time_ms = NowMs();
+    entry.name = capture::HistoryCoordinator::TimeName(entry.create_time_ms);
+    index.entries.push_back(entry);
+    found = index.entries.end() - 1;
+  }
+  ++found->request_length;
+  found->file_size =
+      static_cast<int64_t>(std::filesystem::file_size(history_path_, code));
+  if (!history_.CommitIndex(&index, &error)) history_error_ = error;
+}
+std::string NativeBackend::Snapshot() {
+  auto value = Parse(capture_.Snapshot());
+  value.Set("recoveredCorruptBodies",
+            json::Value::Integer(recovered_corrupt_bodies_));
+  {
+    std::unique_lock<std::mutex> guard(history_mutex_, std::try_to_lock);
+    if (guard.owns_lock() && !history_error_.empty())
+      value.Set("error", json::Value::String(history_error_));
+  }
+  {
+    std::lock_guard<std::recursive_mutex> lock(control_);
+    if (!capture_.listening())
+      value.Set("port", json::Value::Integer(std::max<int64_t>(
+                            1, Number(config_, "port", 9099))));
+    value.Set("confirmClear",
+              json::Value::Bool(Boolean(preferences_, "clearConfirm", true)));
+    auto presentation = json::Value::Object();
+    auto theme = Text(preferences_, "theme", "system");
+    if (theme != "system" && theme != "light" && theme != "dark") theme = "system";
+    auto locale = Text(preferences_, "locale");
+    if (locale.size() > 35) locale.clear();
+    auto accent = Text(preferences_, "accent", "#FF4A6CF7");
+    static const std::regex color("^#[0-9a-fA-F]{8}$");
+    if (!std::regex_match(accent, color)) accent = "#FF4A6CF7";
+    presentation.Set("theme", json::Value::String(theme));
+    presentation.Set("locale", json::Value::String(locale));
+    presentation.Set("accent", json::Value::String(accent));
+    presentation.Set("bottomNavigation", json::Value::Bool(Boolean(preferences_, "bottomNavigation", true)));
+    presentation.Set("pausedCount", json::Value::Integer(engine_.pauses().Pending().size()));
+    value.Set("presentation", presentation);
+  }
+  std::lock_guard<std::mutex> lock(platform_mutex_);
+  if (platform_bound_) {
+    value.Set("running",
+              json::Value::Bool(vpn_running_ && capture_.capturing()));
+    if (platform_request_ > platform_receipt_) {
+      auto command = json::Value::Object();
+      command.Set("id", json::Value::Integer(platform_request_));
+      command.Set("enabled", json::Value::Bool(platform_enabled_));
+      value.Set("platformCommand", command);
+    }
+  }
+  return json::Serialize(value);
+}
+bool NativeBackend::PlatformCapture(bool enabled, std::string* error) {
+  std::unique_lock<std::mutex> lock(platform_mutex_);
+  if (!platform_bound_) {
+    lock.unlock();
+    return SetCapture(enabled);
+  }
+  if (closed_.load()) {
+    *error = "runtime_closed";
+    return false;
+  }
+  if (platform_request_ > platform_receipt_) {
+    *error = "platform_operation_busy";
+    return false;
+  }
+  const auto request = ++platform_request_;
+  platform_enabled_ = enabled;
+  platform_error_.clear();
+  if (!platform_changed_.wait_for(lock, std::chrono::seconds(30), [&] {
+        return closed_.load() || platform_receipt_ >= request;
+      })) {
+    platform_receipt_ = request;
+    *error = "platform_operation_timeout";
+    return false;
+  }
+  if (closed_.load()) {
+    *error = "runtime_closed";
+    return false;
+  }
+  *error = platform_error_;
+  if (error->empty() && vpn_running_ != enabled) *error = "vpn_state_mismatch";
+  return error->empty();
+}
+bool NativeBackend::SetCapture(bool enabled) {
+  if (closed_.load()) return false;
+  std::lock_guard<std::recursive_mutex> lock(control_);
+  if (enabled && !capture_.listening()) {
+    engine_.pauses().Restart();
+    std::string error;
+    if (!capture_.Start(static_cast<uint16_t>(Number(config_, "port", 9099)),
+                        &error))
+      return false;
+  }
+  if (!enabled)
+    engine_.pauses().StopCapture();
+  else
+    engine_.pauses().Restart();
+  capture_.SetCapturing(enabled);
+  return true;
+}
+void NativeBackend::Stop() {
+  if (closed_.exchange(true)) return;
+  {
+    std::lock_guard<std::recursive_mutex> barrier(control_);
+  }
+  platform_changed_.notify_all();
+  engine_.pauses().StopCapture();
+  mcp_.Stop();
+  capture_.Stop();
+  if (reports_) reports_->Stop();
+}
+std::string NativeBackend::Config() {
+  std::lock_guard<std::recursive_mutex> lock(control_);
+  auto result = json::Value::Object();
+  result.Set("version", json::Value::Integer(1));
+  result.Set("port", json::Value::Integer(Number(config_, "port", 9099)));
+  result.Set("https", json::Value::Bool(Boolean(config_, "enableSsl")));
+  result.Set("theme",
+             json::Value::String(Text(preferences_, "theme", "system")));
+  result.Set("locale", json::Value::String(Text(preferences_, "locale")));
+  result.Set("clearConfirm",
+             json::Value::Bool(Boolean(preferences_, "clearConfirm", true)));
+  auto rules = json::Value::Array();
+  for (const auto& id :
+       {"block", "rewrite", "map", "crypto", "scripts", "breakpoint"}) {
+    auto key = std::string(id) == "scripts" ? "script" : id;
+    const auto* doc = documents_.Find(key);
+    auto rule = json::Value::Object();
+    rule.Set("id", json::Value::String(id));
+    rule.Set("enabled", json::Value::Bool(doc && Boolean(*doc, "enabled")));
+    rule.Set("count", json::Value::Integer(doc ? Items(*doc).size() : 0));
+    rules.Push(rule);
+  }
+  result.Set("rules", rules);
+  auto vpn = json::Value::Object();
+  vpn.Set("proxyHost", json::Value::String("127.0.0.1"));
+  vpn.Set("proxyPort",
+          json::Value::Integer(capture_.listening()
+                                   ? capture_.port()
+                                   : Number(config_, "port", 9099)));
+  auto empty = json::Value::Array();
+  auto allow = config_.Find("appWhitelist"),
+       deny = config_.Find("appBlacklist");
+  const bool whitelist = Boolean(config_, "appWhitelistEnabled");
+  vpn.Set("allowApps", whitelist && allow && allow->IsArray() ? *allow : empty);
+  vpn.Set("disallowApps",
+          !whitelist && deny && deny->IsArray() ? *deny : empty);
+  auto domains = json::Value::Array();
+  auto pass = Text(config_, "proxyPassDomains");
+  std::istringstream input(pass);
+  std::string domain;
+  while (std::getline(input, domain, ','))
+    if (!domain.empty()) domains.Push(json::Value::String(domain));
+  vpn.Set("proxyPassDomains", domains);
+  result.Set("vpn", vpn);
+  return json::Serialize(result);
+}
+std::string NativeBackend::SetConfig(const std::string& id, bool enabled) {
+  std::lock_guard<std::recursive_mutex> lock(control_);
+  auto key = id == "scripts" ? "script" : id;
+  if (documents_.Find(key)) {
+    auto candidate = documents_;
+    candidate.Find(key)->Set("enabled", json::Value::Bool(enabled));
+    std::string error;
+    if (!CommitDocuments(candidate, &error)) return "";
+  } else if (id == "https") {
+    auto before = config_;
+    config_.Set("enableSsl", json::Value::Bool(enabled));
+    std::string error;
+    if (!CommitDocuments(documents_, &error)) {
+      config_ = before;
+      return "";
+    }
+  } else if (id == "clearConfirm") {
+    preferences_.Set("clearConfirm", json::Value::Bool(enabled));
+    SavePreferences();
+  } else
+    return "";
+  return Config();
+}
+
+bool NativeBackend::CommitDocuments(const json::Value& source,
+                                    std::string* error) {
+  std::lock_guard<std::recursive_mutex> lock(control_);
+  if (closed_.load()) {
+    *error = "runtime_closed";
+    return false;
+  }
+  auto candidate = source;
+  std::vector<storage::TxEntry> entries;
+  for (const auto& kind : names) {
+    auto* doc = candidate.Find(kind);
+    if (!doc || !doc->IsObject()) {
+      *error = "invalid_rule_document";
+      return false;
+    }
+    auto list = json::Value::Array();
+    for (auto item : Items(*doc)) {
+      std::string content, path, key;
+      if (kind == "map" && item.Find("item")) {
+        content = json::Serialize(*item.Find("item"));
+        path = "request_map/" + crypto::Sha256Hex(content) + ".json";
+        key = "itemPath";
+      }
+      if (kind == "rewrite" && item.Find("items")) {
+        content = json::Serialize(*item.Find("items"));
+        path = ".aquascope/rewrite/" + crypto::Sha256Hex(content) + ".json";
+        key = "rewritePath";
+      }
+      if (kind == "script" && item.Find("script")) {
+        content = Text(item, "script");
+        path = "scripts/" + crypto::Sha256Hex(content) + ".js";
+        key = "scriptPath";
+      }
+      if (!key.empty()) {
+        entries.push_back({root_ + "/" + path, content});
+        item.Set(key, json::Value::String(kind == "rewrite" ? path.substr(10)
+                                                            : path));
+        Erase(&item, kind == "map"       ? "item"
+                     : kind == "rewrite" ? "items"
+                                         : "script");
+      }
+      list.Push(item);
+    }
+    doc->Set("list", list);
+    Erase(doc, "rules");
+    entries.push_back({RulePath(kind), json::Serialize(*doc)});
+  }
+  auto receipt = json::Value::Object();
+  receipt.Set("version",
+              json::Value::Integer(static_cast<int64_t>(version_.load() + 1)));
+  entries.push_back({root_ + "/.native-state.json", json::Serialize(receipt)});
+  entries.push_back(
+      {root_ + "/.aquascope/config.cnf", json::Serialize(config_)});
+  // Validate using the candidate's inline values before publishing anything.
+  interceptors::InterceptorChain validation;
+  RuleEngine validator(root_, &validation);
+  if (!validator.Apply(source, version_ + 1, error)) return false;
+  const auto tx =
+      "rules-" + std::to_string(NowMs()) + "-" + std::to_string(version_ + 1);
+  for (const auto& entry : entries) {
+    std::error_code code;
+    std::filesystem::create_directories(
+        std::filesystem::path(entry.target_path).parent_path(), code);
+    if (code) {
+      *error = "rule_directory_create_failed";
+      return false;
+    }
+  }
+  auto prepared = storage::PrepareTransaction(root_ + "/.native-transactions",
+                                              tx, version_, entries);
+  if (prepared.status != storage::TxStatus::kOk) {
+    *error = prepared.error;
+    return false;
+  }
+  auto committed =
+      storage::CommitTransaction(root_ + "/.native-transactions", tx);
+  if (committed.status != storage::TxStatus::kOk) {
+    auto rollback =
+        storage::RollbackTransaction(root_ + "/.native-transactions", tx);
+    *error = rollback.status == storage::TxStatus::kOk ? committed.error
+                                                       : "rollback_failed";
+    return false;
+  }
+  if (!engine_.Apply(candidate, version_ + 1, error)) return false;
+  documents_ = std::move(candidate);
+  ++version_;
+  ConfigureProtocol();
+  SyncMcpRules();
+  return true;
+}
+void NativeBackend::SyncMcpRules() {
+  auto state = mcp_rules_.State();
+  for (const auto& name : {"block", "breakpoint", "map", "rewrite", "script"}) {
+    auto doc = *documents_.Find(name);
+    auto list = json::Value::Array();
+    for (auto item : Items(doc)) {
+      std::string sidecar =
+          Text(item, std::string(name) == "map"       ? "itemPath"
+                     : std::string(name) == "rewrite" ? "rewritePath"
+                                                      : "scriptPath");
+      if (!sidecar.empty()) {
+        auto path = std::string(name) == "rewrite"
+                        ? root_ + "/.aquascope/" + sidecar
+                        : root_ + "/" + sidecar;
+        std::string data;
+        if (storage::ReadFileBytes(path, &data)) {
+          if (std::string(name) == "script")
+            item.Set("script", json::Value::String(data));
+          else {
+            json::Value value;
+            if (json::Parse(data, &value).ok)
+              item.Set(std::string(name) == "map" ? "item" : "items", value);
+          }
+        }
+      }
+      list.Push(item);
+    }
+    doc.Set("rules", list);
+    Erase(&doc, "list");
+    state.Set(name, doc);
+  }
+  auto filters = json::Value::Object();
+  for (const auto* name : {"whitelist", "blacklist"}) {
+    auto* existing = config_.Find(name);
+    auto filter = existing ? *existing : json::Value::Object();
+    auto values = json::Value::Array();
+    for (const auto& item : Items(filter)) values.Push(item);
+    filter.Set("patterns", values);
+    Erase(&filter, "list");
+    filters.Set(name, filter);
+  }
+  state.Set("host_filters", filters);
+  mcp_rules_.LoadState(state);
+}
+mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
+                                          const std::string& arguments) {
+  if (name == "toggle_recording" || name == "set_system_proxy" ||
+      name == "send_request" || name == "replay_flow" ||
+      name == "get_proxy_status" || name == "list_flows" ||
+      name == "search_flows" || name == "get_flow_detail" ||
+      name == "get_flow_body" || name == "get_flow_messages" ||
+      name == "generate_code")
+    return mcp::DispatchTool(name, arguments, mcp_context_);
+  std::lock_guard<std::recursive_mutex> lock(control_);
+  if (closed_.load()) {
+    mcp::McpCallResult result;
+    result.error = "runtime_closed";
+    return result;
+  }
+  auto before = mcp_rules_.State();
+  auto config_before = config_;
+  auto favorites_before = favorites_;
+  auto result = mcp::DispatchTool(name, arguments, mcp_context_);
+  auto after = mcp_rules_.State();
+  if (result.ok && json::Serialize(before) != json::Serialize(after)) {
+    auto candidate = documents_;
+    for (const auto& kind : {"block", "breakpoint", "map", "rewrite", "script"})
+      candidate.Set(kind, *after.Find(kind));
+    const auto* filters = after.Find("host_filters");
+    if (filters)
+      for (const auto& pair : filters->object) {
+        auto value = pair.second;
+        const auto* patterns = value.Find("patterns");
+        value.Set("list", patterns ? *patterns : json::Value::Array());
+        Erase(&value, "patterns");
+        config_.Set(pair.first, value);
+      }
+    std::string error;
+    if (!CommitDocuments(candidate, &error)) {
+      config_ = config_before;
+      mcp_rules_.LoadState(before);
+      result.ok = false;
+      result.error = error;
+    }
+  }
+  if (result.ok && name == "add_favorite") {
+    std::string error;
+    if (!favorites_.Save(root_ + "/favorites.json", &error)) {
+      favorites_ = std::move(favorites_before);
+      result.ok = false;
+      result.error = error;
+    }
+  }
+  return result;
+}
+void NativeBackend::SavePreferences() {
+  if (closed_.load()) throw std::runtime_error("runtime_closed");
+  if (!storage::AtomicWriteFile(root_ + "/ui_config.json",
+                                json::Serialize(preferences_), false)
+           .ok())
+    throw std::runtime_error("preference_write_failed");
+}
+bool NativeBackend::StartMcp() {
+  if (closed_.load()) return false;
+  auto* settings = preferences_.Find("nativeMcp");
+  if (!settings) {
+    auto value = json::Value::Object();
+    value.Set("token", json::Value::String(Token()));
+    value.Set("port", json::Value::Integer(9127));
+    preferences_.Set("nativeMcp", value);
+    settings = preferences_.Find("nativeMcp");
+  }
+  if (Text(*settings, "token").empty())
+    settings->Set("token", json::Value::String(Token()));
+  SavePreferences();
+  mcp::AuthConfig auth;
+  auth.required = true;
+  auth.token = Text(*settings, "token");
+  std::string error;
+  return mcp_.Start("0.0.0.0",
+                    static_cast<uint16_t>(Number(*settings, "port", 9127)),
+                    auth, &mcp_context_, &error);
+}
+void NativeBackend::Audit(const std::string& name, bool ok) {
+  std::lock_guard<std::mutex> lock(audit_mutex_);
+  auto event = json::Value::Object();
+  event.Set("timeMs", json::Value::Integer(NowMs()));
+  event.Set("tool", json::Value::String(name));
+  event.Set("ok", json::Value::Bool(ok));
+  const auto* tool = mcp::FindTool(name);
+  event.Set("destructive", json::Value::Bool(tool && tool->destructive));
+  const auto path = root_ + "/mcp-audit.jsonl";
+  std::error_code ec;
+  if (std::filesystem::exists(path, ec) &&
+      std::filesystem::file_size(path, ec) > 2u * 1024u * 1024u) {
+    std::filesystem::remove(path + ".1", ec);
+    std::filesystem::rename(path, path + ".1", ec);
+  }
+  std::ofstream file(path, std::ios::app | std::ios::binary);
+  file << json::Serialize(event) << '\n';
+}
+DispatchResult NativeBackend::Handle(const std::string& method,
+                                     const std::string& payload) {
+  try {
+    if (closed_.load()) throw std::runtime_error("runtime_closed");
+    if (method == "bindPlatform") {
+      std::lock_guard<std::mutex> lock(platform_mutex_);
+      platform_bound_ = payload == "true";
+      return {true, false, "true", ""};
+    }
+    if (method == "platformState") {
+      const auto receipt = Parse(payload);
+      {
+        std::lock_guard<std::mutex> lock(platform_mutex_);
+        vpn_running_ = Boolean(receipt, "running");
+        const auto id = static_cast<uint64_t>(Number(receipt, "id", 0));
+        if (id == platform_request_) {
+          platform_receipt_ = id;
+          platform_error_ = Text(receipt, "error");
+        }
+      }
+      platform_changed_.notify_all();
+      return {true, false, "true", ""};
+    }
+    return services_->Handle(method, payload);
+  } catch (const std::exception& e) {
+    DispatchResult result;
+    result.error = e.what();
+    return result;
+  }
+}
+}  // namespace aquascope::runtime

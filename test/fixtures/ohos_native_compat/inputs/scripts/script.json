@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "list": [
+    {
+      "name": "sample",
+      "path": "scripts/sample.js"
+    }
+  ]
+}

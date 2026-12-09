@@ -1,0 +1,1 @@
+{"enabled":true,"list":[{"name":"r1","enabled":true,"url":"https://example.test/*","type":"requestUpdate","rewritePath":"rewrite/abc.json"}],"__unknown":"drop-me"}

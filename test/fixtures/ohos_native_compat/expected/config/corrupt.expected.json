@@ -1,0 +1,4 @@
+{
+  "behavior": "report and keep original file",
+  "must_not": "silently overwrite with defaults"
+}

@@ -1,0 +1,15 @@
+{
+  "base64.decode": "YXF1YXNjb3BlLWZpeHR1cmU=",
+  "base64.encode": "aquascope-fixture",
+  "hash.md5": "aquascope",
+  "hash.sha256": "aquascope",
+  "hex.decode": "70 72 6f 78 79",
+  "hex.encode": "proxy",
+  "json.format": "{\"b\":1,\"a\":[2,3]}",
+  "json.minify": "{\"a\": 1, \"b\": [2, 3]}",
+  "time.milliseconds": "1767225600000",
+  "time.now": "fixed-by-fixture",
+  "time.seconds": "1767225600",
+  "url.decode": "a%20b%2Fc%3Fd%3De%26f",
+  "url.encode": "a b/c?d=e&f"
+}

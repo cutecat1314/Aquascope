@@ -1,0 +1,303 @@
+// Active ArkTS/N-API boundary.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { fixture, tick } = require('./support/native_runtime.cjs');
+
+function setup() {
+  const f = fixture();
+  const calls = [];
+  const native = {
+    initialize(root) { calls.push(['initialize', root]); return JSON.stringify({ ok: true }); },
+    dispatch(method, payload) { calls.push([method, payload]); return JSON.stringify({ ok: true, output: '', error: '' }); },
+    async dispatchAsync(method, payload) { return native.dispatch(method, payload); },
+    shutdown() { calls.push(['shutdown']); },
+  };
+  f.stubs['libaquascope_core.so'] = { default: native };
+  f.stubs['@ohos.security.certManager'] = { default: {
+    CertType: { CA_CERT_SYSTEM: 0 }, getCertificateStorePath: () => '/system/test-ca'
+  } };
+  const { NativeUiStore: ui } = f.load('../nativeui/NativeUiStore');
+  const { NativeCore: core } = f.load('../backend/native/NativeCore');
+  ui.initialize();
+  return { ...f, native, calls, ui, core };
+}
+const snapshot = () => ({ version: 1, ready: true, fallback: false, running: false,
+  busy: false, port: 9099, total: 1, confirmClear: true, error: '',
+  items: [{ id: '1', method: 'GET', host: 'example.test', path: '/', url: 'http://example.test/',
+    status: 200, reason: 'OK', time: '', type: '', bytes: 10, duration: '' }] });
+
+test('certificate export uses platform document service and propagates cancellation', async () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  const query = JSON.stringify({feature:'certificates',action:'export_ca'});
+  await assert.rejects(f.ui.invoke('editor',query), /certificate_file_service_unavailable/);
+  const received=[];
+  f.ui.bindPlatform({ certificateFile: async payload => { received.push(payload); return null; } });
+  assert.equal(await f.ui.invoke('editor',query),null);
+  assert.deepEqual(received,[query]);
+  assert.equal(f.calls.filter(c=>c[0]==='editor').length,0);
+  f.ui.bindPlatform({ certificateFile: async () => '{"saved":true}' });
+  assert.equal(await f.ui.invoke('editor',query),'{"saved":true}');
+  await f.ui.invoke('editor',JSON.stringify({feature:'certificates',action:'generate_ca'}));
+  assert.equal(f.calls.filter(c=>c[0]==='editor').length,1);
+});
+
+test('configuration import and export use file picker ports without changing native API methods', async () => {
+  const f=setup();f.core.initialize('/sandbox');
+  const payload=JSON.stringify({feature:'map',action:'import',fields:[]});
+  await assert.rejects(f.ui.invoke('editor',payload),/configuration_file_service_unavailable/);
+  const selected=[];
+  f.ui.bindPlatform({configurationFile:async query=>{selected.push(query);return null;}});
+  assert.equal(await f.ui.invoke('editor',payload),null);assert.deepEqual(selected,[payload]);
+  assert.equal(f.calls.filter(call=>call[0]==='editor').length,0);
+  f.ui.bindPlatform({configurationFile:async()=>'{"saved":true}'});
+  assert.equal(await f.ui.invoke('editor',JSON.stringify({feature:'network',action:'export'})),'{"saved":true}');
+  await f.ui.invoke('editor',JSON.stringify({feature:'map',action:'save',fields:[]}));
+  assert.equal(f.calls.filter(call=>call[0]==='editor').length,1);
+});
+
+test('history file operations delegate to native document services and preserve cancellation', async () => {
+  const f=setup();f.core.initialize('/sandbox');const payload=JSON.stringify({feature:'history',action:'history_import'});
+  await assert.rejects(f.ui.invoke('editor',payload),/history_file_service_unavailable/);
+  const seen=[];f.ui.bindPlatform({historyFile:async value=>{seen.push(value);return null;}});
+  assert.equal(await f.ui.invoke('editor',payload),null);assert.deepEqual(seen,[payload]);
+  f.ui.bindPlatform({historyFile:async()=>'{"archive":true}'});
+  assert.equal(await f.ui.invoke('editor',JSON.stringify({feature:'history',action:'history_export'})),'{"archive":true}');
+  await f.ui.invoke('editor',JSON.stringify({feature:'history',action:'history_list'}));
+  assert.equal(f.calls.filter(call=>call[0]==='editor').length,1);
+});
+
+test('native initialization fails closed and shutdown disables dispatch', async () => {
+  const f = setup();
+  await assert.rejects(f.ui.invoke('getSnapshot'), /native_not_ready/);
+  assert.equal(f.core.initialize(''), false);
+  assert.equal(f.core.initialize('/sandbox'), true);
+  assert.equal(f.core.initialize('/sandbox'), true);
+  assert.equal(f.calls.filter(call => call[0] === 'initialize').length, 1);
+  f.ui.stop();
+  assert.equal(f.core.available(), false);
+  assert.equal(f.core.invoke('getSnapshot', '').error, 'native_not_initialized');
+  assert.equal(f.calls.filter(call => call[0] === 'shutdown').length, 1);
+});
+test('native commands preserve the typed payload contract', async () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  for (const value of [true, false]) await f.ui.invoke('setCapture', value);
+  await f.ui.invoke('getDetail', { id: 'stable-id' });
+  assert.deepEqual(f.calls.slice(1), [['setCapture', 'true'], ['setCapture', 'false'],
+    ['getDetail', '{"id":"stable-id"}']]);
+});
+test('native dispatch failures remain visible and release the capture busy guard', async () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  f.native.dispatch = () => JSON.stringify({ ok: false, output: '', error: 'port_in_use' });
+  f.ui.perform('setCapture', true);
+  assert.equal(f.storage.get('nativeUiBusy'), true);
+  await tick();
+  assert.equal(f.storage.get('nativeUiError'), 'port_in_use');
+  assert.equal(f.storage.get('nativeUiBusy'), false);
+  assert.equal(f.storage.get('nativeUiRunning'), false);
+});
+test('native snapshots update existing rows and reject malformed data atomically', () => {
+  const f = setup();
+  f.ui.apply(JSON.stringify(snapshot()));
+  const original = f.storage.get('nativeUiItems')[0];
+  const updated = snapshot(); updated.items[0].bytes = 20;
+  f.ui.apply(JSON.stringify(updated));
+  assert.equal(f.storage.get('nativeUiItems')[0], original);
+  assert.equal(original.bytes, 20);
+  const invalid = snapshot(); invalid.items.push({ ...invalid.items[0] });
+  assert.throws(() => f.ui.apply(JSON.stringify(invalid)));
+  assert.equal(original.bytes, 20);
+});
+test('native detail and advanced editor navigation retain request identity', () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  f.ui.openDetails('stable-id');
+  assert.equal(f.storage.get('nativeUiScreen'), 'detail');
+  f.ui.openFeature('http', 'stable-id');
+  assert.equal(f.storage.get('nativeUiSeedId'), 'stable-id');
+  assert.equal(f.ui.backNative(), true);
+  assert.equal(f.storage.get('nativeUiDiscardRequested'), 1);
+  f.ui.leaveAdvanced();
+  assert.equal(f.storage.get('nativeUiScreen'), 'detail');
+  assert.equal(f.storage.get('nativeUiDetailId'), 'stable-id');
+});
+test('malformed N-API output returns an explicit failure', () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  f.native.dispatch = () => 'invalid json';
+  assert.equal(f.core.invoke('getSnapshot', '').error, 'native_dispatch_failed');
+});
+
+test('platform capture failure rolls back native recording and returns actual error', async () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  const calls = [];
+  f.native.dispatch = (method,payload) => {
+    f.calls.push([method,payload]);
+    return JSON.stringify({ok:true,output:method==='getConfig'?JSON.stringify({vpn:{proxyHost:'127.0.0.1',proxyPort:9123,allowApps:[],disallowApps:[],proxyPassDomains:[]}}):'true',error:''});
+  };
+  f.ui.bindPlatform({startCapture:async params=>{calls.push(params.proxyPort);throw new Error('permission_denied');},
+    stopCapture:async()=>true,running:()=>false,copyText:async()=>true,saveImage:async()=>true,exportFile:async()=>null});
+  await assert.rejects(f.ui.invoke('setCapture',true),/permission_denied/);
+  assert.deepEqual(calls,[9123]);
+  assert.ok(f.calls.some(call=>call[0]==='setCapture'&&call[1]==='false'));
+  const receipt=f.calls.find(call=>call[0]==='platformState');
+  assert.equal(JSON.parse(receipt[1]).error,'permission_denied');
+  f.ui.stop();
+});
+test('platform clipboard, image and file exports reach SDK ports and preserve cancellation', async () => {
+  const f = setup(); f.core.initialize('/sandbox');const calls=[];
+  f.ui.bindPlatform({startCapture:async()=>true,stopCapture:async()=>true,running:()=>false,
+    copyText:async text=>{calls.push(text);return true;},saveImage:async bytes=>{calls.push([...bytes]);return true;},
+    exportFile:async(method,payload)=>{calls.push([method,JSON.parse(payload)]);return null;}});
+  assert.equal(await f.ui.invoke('copyText','native-text'),true);
+  assert.equal(await f.ui.invoke('saveNativeImage',new Uint8Array([1,2,3])),true);
+  assert.equal(await f.ui.invoke('exportBody',{id:'123',side:'response'}),false);
+  assert.deepEqual(calls,['native-text',[1,2,3],['exportBody',{id:'123',side:'response'}]]);
+  assert.equal(f.calls.filter(call=>['copyText','saveNativeImage','exportBody'].includes(call[0])).length,0);
+  f.ui.stop();
+});
+
+test('copy URL resolves the string request id and reaches the system clipboard', async () => {
+  const f=setup();f.core.initialize('/sandbox');const copied=[];
+  f.native.dispatch=(method,payload)=>JSON.stringify({ok:true,output:JSON.stringify({url:'https://native.test/'+JSON.parse(payload).id}),error:''});
+  f.ui.bindPlatform({startCapture:async()=>true,stopCapture:async()=>true,running:()=>false,copyText:async text=>{copied.push(text);return true;},saveImage:async()=>true,exportFile:async()=>'/saved/body'});
+  assert.equal(await f.ui.invoke('copyUrl','42'),true);
+  assert.deepEqual(copied,['https://native.test/42']);
+  assert.equal(await f.ui.invoke('exportHar',{}),true);
+  f.ui.stop();
+});
+
+test('native initialization preserves the backend diagnostic instead of a generic unavailable state', () => {
+  const f=setup();f.native.initialize=()=>JSON.stringify({ok:false,error:'invalid_persisted_json:config.cnf'});
+  assert.equal(f.core.initialize('/sandbox'),false);
+  assert.equal(f.core.invoke('getSnapshot','').error,'invalid_persisted_json:config.cnf');
+});
+
+test('actual native DTO output reaches config and editor codecs as serialized JSON', async () => {
+  const f=setup();f.core.initialize('/sandbox');
+  const config={version:1,port:9099,https:true,theme:'system',locale:'',clearConfirm:true,rules:[]};
+  const editor={version:1,feature:'mcp',fields:[],actions:['get'],items:[],output:'',token:'',selected:-1,offset:0,total:0,connected:false};
+  f.native.dispatch=(method)=>JSON.stringify({ok:true,output:JSON.stringify(method==='getConfig'?config:editor),error:''});
+  const {NativeDetailCodec}=f.load('../nativeui/NativeDetailModels');
+  const {NativeAdvancedCodec}=f.load('../nativeui/NativeAdvancedModels');
+  assert.equal(NativeDetailCodec.config(await f.ui.invoke('getConfig')).https,true);
+  assert.equal(NativeAdvancedCodec.parse(await f.ui.invoke('editor','{}'),'mcp').feature,'mcp');
+  f.ui.stop();
+});
+
+test('presentation catalog covers the frozen features and resolves every localized title and hint', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const f = setup();
+  const { NativeUiCatalog } = f.load('../nativeui/NativeUiCatalog');
+  const { NativeAdvancedCodec } = f.load('../nativeui/NativeAdvancedModels');
+  assert.equal(new Set(NativeUiCatalog.features.map(item => item.id)).size, 42);
+  assert.deepEqual(NativeUiCatalog.features.map(item => item.id).sort(), [...NativeAdvancedCodec.features].sort());
+  for (const locale of ['base', 'en_US', 'zh_CN']) {
+    const strings = JSON.parse(fs.readFileSync(path.join(__dirname,
+      '../ohos/entry/src/main/resources', locale, 'element/string.json'), 'utf8')).string;
+    const values = new Map(strings.map(item => ['app.string.' + item.name, item.value]));
+    for (const item of NativeUiCatalog.features) {
+      assert.ok(values.get(item.title.id), `${locale} title missing: ${item.id}`);
+      assert.ok(values.get(item.hint.id), `${locale} hint missing: ${item.id}`);
+      assert.ok(['traffic', 'rules', 'tools', 'settings'].includes(item.group));
+    }
+    assert.equal(values.size, strings.length, `${locale} has duplicate resource names`);
+  }
+  assert.equal(NativeUiCatalog.find('domains').group, 'settings');
+});
+
+test('feature discovery accepts Chinese, English, IDs and whitespace', () => {
+  const { NativeUiCatalog } = setup().load('../nativeui/NativeUiCatalog');
+  const search = query => NativeUiCatalog.features.filter(item => NativeUiCatalog.matches(item, query)).map(item => item.id);
+  for (const query of ['断点', '  BREAKPOINT ', 'paused requests']) {
+    assert.ok(search(query).some(id => id === 'breakpoint' || id === 'paused'));
+  }
+  assert.deepEqual(search('clientCertificates'), ['clientCertificates']);
+  assert.equal(search('  ').length, 42);
+  assert.deepEqual(search('no-such-feature'), []);
+});
+
+test('hub system-back restores the native route while editors retain the unsaved-changes handoff', () => {
+  const f = setup(); f.core.initialize('/sandbox');
+  f.ui.navigate('config');
+  f.ui.openFeature('settings');
+  f.ui.openFeature('network');
+  assert.equal(f.ui.backNative(), true);
+  assert.equal(f.storage.get('nativeUiScreen'), 'advanced');
+  assert.equal(f.storage.get('nativeUiFeature'), 'network');
+  assert.equal(f.storage.get('nativeUiDiscardRequested'), 1);
+  // The editor owns its confirmation, then returns to the settings hub.
+  f.ui.leaveAdvanced();
+  assert.equal(f.storage.get('nativeUiFeature'), 'settings');
+  assert.equal(f.ui.backNative(), true);
+  assert.equal(f.storage.get('nativeUiScreen'), 'config');
+  f.ui.showAllFeatures();
+  assert.equal(f.ui.backNative(), true);
+  assert.equal(f.storage.get('nativeUiScreen'), 'config');
+  assert.equal(f.storage.get('nativeUiDiscardRequested'), 1);
+  assert.equal(f.calls.filter(([method]) => method === 'setCapture').length, 0);
+  f.ui.stop();
+});
+
+test('QR preview consumes the native encoder matrix without encoding its transport JSON', () => {
+  const { NativeQrCodec } = setup().load('../nativeui/NativeQrCodec');
+  const rows = Array.from({ length: 21 }, (_, y) => Array.from({ length: 21 }, (_, x) => (x + y) % 2).join(''));
+  const result = NativeQrCodec.parse(JSON.stringify({ size: 21, rows }));
+  assert.equal(result.size, 21);
+  assert.deepEqual(result.rows, rows);
+  assert.equal(NativeQrCodec.parse(JSON.stringify({ size: 177, rows: Array(177).fill('1'.repeat(177)) })).size, 177);
+});
+
+test('QR preview rejects malformed sizes, truncated rows and non-binary cells', () => {
+  const { NativeQrCodec } = setup().load('../nativeui/NativeQrCodec');
+  for (const value of [null, {}, { size: 22, rows: Array(22).fill('0'.repeat(22)) },
+    { size: 181, rows: Array(181).fill('0'.repeat(181)) }, { size: 21, rows: [] },
+    { size: 21, rows: Array(21).fill('0'.repeat(20)) }, { size: 21, rows: Array(21).fill('x'.repeat(21)) },
+    { size: 21, rows: Array(21).fill(null) }]) {
+    assert.throws(() => NativeQrCodec.parse(JSON.stringify(value)));
+  }
+  assert.throws(() => NativeQrCodec.parse('x'.repeat(65537)));
+});
+
+test('display palette keeps accent text readable on dark surfaces and selects readable button text', () => {
+  const { NativeUiPalette } = setup().load('../nativeui/NativeUiPalette');
+  function luminance(color) {
+    const rgb = color.slice(-6).match(/../g).map(value => parseInt(value, 16) / 255);
+    const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+    return linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722;
+  }
+  const ratio = (first, second) => (Math.max(luminance(first), luminance(second)) + .05) /
+    (Math.min(luminance(first), luminance(second)) + .05);
+  for (const saved of ['#FF4A6CF7', '#FF000000', '#FFFF0000', '#FFFFFF00', '#FFFFFFFF']) {
+    // The track is the lightest dark surface the accent is drawn on, so it binds the ratio.
+    assert.ok(ratio(NativeUiPalette.accent(saved, true), '#FF262B33') >= 4.5, saved);
+    assert.ok(ratio(NativeUiPalette.accent(saved, true), '#FF17191E') >= 4.5, saved);
+    assert.equal(NativeUiPalette.accent(saved, false), saved);
+    assert.ok(ratio(NativeUiPalette.onAction(saved), saved) >= 4.5, saved);
+  }
+});
+
+test('theme display changes survive snapshot refresh without modifying the saved accent', () => {
+  const f = setup();
+  const appearance = { theme: 'system', locale: '', accent: '#FF4A6CF7', bottomNavigation: true, pausedCount: 0 };
+  const value = JSON.stringify({ ...snapshot(), presentation: appearance });
+  f.ui.apply(value);
+  f.ui.setSurfaceColor(0xFF17191E);
+  const darkAccent = f.storage.get('nativeUiAccent');
+  assert.notEqual(darkAccent, appearance.accent);
+  f.ui.apply(value);
+  assert.equal(f.storage.get('nativeUiAccent'), darkAccent);
+  // The filled action button follows the adapted accent on a dark surface.
+  assert.equal(f.storage.get('nativeUiAction'), darkAccent);
+  assert.equal(f.storage.get('nativeUiConfiguredAccent'), appearance.accent);
+  assert.equal(JSON.parse(f.storage.get('nativeUiAppearance')).accent, appearance.accent);
+  f.ui.setSurfaceColor(0xFFF7F8FA);
+  assert.equal(f.storage.get('nativeUiAccent'), appearance.accent);
+  assert.equal(f.storage.get('nativeUiAction'), appearance.accent);
+});
+
+test('traffic timestamps show local clock time and preserve legacy display strings', () => {
+  const { NativeTrafficFormat } = setup().load('../nativeui/NativeTrafficFormat');
+  const date = new Date(2026, 10, 16, 7, 8, 9);
+  assert.equal(NativeTrafficFormat.time(String(date.getTime())), '07:08:09');
+  assert.equal(NativeTrafficFormat.time(String(date.getTime() / 1000)), '07:08:09');
+  for (const value of ['', '12:34:56', 'pending', 'not-a-date']) assert.equal(NativeTrafficFormat.time(value), value);
+});

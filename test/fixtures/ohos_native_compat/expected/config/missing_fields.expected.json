@@ -1,0 +1,7 @@
+{
+  "enableSocks5": true,
+  "enabledHttp2": false,
+  "historyCacheTime": 0,
+  "port": 9099,
+  "semantics": "missing fields take legacy defaults; unknown fields are preserved"
+}

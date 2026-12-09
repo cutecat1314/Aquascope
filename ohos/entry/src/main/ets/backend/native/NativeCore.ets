@@ -1,0 +1,76 @@
+import core from 'libaquascope_core.so';
+import certificateManager from '@ohos.security.certManager';
+
+export interface NativeDispatchResult {
+  ok: boolean;
+  output: string;
+  error: string;
+}
+
+export class NativeCore {
+  private static ready: boolean = false;
+  private static initializationError: string = '';
+
+  static initialize(supportRoot: string): boolean {
+    if (NativeCore.ready) {
+      return true;
+    }
+    if (supportRoot.length === 0) {
+      return false;
+    }
+    try {
+      const caDirectory: string = certificateManager.getCertificateStorePath({
+        certType: certificateManager.CertType.CA_CERT_SYSTEM
+      });
+      const raw: string = core.initialize(supportRoot, caDirectory) as string;
+      const result: NativeDispatchResult = JSON.parse(raw) as NativeDispatchResult;
+      NativeCore.ready = result.ok;
+      NativeCore.initializationError = result.ok ? '' : (result.error || 'native_initialization_failed');
+      return result.ok;
+    } catch (error) {
+      NativeCore.ready = false;
+      NativeCore.initializationError = (error as Error).message || 'native_initialization_failed';
+      return false;
+    }
+  }
+
+  static available(): boolean {
+    return NativeCore.ready;
+  }
+
+  static invoke(method: string, payload: string): NativeDispatchResult {
+    if (!NativeCore.ready) {
+      return { ok: false, output: '', error: NativeCore.initializationError || 'native_not_initialized' };
+    }
+    try {
+      const raw: string = core.dispatch(method, payload) as string;
+      return JSON.parse(raw) as NativeDispatchResult;
+    } catch (error) {
+      return { ok: false, output: '', error: 'native_dispatch_failed' };
+    }
+  }
+
+  static async invokeAsync(method: string, payload: string): Promise<NativeDispatchResult> {
+    if (!NativeCore.ready) {
+      return { ok: false, output: '', error: NativeCore.initializationError || 'native_not_initialized' };
+    }
+    try {
+      const raw: string = await core.dispatchAsync(method, payload) as string;
+      return JSON.parse(raw) as NativeDispatchResult;
+    } catch (error) {
+      return { ok: false, output: '', error: 'native_dispatch_failed' };
+    }
+  }
+
+  static shutdown(): void {
+    if (!NativeCore.ready) {
+      return;
+    }
+    try {
+      core.shutdown();
+    } catch (error) {
+    }
+    NativeCore.ready = false;
+    NativeCore.initializationError = '';
+  }
+}

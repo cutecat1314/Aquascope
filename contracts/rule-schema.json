@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "priority_model": "(priority, registrationIndex)",
+  "sidecar_commit": "immutable content-addressed sidecar + index replacement",
+  "documents": [
+    {
+      "file": "request_rewrite.json",
+      "root": "ProxyConfigRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "url",
+        "type"
+      ],
+      "sidecar_dir": "rewrite",
+      "reference_field": "rewritePath",
+      "extra_keys": []
+    },
+    {
+      "file": "request_map.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "url",
+        "type"
+      ],
+      "sidecar_dir": "request_map",
+      "reference_field": "itemPath",
+      "extra_keys": []
+    },
+    {
+      "file": "script.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "scriptPath"
+      ],
+      "sidecar_dir": "scripts",
+      "reference_field": "scriptPath",
+      "extra_keys": []
+    },
+    {
+      "file": "request_block.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "url",
+        "type"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null,
+      "extra_keys": []
+    },
+    {
+      "file": "request_breakpoint.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "url"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null,
+      "extra_keys": []
+    },
+    {
+      "file": "request_crypto.json",
+      "root": "ProxyConfigRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "name",
+        "urlPattern"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null,
+      "extra_keys": []
+    },
+    {
+      "file": "hosts.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "host"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null,
+      "extra_keys": []
+    },
+    {
+      "file": "environments.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "id",
+        "name"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null,
+      "extra_keys": []
+    },
+    {
+      "file": "network_condition.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "rules",
+      "required": [
+        "url",
+        "profileId"
+      ],
+      "extra_keys": [
+        "customProfiles"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null
+    },
+    {
+      "file": "client_certificates.json",
+      "root": "SupportRoot",
+      "layout": "set",
+      "items_key": "list",
+      "required": [
+        "id",
+        "host"
+      ],
+      "sidecar_dir": "client_certificates",
+      "reference_field": "certName",
+      "extra_keys": []
+    },
+    {
+      "file": "report_servers.json",
+      "root": "SupportRoot",
+      "layout": "list",
+      "items_key": null,
+      "required": [
+        "name",
+        "serverUrl"
+      ],
+      "sidecar_dir": null,
+      "reference_field": null,
+      "extra_keys": []
+    }
+  ]
+}

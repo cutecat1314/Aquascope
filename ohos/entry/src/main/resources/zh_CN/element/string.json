@@ -1,0 +1,2416 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "观澜主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "观澜网络抓包与调试工具"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "观澜"
+    },
+    {
+      "name": "native_all_features",
+      "value": "全部功能"
+    },
+    {
+      "name": "native_running",
+      "value": "运行中"
+    },
+    {
+      "name": "native_stopped",
+      "value": "已停止"
+    },
+    {
+      "name": "native_search",
+      "value": "搜索 URL 或请求方法"
+    },
+    {
+      "name": "native_clear",
+      "value": "清空"
+    },
+    {
+      "name": "native_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "native_clear_confirm",
+      "value": "清空当前抓包记录？"
+    },
+    {
+      "name": "native_recent",
+      "value": "最近请求"
+    },
+    {
+      "name": "native_domains",
+      "value": "域名"
+    },
+    {
+      "name": "native_search_mode_domain",
+      "value": "域名"
+    },
+    {
+      "name": "native_search_mode_keyword",
+      "value": "关键词"
+    },
+    {
+      "name": "native_search_match_exact",
+      "value": "精确"
+    },
+    {
+      "name": "native_search_match_fuzzy",
+      "value": "模糊"
+    },
+    {
+      "name": "native_search_domain_hint",
+      "value": "搜索域名"
+    },
+    {
+      "name": "native_search_keyword_hint",
+      "value": "搜索关键词"
+    },
+    {
+      "name": "native_no_matches",
+      "value": "没有匹配的请求"
+    },
+    {
+      "name": "native_waiting",
+      "value": "等待请求"
+    },
+    {
+      "name": "native_empty_hint",
+      "value": "开启抓包后，打开网页或使用应用；没有匹配项时，可以调整搜索条件。"
+    },
+    {
+      "name": "native_count",
+      "value": "最近 %d 条 / 共 %d 条"
+    },
+    {
+      "name": "native_toolbox",
+      "value": "工具箱"
+    },
+    {
+      "name": "native_config",
+      "value": "配置"
+    },
+    {
+      "name": "native_settings",
+      "value": "设置"
+    },
+    {
+      "name": "native_start",
+      "value": "开始抓包"
+    },
+    {
+      "name": "native_stop",
+      "value": "停止抓包"
+    },
+    {
+      "name": "native_back",
+      "value": "返回"
+    },
+    {
+      "name": "native_copy_url",
+      "value": "复制 URL"
+    },
+    {
+      "name": "native_details",
+      "value": "查看详情"
+    },
+    {
+      "name": "native_saved",
+      "value": "已保存"
+    },
+    {
+      "name": "native_cancelled",
+      "value": "已取消"
+    },
+    {
+      "name": "native_preview_limited",
+      "value": "预览已达到上限，可导出或通过更多操作查看完整数据。"
+    },
+    {
+      "name": "native_previous",
+      "value": "上一页"
+    },
+    {
+      "name": "native_next",
+      "value": "下一页"
+    },
+    {
+      "name": "native_auto",
+      "value": "自动"
+    },
+    {
+      "name": "native_frame_body",
+      "value": "帧 #%d · 返回消息列表"
+    },
+    {
+      "name": "native_encoded_body",
+      "value": "此编码暂未在原生预览解码，当前显示原始编码字节。"
+    },
+    {
+      "name": "native_streaming_body",
+      "value": "流式正文未完整缓存在此处，请查看已捕获消息。"
+    },
+    {
+      "name": "native_copy_page",
+      "value": "复制当前页"
+    },
+    {
+      "name": "native_export_body",
+      "value": "导出原始正文"
+    },
+    {
+      "name": "native_more_actions",
+      "value": "更多操作"
+    },
+    {
+      "name": "native_request",
+      "value": "请求"
+    },
+    {
+      "name": "native_response",
+      "value": "响应"
+    },
+    {
+      "name": "native_headers",
+      "value": "头部"
+    },
+    {
+      "name": "native_body",
+      "value": "正文"
+    },
+    {
+      "name": "native_messages",
+      "value": "消息"
+    },
+    {
+      "name": "native_no_response",
+      "value": "尚无可用响应。"
+    },
+    {
+      "name": "native_export_har",
+      "value": "导出 HAR"
+    },
+    {
+      "name": "native_rule_block",
+      "value": "请求屏蔽"
+    },
+    {
+      "name": "native_rule_rewrite",
+      "value": "请求重写"
+    },
+    {
+      "name": "native_rule_map",
+      "value": "请求映射"
+    },
+    {
+      "name": "native_rule_crypto",
+      "value": "请求加解密"
+    },
+    {
+      "name": "native_rule_scripts",
+      "value": "脚本"
+    },
+    {
+      "name": "native_rule_breakpoint",
+      "value": "断点"
+    },
+    {
+      "name": "native_refresh",
+      "value": "刷新"
+    },
+    {
+      "name": "native_rules_hint",
+      "value": "开关使用现有规则，点击编辑可管理规则。"
+    },
+    {
+      "name": "native_rules_count",
+      "value": "%d 条规则"
+    },
+    {
+      "name": "native_edit",
+      "value": "编辑"
+    },
+    {
+      "name": "native_confirm_clear",
+      "value": "清空前确认"
+    },
+    {
+      "name": "native_certificates",
+      "value": "HTTPS 与证书"
+    },
+    {
+      "name": "native_hosts",
+      "value": "Hosts"
+    },
+    {
+      "name": "native_environment",
+      "value": "环境变量"
+    },
+    {
+      "name": "native_history",
+      "value": "历史记录"
+    },
+    {
+      "name": "native_favorites",
+      "value": "收藏"
+    },
+    {
+      "name": "native_more_settings",
+      "value": "网络及其他设置"
+    },
+    {
+      "name": "native_timestamp",
+      "value": "时间戳"
+    },
+    {
+      "name": "native_replay",
+      "value": "重放任务"
+    },
+    {
+      "name": "native_compare",
+      "value": "文本对比"
+    },
+    {
+      "name": "native_text_editor",
+      "value": "文本编辑"
+    },
+    {
+      "name": "native_qr",
+      "value": "二维码"
+    },
+    {
+      "name": "native_regexp",
+      "value": "正则表达式"
+    },
+    {
+      "name": "native_certificate_hash",
+      "value": "证书 Hash"
+    },
+    {
+      "name": "native_more_tools",
+      "value": "更多工具"
+    },
+    {
+      "name": "native_format",
+      "value": "格式化"
+    },
+    {
+      "name": "native_minify",
+      "value": "压缩"
+    },
+    {
+      "name": "native_encode",
+      "value": "编码"
+    },
+    {
+      "name": "native_decode",
+      "value": "解码"
+    },
+    {
+      "name": "native_now",
+      "value": "当前时间"
+    },
+    {
+      "name": "native_input",
+      "value": "输入（UTF-8 最多 64 KiB）"
+    },
+    {
+      "name": "native_output",
+      "value": "输出"
+    },
+    {
+      "name": "native_copy_output",
+      "value": "复制结果"
+    },
+    {
+      "name": "native_unsaved",
+      "value": "尚有未保存的修改"
+    },
+    {
+      "name": "native_discard_prompt",
+      "value": "是否放弃当前修改？"
+    },
+    {
+      "name": "native_discard",
+      "value": "放弃修改"
+    },
+    {
+      "name": "native_new",
+      "value": "新增"
+    },
+    {
+      "name": "native_save",
+      "value": "保存"
+    },
+    {
+      "name": "native_delete",
+      "value": "删除"
+    },
+    {
+      "name": "native_move_up",
+      "value": "上移"
+    },
+    {
+      "name": "native_move_down",
+      "value": "下移"
+    },
+    {
+      "name": "native_import",
+      "value": "导入文件"
+    },
+    {
+      "name": "native_export_input",
+      "value": "导出输入"
+    },
+    {
+      "name": "native_export_output",
+      "value": "导出结果"
+    },
+    {
+      "name": "native_share",
+      "value": "分享输入"
+    },
+    {
+      "name": "native_run",
+      "value": "执行"
+    },
+    {
+      "name": "native_reset_environment",
+      "value": "停止 / 重置环境"
+    },
+    {
+      "name": "native_send",
+      "value": "发送"
+    },
+    {
+      "name": "native_send_binary",
+      "value": "发送 Base64 二进制"
+    },
+    {
+      "name": "native_connect",
+      "value": "连接"
+    },
+    {
+      "name": "native_disconnect",
+      "value": "断开连接"
+    },
+    {
+      "name": "native_choose_file",
+      "value": "选择文件"
+    },
+    {
+      "name": "native_import_curl",
+      "value": "解析 cURL"
+    },
+    {
+      "name": "native_export_curl",
+      "value": "生成 cURL"
+    },
+    {
+      "name": "native_export_response",
+      "value": "导出原始响应"
+    },
+    {
+      "name": "native_encrypt",
+      "value": "加密"
+    },
+    {
+      "name": "native_decrypt",
+      "value": "解密"
+    },
+    {
+      "name": "native_replace",
+      "value": "替换"
+    },
+    {
+      "name": "native_match",
+      "value": "匹配"
+    },
+    {
+      "name": "native_start_task",
+      "value": "创建任务"
+    },
+    {
+      "name": "native_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "native_resume",
+      "value": "继续"
+    },
+    {
+      "name": "native_cancel_task",
+      "value": "取消任务"
+    },
+    {
+      "name": "native_clear_finished",
+      "value": "清理已结束任务"
+    },
+    {
+      "name": "native_export_messages",
+      "value": "导出消息"
+    },
+    {
+      "name": "native_scan",
+      "value": "扫码"
+    },
+    {
+      "name": "native_scan_image",
+      "value": "识别图片"
+    },
+    {
+      "name": "native_find_replace",
+      "value": "查找 / 替换"
+    },
+    {
+      "name": "native_find",
+      "value": "查找"
+    },
+    {
+      "name": "native_replace_all",
+      "value": "全部替换"
+    },
+    {
+      "name": "native_confirm_action",
+      "value": "确认执行此操作？"
+    },
+    {
+      "name": "native_confirm",
+      "value": "确认"
+    },
+    {
+      "name": "native_edit_request",
+      "value": "编辑 / 重发"
+    },
+    {
+      "name": "native_save_qr",
+      "value": "保存二维码图片"
+    },
+    {
+      "name": "native_script_logs",
+      "value": "脚本日志"
+    },
+    {
+      "name": "native_clear_logs",
+      "value": "清空日志"
+    },
+    {
+      "name": "native_load_remote",
+      "value": "预览远程源码"
+    },
+    {
+      "name": "native_nav_capture",
+      "value": "抓包"
+    },
+    {
+      "name": "native_group_traffic",
+      "value": "流量与记录"
+    },
+    {
+      "name": "native_group_rules",
+      "value": "流量规则"
+    },
+    {
+      "name": "native_group_tools",
+      "value": "调试工具"
+    },
+    {
+      "name": "native_group_settings",
+      "value": "连接与设置"
+    },
+    {
+      "name": "native_feature_search",
+      "value": "搜索功能、规则或工具"
+    },
+    {
+      "name": "native_tool_search",
+      "value": "搜索工具"
+    },
+    {
+      "name": "native_tools_hint",
+      "value": "编码转换、请求调试与文本处理"
+    },
+    {
+      "name": "native_tools_basic",
+      "value": "编码与常用工具"
+    },
+    {
+      "name": "native_tools_advanced",
+      "value": "请求与高级工具"
+    },
+    {
+      "name": "native_summary_search",
+      "value": "搜索最近显示的请求"
+    },
+    {
+      "name": "native_full_search",
+      "value": "完整记录"
+    },
+    {
+      "name": "native_filter_reset",
+      "value": "清除筛选"
+    },
+    {
+      "name": "native_search_empty_hint",
+      "value": "更换关键词，或清除筛选后重试"
+    },
+    {
+      "name": "native_capture_ready_hint",
+      "value": "开始抓包后，在浏览器或应用中发起请求"
+    },
+    {
+      "name": "native_capture_running_hint",
+      "value": "等待新请求，可在浏览器或应用中打开网页"
+    },
+    {
+      "name": "native_paused_count",
+      "value": "断点 · %d"
+    },
+    {
+      "name": "native_proxy_endpoint",
+      "value": "代理端口 · %d"
+    },
+    {
+      "name": "native_group_library",
+      "value": "记录与收藏"
+    },
+    {
+      "name": "native_group_connection",
+      "value": "网络与证书"
+    },
+    {
+      "name": "native_enabled",
+      "value": "已开启"
+    },
+    {
+      "name": "native_disabled",
+      "value": "已关闭"
+    },
+    {
+      "name": "native_tool_json_hint",
+      "value": "格式化、压缩与结构编辑"
+    },
+    {
+      "name": "native_tool_url_hint",
+      "value": "URL 编码与解码"
+    },
+    {
+      "name": "native_tool_base64_hint",
+      "value": "Base64 编码与解码"
+    },
+    {
+      "name": "native_tool_hex_hint",
+      "value": "文本与十六进制互转"
+    },
+    {
+      "name": "native_tool_hash_hint",
+      "value": "MD5 与 SHA-256 摘要"
+    },
+    {
+      "name": "native_tool_time_hint",
+      "value": "时间戳与日期转换"
+    },
+    {
+      "name": "native_feature_capture",
+      "value": "实时流量"
+    },
+    {
+      "name": "native_feature_capture_hint",
+      "value": "浏览全部流量与筛选结果"
+    },
+    {
+      "name": "native_feature_records",
+      "value": "请求搜索"
+    },
+    {
+      "name": "native_feature_records_hint",
+      "value": "按请求内容检索完整记录"
+    },
+    {
+      "name": "native_feature_domains",
+      "value": "域名过滤"
+    },
+    {
+      "name": "native_feature_domains_hint",
+      "value": "配置需要关注或排除的域名"
+    },
+    {
+      "name": "native_feature_history",
+      "value": "历史记录"
+    },
+    {
+      "name": "native_feature_history_hint",
+      "value": "查看已保存的抓包会话"
+    },
+    {
+      "name": "native_feature_favorites",
+      "value": "收藏夹"
+    },
+    {
+      "name": "native_feature_favorites_hint",
+      "value": "保存并整理重要请求"
+    },
+    {
+      "name": "native_feature_paused",
+      "value": "待处理断点"
+    },
+    {
+      "name": "native_feature_paused_hint",
+      "value": "编辑、放行或丢弃拦截的请求"
+    },
+    {
+      "name": "native_feature_requestActions",
+      "value": "请求操作"
+    },
+    {
+      "name": "native_feature_requestActions_hint",
+      "value": "从请求详情复制、收藏或导出"
+    },
+    {
+      "name": "native_feature_media",
+      "value": "媒体预览"
+    },
+    {
+      "name": "native_feature_media_hint",
+      "value": "从请求详情查看媒体正文"
+    },
+    {
+      "name": "native_feature_block",
+      "value": "请求屏蔽"
+    },
+    {
+      "name": "native_feature_block_hint",
+      "value": "拦截符合条件的请求"
+    },
+    {
+      "name": "native_feature_breakpoint",
+      "value": "断点规则"
+    },
+    {
+      "name": "native_feature_breakpoint_hint",
+      "value": "暂停请求或响应以便调试"
+    },
+    {
+      "name": "native_feature_rewrite",
+      "value": "请求重写"
+    },
+    {
+      "name": "native_feature_rewrite_hint",
+      "value": "修改请求和响应内容"
+    },
+    {
+      "name": "native_feature_map",
+      "value": "请求映射"
+    },
+    {
+      "name": "native_feature_map_hint",
+      "value": "映射地址或返回本地内容"
+    },
+    {
+      "name": "native_feature_crypto",
+      "value": "加解密规则"
+    },
+    {
+      "name": "native_feature_crypto_hint",
+      "value": "配置流量加解密处理"
+    },
+    {
+      "name": "native_feature_scripts",
+      "value": "脚本规则"
+    },
+    {
+      "name": "native_feature_scripts_hint",
+      "value": "使用脚本处理请求和响应"
+    },
+    {
+      "name": "native_feature_hosts",
+      "value": "Hosts"
+    },
+    {
+      "name": "native_feature_hosts_hint",
+      "value": "管理域名与地址的映射"
+    },
+    {
+      "name": "native_feature_environment",
+      "value": "环境变量"
+    },
+    {
+      "name": "native_feature_environment_hint",
+      "value": "管理规则使用的变量"
+    },
+    {
+      "name": "native_feature_http",
+      "value": "HTTP 调试"
+    },
+    {
+      "name": "native_feature_http_hint",
+      "value": "编辑并发送 HTTP 请求"
+    },
+    {
+      "name": "native_feature_websocket",
+      "value": "WebSocket"
+    },
+    {
+      "name": "native_feature_websocket_hint",
+      "value": "建立连接并收发消息"
+    },
+    {
+      "name": "native_feature_javascript",
+      "value": "JavaScript"
+    },
+    {
+      "name": "native_feature_javascript_hint",
+      "value": "编写并执行 JavaScript"
+    },
+    {
+      "name": "native_feature_replay",
+      "value": "请求重放"
+    },
+    {
+      "name": "native_feature_replay_hint",
+      "value": "配置并执行重放任务"
+    },
+    {
+      "name": "native_feature_qr",
+      "value": "二维码"
+    },
+    {
+      "name": "native_feature_qr_hint",
+      "value": "根据文本生成二维码"
+    },
+    {
+      "name": "native_feature_xml",
+      "value": "XML"
+    },
+    {
+      "name": "native_feature_xml_hint",
+      "value": "格式化与检查 XML"
+    },
+    {
+      "name": "native_feature_compare",
+      "value": "文本对比"
+    },
+    {
+      "name": "native_feature_compare_hint",
+      "value": "比较两段文本的差异"
+    },
+    {
+      "name": "native_feature_text",
+      "value": "文本编辑"
+    },
+    {
+      "name": "native_feature_text_hint",
+      "value": "编辑和处理文本内容"
+    },
+    {
+      "name": "native_feature_unicode",
+      "value": "Unicode"
+    },
+    {
+      "name": "native_feature_unicode_hint",
+      "value": "转换 Unicode 字符编码"
+    },
+    {
+      "name": "native_feature_aes",
+      "value": "AES"
+    },
+    {
+      "name": "native_feature_aes_hint",
+      "value": "加密或解密文本"
+    },
+    {
+      "name": "native_feature_regexp",
+      "value": "正则表达式"
+    },
+    {
+      "name": "native_feature_regexp_hint",
+      "value": "测试表达式与匹配结果"
+    },
+    {
+      "name": "native_feature_certificateHash",
+      "value": "证书哈希"
+    },
+    {
+      "name": "native_feature_certificateHash_hint",
+      "value": "计算证书指纹"
+    },
+    {
+      "name": "native_feature_jsonTree",
+      "value": "JSON 树"
+    },
+    {
+      "name": "native_feature_jsonTree_hint",
+      "value": "以树形结构浏览和编辑 JSON"
+    },
+    {
+      "name": "native_feature_settings",
+      "value": "设置"
+    },
+    {
+      "name": "native_feature_settings_hint",
+      "value": "管理网络、证书与偏好"
+    },
+    {
+      "name": "native_feature_network",
+      "value": "网络设置"
+    },
+    {
+      "name": "native_feature_network_hint",
+      "value": "端口、HTTPS 和上游代理"
+    },
+    {
+      "name": "native_feature_preferences",
+      "value": "界面与偏好"
+    },
+    {
+      "name": "native_feature_preferences_hint",
+      "value": "主题、语言与使用习惯"
+    },
+    {
+      "name": "native_feature_apps",
+      "value": "应用过滤"
+    },
+    {
+      "name": "native_feature_apps_hint",
+      "value": "按应用配置抓包范围"
+    },
+    {
+      "name": "native_feature_certificates",
+      "value": "CA 证书"
+    },
+    {
+      "name": "native_feature_certificates_hint",
+      "value": "管理 HTTPS 抓包证书"
+    },
+    {
+      "name": "native_feature_clientCertificates",
+      "value": "客户端证书"
+    },
+    {
+      "name": "native_feature_clientCertificates_hint",
+      "value": "管理双向 TLS 身份证书"
+    },
+    {
+      "name": "native_feature_weakNetwork",
+      "value": "弱网模拟"
+    },
+    {
+      "name": "native_feature_weakNetwork_hint",
+      "value": "配置延迟、限速与丢包"
+    },
+    {
+      "name": "native_feature_reports",
+      "value": "流量上报"
+    },
+    {
+      "name": "native_feature_reports_hint",
+      "value": "管理流量上报目标"
+    },
+    {
+      "name": "native_feature_mcp",
+      "value": "MCP 服务"
+    },
+    {
+      "name": "native_feature_mcp_hint",
+      "value": "连接自动化工具与客户端"
+    },
+    {
+      "name": "native_feature_remote",
+      "value": "远程设备"
+    },
+    {
+      "name": "native_feature_remote_hint",
+      "value": "连接并管理远程代理"
+    },
+    {
+      "name": "native_feature_highlight",
+      "value": "关键词高亮"
+    },
+    {
+      "name": "native_feature_highlight_hint",
+      "value": "为匹配的请求设置醒目标记"
+    },
+    {
+      "name": "native_feature_about",
+      "value": "关于"
+    },
+    {
+      "name": "native_feature_about_hint",
+      "value": "版本信息与开源许可"
+    },
+    {
+      "name": "native_feature_features",
+      "value": "全部功能"
+    },
+    {
+      "name": "native_feature_features_hint",
+      "value": "按分类查找所有功能"
+    },
+    {
+      "name": "native_json",
+      "value": "JSON"
+    },
+    {
+      "name": "native_url",
+      "value": "URL"
+    },
+    {
+      "name": "native_base64",
+      "value": "Base64"
+    },
+    {
+      "name": "native_hex",
+      "value": "HEX"
+    },
+    {
+      "name": "native_hash",
+      "value": "MD5 / SHA-256"
+    },
+    {
+      "name": "native_request_failed",
+      "value": "失败"
+    },
+    {
+      "name": "native_start_service",
+      "value": "启动服务"
+    },
+    {
+      "name": "native_stop_service",
+      "value": "停止服务"
+    },
+    {
+      "name": "native_tree_code",
+      "value": "树 / 代码"
+    },
+    {
+      "name": "native_connection_show",
+      "value": "展开连接信息"
+    },
+    {
+      "name": "native_connection_hide",
+      "value": "收起连接信息"
+    },
+    {
+      "name": "native_generate_qr",
+      "value": "生成二维码"
+    },
+    {
+      "name": "native_qr_content",
+      "value": "二维码内容"
+    },
+    {
+      "name": "native_input_label",
+      "value": "输入内容"
+    },
+    {
+      "name": "native_qr_placeholder",
+      "value": "输入文本或网址"
+    },
+    {
+      "name": "native_editor_limit",
+      "value": "最多支持 512 KiB 内容"
+    },
+    {
+      "name": "native_editor_count",
+      "value": "%d 行 · %d 字符"
+    },
+    {
+      "name": "native_editor_expand",
+      "value": "展开编辑"
+    },
+    {
+      "name": "native_editor_fold",
+      "value": "折叠代码块"
+    },
+    {
+      "name": "native_tree_parent",
+      "value": "上一级"
+    },
+    {
+      "name": "native_tree_key",
+      "value": "键名 / 新键名"
+    },
+    {
+      "name": "native_tree_value",
+      "value": "JSON 值"
+    },
+    {
+      "name": "native_tree_set",
+      "value": "替换值"
+    },
+    {
+      "name": "native_tree_add",
+      "value": "新增节点"
+    },
+    {
+      "name": "native_tree_rename",
+      "value": "重命名"
+    },
+    {
+      "name": "native_form_name",
+      "value": "名称"
+    },
+    {
+      "name": "native_form_url",
+      "value": "URL 匹配规则"
+    },
+    {
+      "name": "native_form_enabled",
+      "value": "启用规则"
+    },
+    {
+      "name": "native_form_type",
+      "value": "屏蔽类型"
+    },
+    {
+      "name": "native_form_host",
+      "value": "域名"
+    },
+    {
+      "name": "native_form_toAddress",
+      "value": "目标地址"
+    },
+    {
+      "name": "native_form_interceptRequest",
+      "value": "拦截请求"
+    },
+    {
+      "name": "native_form_interceptResponse",
+      "value": "拦截响应"
+    },
+    {
+      "name": "native_form_urlPattern",
+      "value": "URL 匹配规则"
+    },
+    {
+      "name": "native_form_script",
+      "value": "脚本源码"
+    },
+    {
+      "name": "native_form_urls",
+      "value": "匹配 URL 列表"
+    },
+    {
+      "name": "native_form_variables",
+      "value": "变量列表"
+    },
+    {
+      "name": "native_form_port",
+      "value": "代理端口"
+    },
+    {
+      "name": "native_form_enableSsl",
+      "value": "HTTPS 抓包"
+    },
+    {
+      "name": "native_form_enabledHttp2",
+      "value": "HTTP/2"
+    },
+    {
+      "name": "native_form_enableSocks5",
+      "value": "SOCKS5"
+    },
+    {
+      "name": "native_form_startup",
+      "value": "启动时抓包"
+    },
+    {
+      "name": "native_form_proxyPassDomains",
+      "value": "绕过域名"
+    },
+    {
+      "name": "native_form_historyCacheTime",
+      "value": "历史保留时间"
+    },
+    {
+      "name": "native_form_externalProxy",
+      "value": "上游代理"
+    },
+    {
+      "name": "native_form_theme",
+      "value": "主题模式"
+    },
+    {
+      "name": "native_form_locale",
+      "value": "语言"
+    },
+    {
+      "name": "native_form_accent",
+      "value": "主题色（ARGB）"
+    },
+    {
+      "name": "native_form_clearConfirm",
+      "value": "清空前确认"
+    },
+    {
+      "name": "native_form_invalid",
+      "value": "请检查输入内容"
+    },
+    {
+      "name": "native_form_rules_empty",
+      "value": "暂无规则，点击新增开始配置"
+    },
+    {
+      "name": "native_form_request_content",
+      "value": "请求内容"
+    },
+    {
+      "name": "native_form_curl",
+      "value": "cURL 导入 / 导出"
+    },
+    {
+      "name": "native_form_method",
+      "value": "请求方法"
+    },
+    {
+      "name": "native_form_headers",
+      "value": "请求头"
+    },
+    {
+      "name": "native_form_body",
+      "value": "请求正文"
+    },
+    {
+      "name": "native_form_document",
+      "value": "配置"
+    },
+    {
+      "name": "native_form_source",
+      "value": "源码"
+    },
+    {
+      "name": "native_form_input",
+      "value": "输入内容"
+    },
+    {
+      "name": "native_form_token",
+      "value": "访问令牌"
+    },
+    {
+      "name": "native_form_global",
+      "value": "启用此类规则"
+    },
+    {
+      "name": "native_form_apply",
+      "value": "应用开关"
+    },
+    {
+      "name": "native_form_rules",
+      "value": "规则列表"
+    },
+    {
+      "name": "native_form_saved_hint",
+      "value": "配置在保存成功后生效"
+    },
+    {
+      "name": "native_form_response_empty",
+      "value": "发送请求后在这里查看响应"
+    },
+    {
+      "name": "native_form_input_empty",
+      "value": "输入需要处理的内容"
+    },
+    {
+      "name": "native_form_output_empty",
+      "value": "运行工具后在这里查看结果"
+    },
+    {
+      "name": "native_form_collapse_summary",
+      "value": "收起请求信息"
+    },
+    {
+      "name": "native_form_expand_summary",
+      "value": "展开请求信息"
+    },
+    {
+      "name": "native_form_import",
+      "value": "导入"
+    },
+    {
+      "name": "native_form_export",
+      "value": "导出"
+    },
+    {
+      "name": "native_form_reset",
+      "value": "重置"
+    },
+    {
+      "name": "native_choice_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "native_choice_light",
+      "value": "浅色"
+    },
+    {
+      "name": "native_choice_dark",
+      "value": "深色"
+    },
+    {
+      "name": "native_choice_blockRequest",
+      "value": "屏蔽请求"
+    },
+    {
+      "name": "native_choice_blockResponse",
+      "value": "屏蔽响应"
+    },
+    {
+      "name": "native_choice_chinese",
+      "value": "简体中文"
+    },
+    {
+      "name": "native_choice_english",
+      "value": "English"
+    },
+    {
+      "name": "native_rule_content",
+      "value": "规则内容"
+    },
+    {
+      "name": "native_ca_generate",
+      "value": "生成新证书"
+    },
+    {
+      "name": "native_ca_export_ca",
+      "value": "导出 CA 证书（CRT）"
+    },
+    {
+      "name": "native_ca_restore",
+      "value": "恢复上次证书"
+    },
+    {
+      "name": "native_ca_valid",
+      "value": "证书有效"
+    },
+    {
+      "name": "native_ca_invalid",
+      "value": "证书不可用"
+    },
+    {
+      "name": "native_ca_subject",
+      "value": "证书主体"
+    },
+    {
+      "name": "native_ca_dates",
+      "value": "有效期（起止）"
+    },
+    {
+      "name": "native_ca_install_hint",
+      "value": "生成新证书后，请重新在系统中安装并信任该 CA 证书。"
+    },
+    {
+      "name": "native_ca_exported",
+      "value": "证书文件已保存"
+    },
+    {
+      "name": "native_ca_replace_confirm",
+      "value": "此操作将替换当前抓包 CA 证书，需要重新安装并信任。当前证书会备份，可恢复上次证书。是否继续？"
+    },
+    {
+      "name": "native_ca_not_ca",
+      "value": "此证书不是 CA 证书，原证书未更改"
+    },
+    {
+      "name": "native_ca_expired",
+      "value": "证书已过期或尚未生效，原证书未更改"
+    },
+    {
+      "name": "native_fields_enabled",
+      "value": "启用"
+    },
+    {
+      "name": "native_fields_name",
+      "value": "名称"
+    },
+    {
+      "name": "native_fields_url",
+      "value": "匹配 URL（支持 *）"
+    },
+    {
+      "name": "native_fields_type",
+      "value": "操作类型"
+    },
+    {
+      "name": "native_fields_item",
+      "value": "映射响应"
+    },
+    {
+      "name": "native_fields_statusCode",
+      "value": "状态码"
+    },
+    {
+      "name": "native_fields_headers",
+      "value": "头部字段"
+    },
+    {
+      "name": "native_fields_body",
+      "value": "正文"
+    },
+    {
+      "name": "native_fields_bodyType",
+      "value": "正文格式"
+    },
+    {
+      "name": "native_fields_bodyFile",
+      "value": "正文文件路径"
+    },
+    {
+      "name": "native_fields_script",
+      "value": "脚本"
+    },
+    {
+      "name": "native_fields_method",
+      "value": "请求方法"
+    },
+    {
+      "name": "native_fields_items",
+      "value": "重写操作（按顺序执行）"
+    },
+    {
+      "name": "native_fields_values",
+      "value": "操作内容"
+    },
+    {
+      "name": "native_fields_key",
+      "value": "键 / 匹配内容"
+    },
+    {
+      "name": "native_fields_value",
+      "value": "值 / 替换内容"
+    },
+    {
+      "name": "native_fields_useRegex",
+      "value": "使用正则表达式"
+    },
+    {
+      "name": "native_fields_redirectUrl",
+      "value": "重定向地址"
+    },
+    {
+      "name": "native_fields_path",
+      "value": "请求路径"
+    },
+    {
+      "name": "native_fields_queryParam",
+      "value": "查询参数"
+    },
+    {
+      "name": "native_fields_urlPattern",
+      "value": "匹配 URL（支持 *）"
+    },
+    {
+      "name": "native_fields_field",
+      "value": "正文 JSON 字段（留空处理全文）"
+    },
+    {
+      "name": "native_fields_config",
+      "value": "加解密参数"
+    },
+    {
+      "name": "native_fields_iv",
+      "value": "初始化向量 IV"
+    },
+    {
+      "name": "native_fields_mode",
+      "value": "加密模式"
+    },
+    {
+      "name": "native_fields_padding",
+      "value": "填充方式"
+    },
+    {
+      "name": "native_fields_keyLength",
+      "value": "密钥长度（位）"
+    },
+    {
+      "name": "native_fields_ivSource",
+      "value": "IV 来源"
+    },
+    {
+      "name": "native_fields_ivPrefixLength",
+      "value": "前缀 IV 长度（字节）"
+    },
+    {
+      "name": "native_fields_latencyMs",
+      "value": "延迟（毫秒）"
+    },
+    {
+      "name": "native_fields_bandwidthKbps",
+      "value": "带宽（Kbps，0 不限速）"
+    },
+    {
+      "name": "native_fields_failureRate",
+      "value": "失败率（0 至 1）"
+    },
+    {
+      "name": "native_fields_port",
+      "value": "代理端口"
+    },
+    {
+      "name": "native_fields_enableSsl",
+      "value": "HTTPS 解密"
+    },
+    {
+      "name": "native_fields_enabledHttp2",
+      "value": "HTTP/2"
+    },
+    {
+      "name": "native_fields_enableSocks5",
+      "value": "SOCKS5"
+    },
+    {
+      "name": "native_fields_startup",
+      "value": "启动时抓包"
+    },
+    {
+      "name": "native_fields_proxyPassDomains",
+      "value": "VPN 绕过域名（逗号分隔）"
+    },
+    {
+      "name": "native_fields_historyCacheTime",
+      "value": "历史缓存时长"
+    },
+    {
+      "name": "native_fields_externalProxy",
+      "value": "上游代理"
+    },
+    {
+      "name": "native_fields_whitelist",
+      "value": "HTTPS 解密白名单"
+    },
+    {
+      "name": "native_fields_blacklist",
+      "value": "HTTPS 解密黑名单"
+    },
+    {
+      "name": "native_fields_capturePacket",
+      "value": "抓取上游代理流量"
+    },
+    {
+      "name": "native_fields_host",
+      "value": "主机 / 域名"
+    },
+    {
+      "name": "native_fields_username",
+      "value": "用户名"
+    },
+    {
+      "name": "native_fields_password",
+      "value": "密码"
+    },
+    {
+      "name": "native_fields_list",
+      "value": "匹配项（每行一项）"
+    },
+    {
+      "name": "native_fields_appWhitelistEnabled",
+      "value": "使用应用白名单"
+    },
+    {
+      "name": "native_fields_appWhitelist",
+      "value": "应用白名单（每行一个包名）"
+    },
+    {
+      "name": "native_fields_appBlacklist",
+      "value": "应用黑名单（每行一个包名）"
+    },
+    {
+      "name": "native_fields_theme",
+      "value": "主题"
+    },
+    {
+      "name": "native_fields_locale",
+      "value": "语言"
+    },
+    {
+      "name": "native_fields_accent",
+      "value": "主题色（#AARRGGBB）"
+    },
+    {
+      "name": "native_fields_clearConfirm",
+      "value": "清空前确认"
+    },
+    {
+      "name": "native_fields_bottomNavigation",
+      "value": "显示底部导航"
+    },
+    {
+      "name": "native_fields_variables",
+      "value": "环境变量"
+    },
+    {
+      "name": "native_fields_urls",
+      "value": "匹配 URL（每行一项）"
+    },
+    {
+      "name": "native_fields_id",
+      "value": "标识（对应已导入证书文件）"
+    },
+    {
+      "name": "native_fields_domains",
+      "value": "适用域名（每行一项）"
+    },
+    {
+      "name": "native_fields_serverUrl",
+      "value": "上报地址"
+    },
+    {
+      "name": "native_fields_root",
+      "value": "条目列表"
+    },
+    {
+      "name": "native_forms_add",
+      "value": "添加一项"
+    },
+    {
+      "name": "native_forms_remove",
+      "value": "删除此项"
+    },
+    {
+      "name": "native_forms_entry",
+      "value": "条目"
+    },
+    {
+      "name": "native_forms_empty",
+      "value": "暂无条目，点击添加"
+    },
+    {
+      "name": "native_forms_malformed",
+      "value": "配置格式不兼容，请重新载入或导入有效配置"
+    },
+    {
+      "name": "native_forms_saved_hint",
+      "value": "修改后点击右上角保存"
+    },
+    {
+      "name": "native_options_local",
+      "value": "本地响应"
+    },
+    {
+      "name": "native_options_script",
+      "value": "脚本响应"
+    },
+    {
+      "name": "native_options_requestReplace",
+      "value": "请求替换"
+    },
+    {
+      "name": "native_options_responseReplace",
+      "value": "响应替换"
+    },
+    {
+      "name": "native_options_requestUpdate",
+      "value": "请求更新"
+    },
+    {
+      "name": "native_options_responseUpdate",
+      "value": "响应更新"
+    },
+    {
+      "name": "native_options_redirect",
+      "value": "重定向"
+    },
+    {
+      "name": "native_options_replaceRequestLine",
+      "value": "替换请求行"
+    },
+    {
+      "name": "native_options_replaceRequestHeader",
+      "value": "替换请求头"
+    },
+    {
+      "name": "native_options_replaceRequestBody",
+      "value": "替换请求正文"
+    },
+    {
+      "name": "native_options_replaceResponseStatus",
+      "value": "替换响应状态"
+    },
+    {
+      "name": "native_options_replaceResponseHeader",
+      "value": "替换响应头"
+    },
+    {
+      "name": "native_options_replaceResponseBody",
+      "value": "替换响应正文"
+    },
+    {
+      "name": "native_options_updateBody",
+      "value": "更新正文"
+    },
+    {
+      "name": "native_options_addQueryParam",
+      "value": "新增查询参数"
+    },
+    {
+      "name": "native_options_removeQueryParam",
+      "value": "删除查询参数"
+    },
+    {
+      "name": "native_options_updateQueryParam",
+      "value": "更新查询参数"
+    },
+    {
+      "name": "native_options_addHeader",
+      "value": "新增头部"
+    },
+    {
+      "name": "native_options_removeHeader",
+      "value": "删除头部"
+    },
+    {
+      "name": "native_options_updateHeader",
+      "value": "更新头部"
+    },
+    {
+      "name": "native_options_text",
+      "value": "文本"
+    },
+    {
+      "name": "native_options_base64",
+      "value": "Base64"
+    },
+    {
+      "name": "native_options_file",
+      "value": "文件"
+    },
+    {
+      "name": "native_options_manual",
+      "value": "手动设置"
+    },
+    {
+      "name": "native_options_prefix",
+      "value": "正文前缀"
+    },
+    {
+      "name": "native_options_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "native_options_light",
+      "value": "浅色"
+    },
+    {
+      "name": "native_options_dark",
+      "value": "深色"
+    },
+    {
+      "name": "native_options_blockRequest",
+      "value": "屏蔽请求"
+    },
+    {
+      "name": "native_options_blockResponse",
+      "value": "屏蔽响应"
+    },
+    {
+      "name": "native_options_zh_CN",
+      "value": "简体中文"
+    },
+    {
+      "name": "native_options_en_US",
+      "value": "English"
+    },
+    {
+      "name": "native_highlight_enabled",
+      "value": "启用关键词高亮"
+    },
+    {
+      "name": "native_highlight_keywords",
+      "value": "关键词与颜色"
+    },
+    {
+      "name": "native_highlight_color",
+      "value": "颜色值"
+    },
+    {
+      "name": "native_form_all_methods",
+      "value": "全部方法"
+    },
+    {
+      "name": "native_about_edition",
+      "value": "HarmonyOS 原生版"
+    },
+    {
+      "name": "native_about_description",
+      "value": "网络请求查看、调试与规则管理"
+    },
+    {
+      "name": "native_about_version",
+      "value": "当前版本"
+    },
+    {
+      "name": "native_about_version_error",
+      "value": "暂时无法读取版本信息，请重试"
+    },
+    {
+      "name": "native_about_copied",
+      "value": "版本信息已复制"
+    },
+    {
+      "name": "native_about_copy_error",
+      "value": "复制失败，请重试"
+    },
+    {
+      "name": "native_about_license_error",
+      "value": "许可证读取失败，请重试"
+    },
+    {
+      "name": "native_about_retry",
+      "value": "重试"
+    },
+    {
+      "name": "native_about_license",
+      "value": "开源许可"
+    },
+    {
+      "name": "native_about_copy",
+      "value": "复制版本"
+    },
+    {
+      "name": "native_history_count",
+      "value": "%d 条请求"
+    },
+    {
+      "name": "native_history_total",
+      "value": "共 %d 条"
+    },
+    {
+      "name": "native_history_open",
+      "value": "查看请求"
+    },
+    {
+      "name": "native_history_export",
+      "value": "导出 HAR"
+    },
+    {
+      "name": "native_history_detail",
+      "value": "历史请求详情"
+    },
+    {
+      "name": "native_history_imported",
+      "value": "历史记录已导入"
+    },
+    {
+      "name": "native_history_exported",
+      "value": "HAR 文件已保存"
+    },
+    {
+      "name": "native_history_failed",
+      "value": "操作失败，请确认 HAR 文件有效或刷新后重试"
+    },
+    {
+      "name": "native_history_delete_confirm",
+      "value": "删除 %s 的历史记录？此操作将删除此组请求。"
+    },
+    {
+      "name": "native_history_empty",
+      "value": "暂无历史记录\n抓包后的请求会自动保存在这里，也可导入 HAR 文件"
+    },
+    {
+      "name": "native_history_no_requests",
+      "value": "这份历史记录中没有请求"
+    },
+    {
+      "name": "native_history_skipped",
+      "value": "已跳过 %d 条不完整或损坏的记录"
+    },
+    {
+      "name": "native_history_binary",
+      "value": "二进制正文（十六进制预览）"
+    },
+    {
+      "name": "native_history_preview",
+      "value": "正文预览已限制长度，导出 HAR 可获取完整内容"
+    },
+    {
+      "name": "native_history_headers_limited",
+      "value": "头部仅显示前 100 项及有限长度，完整内容请导出 HAR"
+    },
+    {
+      "name": "native_copied",
+      "value": "已复制到剪贴板"
+    },
+    {
+      "name": "native_initializing",
+      "value": "正在初始化代理…"
+    },
+    {
+      "name": "native_action_drop",
+      "value": "丢弃请求"
+    },
+    {
+      "name": "native_action_rotate",
+      "value": "轮换访问令牌"
+    },
+    {
+      "name": "native_form_status",
+      "value": "状态码"
+    },
+    {
+      "name": "native_form_reason",
+      "value": "原因"
+    },
+    {
+      "name": "native_form_body_kind",
+      "value": "正文类型"
+    },
+    {
+      "name": "native_form_messages",
+      "value": "消息"
+    },
+    {
+      "name": "native_form_right",
+      "value": "对比文本"
+    },
+    {
+      "name": "native_form_pattern",
+      "value": "匹配表达式"
+    },
+    {
+      "name": "native_form_replacement",
+      "value": "替换内容"
+    },
+    {
+      "name": "native_form_case_sensitive",
+      "value": "区分大小写"
+    },
+    {
+      "name": "native_paused_empty",
+      "value": "暂无待处理请求"
+    },
+    {
+      "name": "native_paused_release",
+      "value": "放行请求"
+    },
+    {
+      "name": "native_paused_decision",
+      "value": "处理决定"
+    },
+    {
+      "name": "native_paused_request_phase",
+      "value": "请求阶段"
+    },
+    {
+      "name": "native_paused_response_phase",
+      "value": "响应阶段"
+    },
+    {
+      "name": "native_paused_original",
+      "value": "原始请求"
+    },
+    {
+      "name": "native_mcp_endpoint",
+      "value": "服务地址"
+    },
+    {
+      "name": "native_mcp_running",
+      "value": "服务运行中"
+    },
+    {
+      "name": "native_mcp_stopped",
+      "value": "服务未运行"
+    },
+    {
+      "name": "native_mcp_port",
+      "value": "MCP 端口"
+    },
+    {
+      "name": "native_mcp_copy_token",
+      "value": "复制令牌"
+    },
+    {
+      "name": "native_ws_session",
+      "value": "会话消息"
+    },
+    {
+      "name": "native_ws_hint",
+      "value": "每条消息一个 JSON 字符串"
+    },
+    {
+      "name": "native_script_console",
+      "value": "控制台输出"
+    },
+    {
+      "name": "native_replay_empty",
+      "value": "暂无已保存请求"
+    },
+    {
+      "name": "native_favorites_empty",
+      "value": "暂无收藏"
+    },
+    {
+      "name": "native_document_save_hint",
+      "value": "保存后生效"
+    },
+    {
+      "name": "native_options_original",
+      "value": "原始内容"
+    },
+    {
+      "name": "native_action_unknown",
+      "value": "未知操作"
+    },
+    {
+      "name": "native_form_unknown_field",
+      "value": "未命名字段"
+    },
+    {
+      "name": "native_favorite_add",
+      "value": "添加收藏"
+    },
+    {
+      "name": "native_favorite_added",
+      "value": "已加入收藏"
+    },
+    {
+      "name": "native_request_actions_current",
+      "value": "当前请求"
+    },
+    {
+      "name": "native_request_actions_pick",
+      "value": "在下方列表中选择一个请求"
+    },
+    {
+      "name": "native_request_actions_missing",
+      "value": "该请求已不在当前列表，仍可查看详情"
+    },
+    {
+      "name": "native_error_abi_retired",
+      "value": "原生接口已停用"
+    },
+    {
+      "name": "native_error_breakpoint_expired",
+      "value": "断点已过期"
+    },
+    {
+      "name": "native_error_busy",
+      "value": "正忙，请稍后重试"
+    },
+    {
+      "name": "native_error_capture_busy",
+      "value": "抓包正忙"
+    },
+    {
+      "name": "native_error_capture_rejected",
+      "value": "抓包请求被拒绝"
+    },
+    {
+      "name": "native_error_chunk_limit",
+      "value": "分块超出上限"
+    },
+    {
+      "name": "native_error_client_certificate_expired",
+      "value": "客户端证书已过期"
+    },
+    {
+      "name": "native_error_config_busy",
+      "value": "配置正忙"
+    },
+    {
+      "name": "native_error_config_unavailable",
+      "value": "配置不可用"
+    },
+    {
+      "name": "native_error_config_write_failed",
+      "value": "配置写入失败"
+    },
+    {
+      "name": "native_error_copy_limit",
+      "value": "复制内容超出上限"
+    },
+    {
+      "name": "native_error_decoded_preview_limit",
+      "value": "解码预览超出上限"
+    },
+    {
+      "name": "native_error_disk_error",
+      "value": "磁盘错误"
+    },
+    {
+      "name": "native_error_draining",
+      "value": "正在关闭，请稍后重试"
+    },
+    {
+      "name": "native_error_editor_busy",
+      "value": "编辑器正忙"
+    },
+    {
+      "name": "native_error_editor_closed",
+      "value": "编辑器已关闭"
+    },
+    {
+      "name": "native_error_editor_file_limit",
+      "value": "编辑器文件超出上限"
+    },
+    {
+      "name": "native_error_editor_operation_failed",
+      "value": "编辑器操作失败"
+    },
+    {
+      "name": "native_error_editor_output_limit",
+      "value": "编辑器输出超出上限"
+    },
+    {
+      "name": "native_error_editor_unavailable",
+      "value": "编辑器不可用"
+    },
+    {
+      "name": "native_error_export_unavailable",
+      "value": "导出不可用"
+    },
+    {
+      "name": "native_error_favorite_expired",
+      "value": "收藏已过期"
+    },
+    {
+      "name": "native_error_feature_unavailable",
+      "value": "功能不可用"
+    },
+    {
+      "name": "native_error_frame_expired",
+      "value": "数据帧已过期"
+    },
+    {
+      "name": "native_error_history_expired",
+      "value": "历史记录已过期"
+    },
+    {
+      "name": "native_error_invalid_argument",
+      "value": "参数无效"
+    },
+    {
+      "name": "native_error_invalid_body_mode",
+      "value": "正文模式无效"
+    },
+    {
+      "name": "native_error_invalid_capture_state",
+      "value": "抓包状态无效"
+    },
+    {
+      "name": "native_error_invalid_config_arguments",
+      "value": "配置参数无效"
+    },
+    {
+      "name": "native_error_invalid_detail_arguments",
+      "value": "详情参数无效"
+    },
+    {
+      "name": "native_error_invalid_detail_side",
+      "value": "请求方向无效"
+    },
+    {
+      "name": "native_error_invalid_editor_arguments",
+      "value": "编辑器参数无效"
+    },
+    {
+      "name": "native_error_invalid_editor_field",
+      "value": "编辑器字段无效"
+    },
+    {
+      "name": "native_error_invalid_editor_fields",
+      "value": "编辑器字段列表无效"
+    },
+    {
+      "name": "native_error_invalid_file_field",
+      "value": "文件字段无效"
+    },
+    {
+      "name": "native_error_invalid_image",
+      "value": "图片无效"
+    },
+    {
+      "name": "native_error_invalid_limit",
+      "value": "数量上限无效"
+    },
+    {
+      "name": "native_error_invalid_request_id",
+      "value": "请求 ID 无效"
+    },
+    {
+      "name": "native_error_invalid_section",
+      "value": "页面无效"
+    },
+    {
+      "name": "native_error_invalid_structure_arguments",
+      "value": "结构参数无效"
+    },
+    {
+      "name": "native_error_invalid_tool_arguments",
+      "value": "工具参数无效"
+    },
+    {
+      "name": "native_error_javascript_busy",
+      "value": "JavaScript 正忙"
+    },
+    {
+      "name": "native_error_javascript_error",
+      "value": "JavaScript 执行出错"
+    },
+    {
+      "name": "native_error_javascript_timeout",
+      "value": "JavaScript 执行超时"
+    },
+    {
+      "name": "native_error_javascript_worker_failed",
+      "value": "JavaScript 工作线程失败"
+    },
+    {
+      "name": "native_error_json_depth_limit",
+      "value": "JSON 层级超出上限"
+    },
+    {
+      "name": "native_error_json_preview_limit",
+      "value": "JSON 预览超出上限"
+    },
+    {
+      "name": "native_error_json_tree_limit",
+      "value": "JSON 树超出上限"
+    },
+    {
+      "name": "native_error_library_busy",
+      "value": "记录库正忙"
+    },
+    {
+      "name": "native_error_message_expired",
+      "value": "消息已过期"
+    },
+    {
+      "name": "native_error_native_route_required",
+      "value": "需要原生路由"
+    },
+    {
+      "name": "native_error_native_ui_disposed",
+      "value": "界面已释放"
+    },
+    {
+      "name": "native_error_navigation_busy",
+      "value": "导航正忙"
+    },
+    {
+      "name": "native_error_no_response",
+      "value": "没有响应"
+    },
+    {
+      "name": "native_error_not_implemented",
+      "value": "尚未实现"
+    },
+    {
+      "name": "native_error_not_media",
+      "value": "不是媒体内容"
+    },
+    {
+      "name": "native_error_picker_already_active",
+      "value": "文件选择器已打开"
+    },
+    {
+      "name": "native_error_port_in_use",
+      "value": "端口被占用"
+    },
+    {
+      "name": "native_error_qr_input_limit",
+      "value": "二维码输入超出上限"
+    },
+    {
+      "name": "native_error_remote_source_limit",
+      "value": "远程来源超出上限"
+    },
+    {
+      "name": "native_error_replay_expired",
+      "value": "重放任务已过期"
+    },
+    {
+      "name": "native_error_request_expired",
+      "value": "请求已过期"
+    },
+    {
+      "name": "native_error_rollback_failed",
+      "value": "回滚失败"
+    },
+    {
+      "name": "native_error_rule_changed",
+      "value": "规则已变更"
+    },
+    {
+      "name": "native_error_rule_expired",
+      "value": "规则已过期"
+    },
+    {
+      "name": "native_error_rule_size_limit",
+      "value": "规则大小超出上限"
+    },
+    {
+      "name": "native_error_rules_busy",
+      "value": "规则正忙"
+    },
+    {
+      "name": "native_error_session_expired",
+      "value": "会话已过期"
+    },
+    {
+      "name": "native_error_settings_busy",
+      "value": "设置正忙"
+    },
+    {
+      "name": "native_error_stale_handle",
+      "value": "句柄已失效"
+    },
+    {
+      "name": "native_error_tool_input_limit",
+      "value": "工具输入超出上限"
+    },
+    {
+      "name": "native_error_tool_output_limit",
+      "value": "工具输出超出上限"
+    },
+    {
+      "name": "native_error_unknown_config",
+      "value": "未知配置"
+    },
+    {
+      "name": "native_error_unknown_editor",
+      "value": "未知编辑器"
+    },
+    {
+      "name": "native_error_unknown_editor_action",
+      "value": "未知编辑器操作"
+    },
+    {
+      "name": "native_error_unknown_library_action",
+      "value": "未知记录库操作"
+    },
+    {
+      "name": "native_error_unknown_media_action",
+      "value": "未知媒体操作"
+    },
+    {
+      "name": "native_error_unknown_native_library",
+      "value": "未知原生记录库"
+    },
+    {
+      "name": "native_error_unknown_native_settings",
+      "value": "未知原生设置"
+    },
+    {
+      "name": "native_error_unknown_remote_action",
+      "value": "未知远程操作"
+    },
+    {
+      "name": "native_error_unknown_rule_action",
+      "value": "未知规则操作"
+    },
+    {
+      "name": "native_error_unknown_rule_field",
+      "value": "未知规则字段"
+    },
+    {
+      "name": "native_error_unknown_rules",
+      "value": "未知规则集"
+    },
+    {
+      "name": "native_error_unknown_settings_action",
+      "value": "未知设置操作"
+    },
+    {
+      "name": "native_error_unknown_tool_operation",
+      "value": "未知工具操作"
+    },
+    {
+      "name": "native_error_unsupported_preview_encoding",
+      "value": "不支持的预览编码"
+    },
+    {
+      "name": "native_error_websocket_not_connected",
+      "value": "WebSocket 未连接"
+    },
+    {
+      "name": "native_error_native_not_ready",
+      "value": "代理尚未就绪"
+    },
+    {
+      "name": "native_error_native_ui_failed",
+      "value": "原生调用失败"
+    },
+    {
+      "name": "native_error_invalid_boolean_result",
+      "value": "返回结果无效"
+    },
+    {
+      "name": "native_error_operation_cancelled",
+      "value": "操作已取消"
+    },
+    {
+      "name": "native_error_unknown_native_feature",
+      "value": "未知功能"
+    },
+    {
+      "name": "native_error_vpn_start_failed",
+      "value": "启动抓包失败"
+    },
+    {
+      "name": "native_error_vpn_stop_failed",
+      "value": "停止抓包失败"
+    },
+    {
+      "name": "native_error_history_file_service_unavailable",
+      "value": "历史文件服务不可用"
+    },
+    {
+      "name": "native_error_certificate_file_service_unavailable",
+      "value": "证书文件服务不可用"
+    },
+    {
+      "name": "native_error_configuration_file_service_unavailable",
+      "value": "配置文件服务不可用"
+    },
+    {
+      "name": "native_qr_invalid",
+      "value": "二维码数据无效"
+    },
+    {
+      "name": "native_media_pick",
+      "value": "选择文件"
+    },
+    {
+      "name": "native_media_hint",
+      "value": "选择图片或视频以在本地预览。"
+    },
+    {
+      "name": "native_form_path",
+      "value": "文件路径"
+    },
+    {
+      "name": "native_error_media_file_unavailable",
+      "value": "所选文件已不可用"
+    },
+    {
+      "name": "native_error_media_file_too_large",
+      "value": "所选文件过大，无法预览"
+    },
+    {
+      "name": "native_error_media_type_unsupported",
+      "value": "该文件类型不支持预览"
+    },
+    {
+      "name": "native_error_invalid_media_action",
+      "value": "不支持的媒体操作"
+    },
+    {
+      "name": "native_error_media_file_service_unavailable",
+      "value": "文件选择器不可用"
+    },
+    {
+      "name": "native_error_favorite_save_failed",
+      "value": "收藏保存失败"
+    },
+    {
+      "name": "native_media_preview",
+      "value": "媒体预览"
+    }
+  ]
+}

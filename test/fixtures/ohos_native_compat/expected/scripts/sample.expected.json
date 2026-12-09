@@ -1,0 +1,6 @@
+{
+  "exports": [
+    "onRequest"
+  ],
+  "runs_without_modification": true
+}

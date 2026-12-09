@@ -1,0 +1,56 @@
+param(
+  [string]$SdkRoot = $env:DEVECO_SDK_HOME,
+  [switch]$HostOnly
+)
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $repoRoot
+
+function Invoke-Checked([string]$Program, [string[]]$Arguments) {
+  # Python and node write progress and warnings to stderr. Windows PowerShell
+  # turns any native stderr line into a terminating error while
+  # ErrorActionPreference is Stop, so the exit code is the only verdict here.
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $Program @Arguments
+  } finally {
+    $ErrorActionPreference = $previous
+  }
+  if ($LASTEXITCODE -ne 0) { throw "Native check failed: $Program $($Arguments -join ' ')" }
+}
+
+Invoke-Checked python @('tool/contract_extract.py', '--check')
+Invoke-Checked python @('tool/storage_inventory.py', '--check')
+Invoke-Checked python @('tool/check_native_only.py')
+& "$PSScriptRoot/build_ohos_native.ps1" -Mode Host
+if ($LASTEXITCODE -ne 0) { throw 'Native host build/tests failed' }
+# Every top-level ArkTS test is part of the gate. Discovering them instead of
+# listing them keeps new suites from silently dropping out of CI. Obsolete
+# Flutter-era suites live in test/legacy and are intentionally not run.
+$nodeTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'test') -Filter 'ohos_*_test.cjs' |
+  Sort-Object Name | ForEach-Object { "test/$($_.Name)" })
+if ($nodeTests.Count -eq 0) { throw 'No ArkTS test files were found' }
+Invoke-Checked node (@('--test') + $nodeTests)
+# Host binaries require the same compiler runtime as the CMake build process.
+$compilerBin = 'C:/msys64/ucrt64/bin'
+if (Test-Path -LiteralPath $compilerBin) { $env:PATH = "$compilerBin;$env:PATH" }
+Invoke-Checked python @('tool/shadow_compare.py')
+& "$PSScriptRoot/check_ohos_entry.ps1" -Module ohos/entry
+if ($LASTEXITCODE -ne 0) { throw 'Native entry check failed' }
+if (-not $HostOnly) {
+  $previousHap = $env:AQUASCOPE_TEST_HAP
+  try {
+    foreach ($configuration in @('Debug', 'Release')) {
+      & "$PSScriptRoot/build_ohos_native.ps1" -Mode FullHap -SdkRoot $SdkRoot -Configuration $configuration
+      if ($LASTEXITCODE -ne 0) { throw "$configuration HAP failed" }
+      $folder = Join-Path $repoRoot "build/native-delivery/$configuration"
+      $hap = Get-ChildItem -LiteralPath $folder -Filter '*.hap' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      if (-not $hap) { throw 'Native delivery artifact missing' }
+      $env:AQUASCOPE_TEST_HAP = $hap.FullName
+      Invoke-Checked python @('test/ohos_native_build_test.py')
+    }
+  } finally { $env:AQUASCOPE_TEST_HAP = $previousHap }
+}
+Write-Output 'Native build and regression checks completed. Evaluating functional completeness.'
+Invoke-Checked python @('tool/audit_coverage.py')

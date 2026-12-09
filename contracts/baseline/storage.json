@@ -1,0 +1,838 @@
+{
+  "storage-paths.json": {
+    "version": 1,
+    "roots": {
+      "SupportRoot": {
+        "expression": "context.filesDir",
+        "owner": "ohos application sandbox"
+      },
+      "ProxyConfigRoot": {
+        "expression": "context.filesDir/.aquascope",
+        "owner": "proxy configuration"
+      }
+    },
+    "entries": [
+      {
+        "logical": "config",
+        "root": "ProxyConfigRoot",
+        "relative": "config.cnf",
+        "format": "json",
+        "readers": [
+          "Configuration"
+        ],
+        "writers": [
+          "Configuration.flushConfig"
+        ],
+        "unknown_field_policy": "drop_unknown (verified: native ConfigStore)",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_rewrite",
+        "root": "ProxyConfigRoot",
+        "relative": "request_rewrite.json",
+        "format": "json",
+        "readers": [
+          "RequestRewriteManager"
+        ],
+        "writers": [
+          "RequestRewriteManager.flushRequestRewriteConfig"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_rewrite_item",
+        "root": "ProxyConfigRoot",
+        "relative": "rewrite/<random>.json",
+        "format": "json",
+        "readers": [
+          "RequestRewriteManager"
+        ],
+        "writers": [
+          "RequestRewriteManager.addRule"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_crypto",
+        "root": "ProxyConfigRoot",
+        "relative": "request_crypto.json",
+        "format": "json",
+        "readers": [
+          "RequestCryptoManager"
+        ],
+        "writers": [
+          "RequestCryptoManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_map",
+        "root": "SupportRoot",
+        "relative": "request_map.json",
+        "format": "json",
+        "readers": [
+          "RequestMapManager"
+        ],
+        "writers": [
+          "RequestMapManager.flush"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_map_item",
+        "root": "SupportRoot",
+        "relative": "request_map/<random>.json",
+        "format": "json",
+        "readers": [
+          "RequestMapManager"
+        ],
+        "writers": [
+          "RequestMapManager.addRule"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "script",
+        "root": "SupportRoot",
+        "relative": "script.json",
+        "format": "json",
+        "readers": [
+          "ScriptManager"
+        ],
+        "writers": [
+          "ScriptManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "hosts",
+        "root": "SupportRoot",
+        "relative": "hosts.json",
+        "format": "json",
+        "readers": [
+          "HostsManager"
+        ],
+        "writers": [
+          "HostsManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_breakpoint",
+        "root": "SupportRoot",
+        "relative": "request_breakpoint.json",
+        "format": "json",
+        "readers": [
+          "RequestBreakpointManager"
+        ],
+        "writers": [
+          "RequestBreakpointManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_block",
+        "root": "SupportRoot",
+        "relative": "request_block.json",
+        "format": "json",
+        "readers": [
+          "RequestBlockManager"
+        ],
+        "writers": [
+          "RequestBlockManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "network_condition",
+        "root": "SupportRoot",
+        "relative": "network_condition.json",
+        "format": "json",
+        "readers": [
+          "NetworkConditionManager"
+        ],
+        "writers": [
+          "NetworkConditionManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "environments",
+        "root": "SupportRoot",
+        "relative": "environments.json",
+        "format": "json",
+        "readers": [
+          "EnvironmentManager"
+        ],
+        "writers": [
+          "EnvironmentManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "client_certificates_index",
+        "root": "SupportRoot",
+        "relative": "client_certificates.json",
+        "format": "json",
+        "readers": [
+          "ClientCertManager"
+        ],
+        "writers": [
+          "ClientCertManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "client_certificate_item",
+        "root": "SupportRoot",
+        "relative": "client_certificates/<id>.crt",
+        "format": "pem",
+        "readers": [
+          "ClientCertManager"
+        ],
+        "writers": [
+          "ClientCertManager"
+        ],
+        "unknown_field_policy": "n/a",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "histories",
+        "root": "SupportRoot",
+        "relative": "histories.json",
+        "format": "har-json-lines",
+        "readers": [
+          "HistoryStorage"
+        ],
+        "writers": [
+          "HistoryStorage",
+          "HistoryTask"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "history_dir",
+        "root": "SupportRoot",
+        "relative": "history",
+        "format": "directory",
+        "readers": [
+          "HistoryStorage"
+        ],
+        "writers": [
+          "HistoryStorage"
+        ],
+        "unknown_field_policy": "n/a",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "history_file",
+        "root": "SupportRoot",
+        "relative": "history/<basename>",
+        "format": "har-json-lines",
+        "readers": [
+          "HistoryStorage"
+        ],
+        "writers": [
+          "HistoryStorage",
+          "HistoryTask"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep",
+        "basename_fallback": true
+      },
+      {
+        "logical": "favorites",
+        "root": "SupportRoot",
+        "relative": "favorites.json",
+        "format": "json",
+        "readers": [
+          "FavoriteStorage",
+          "OhosNativeLibrary"
+        ],
+        "writers": [
+          "FavoriteStorage",
+          "OhosNativeLibrary"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "report_servers",
+        "root": "SupportRoot",
+        "relative": "report_servers.json",
+        "format": "json",
+        "readers": [
+          "ReportServerManager"
+        ],
+        "writers": [
+          "ReportServerManager"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "ui_config",
+        "root": "SupportRoot",
+        "relative": "ui_config.json",
+        "format": "json",
+        "readers": [
+          "AppConfiguration"
+        ],
+        "writers": [
+          "AppConfiguration.flushConfig"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep",
+        "desktop_root": "ProxyConfigRoot"
+      },
+      {
+        "logical": "ca_certificate",
+        "root": "SupportRoot",
+        "relative": "ca.crt",
+        "format": "pem",
+        "readers": [
+          "CertificateManager"
+        ],
+        "writers": [
+          "CertificateManager",
+          "assets/certs/ca.crt bootstrap"
+        ],
+        "unknown_field_policy": "n/a",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "ca_private_key",
+        "root": "SupportRoot",
+        "relative": "ca_key.pem",
+        "format": "pem",
+        "readers": [
+          "CertificateManager"
+        ],
+        "writers": [
+          "CertificateManager",
+          "assets/certs/ca_key.pem bootstrap"
+        ],
+        "unknown_field_policy": "n/a",
+        "corrupt_behavior": "report_and_keep"
+      }
+    ]
+  },
+  "defaults.json": {
+    "version": 1,
+    "defaults": [
+      {
+        "scope": "proxy",
+        "field": "port",
+        "value": 9099
+      },
+      {
+        "scope": "proxy",
+        "field": "enableSsl",
+        "value": true
+      },
+      {
+        "scope": "proxy",
+        "field": "enableSystemProxy",
+        "value": true
+      },
+      {
+        "scope": "proxy",
+        "field": "proxyPassDomains",
+        "value": "SystemProxy.proxyPassDomains"
+      },
+      {
+        "scope": "proxy",
+        "field": "enableSocks5",
+        "value": true
+      },
+      {
+        "scope": "proxy",
+        "field": "externalProxy",
+        "value": null
+      },
+      {
+        "scope": "proxy",
+        "field": "appWhitelist",
+        "value": []
+      },
+      {
+        "scope": "proxy",
+        "field": "appWhitelistEnabled",
+        "value": true
+      },
+      {
+        "scope": "proxy",
+        "field": "appBlacklist",
+        "value": null
+      },
+      {
+        "scope": "proxy",
+        "field": "enabledHttp2",
+        "value": false
+      },
+      {
+        "scope": "proxy",
+        "field": "historyCacheTime",
+        "value": 0
+      },
+      {
+        "scope": "proxy",
+        "field": "startup",
+        "value": false
+      },
+      {
+        "scope": "ui_config",
+        "field": "upgradeNoticeV40",
+        "value": true
+      },
+      {
+        "scope": "ui_config",
+        "field": "pipEnabled",
+        "value": false
+      },
+      {
+        "scope": "ui_config",
+        "field": "pipIcon",
+        "value": false
+      },
+      {
+        "scope": "ui_config",
+        "field": "headerViewMode",
+        "value": "table"
+      },
+      {
+        "scope": "ui_config",
+        "field": "bottomNavigation",
+        "value": true
+      },
+      {
+        "scope": "ui_config",
+        "field": "memoryCleanupThreshold",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "autoReadEnabled",
+        "value": true
+      },
+      {
+        "scope": "ui_config",
+        "field": "clearConfirm",
+        "value": false
+      },
+      {
+        "scope": "ui_config",
+        "field": "windowSize",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "windowPosition",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "windowPositionScale",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "panelRatio",
+        "value": 0.3
+      },
+      {
+        "scope": "ui_config",
+        "field": "minimizeToTray",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "mcpEnabled",
+        "value": false
+      },
+      {
+        "scope": "ui_config",
+        "field": "mcpRedactEnabled",
+        "value": true
+      },
+      {
+        "scope": "ui_config",
+        "field": "mcpToken",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "mcpBindAddress",
+        "value": "McpListenOptions.anyAddress"
+      },
+      {
+        "scope": "ui_config",
+        "field": "mcpPort",
+        "value": null
+      },
+      {
+        "scope": "ui_config",
+        "field": "toolbarPins",
+        "value": [
+          "requestRewrite",
+          "requestMap",
+          "script"
+        ]
+      },
+      {
+        "scope": "ui_config",
+        "field": "themeMode",
+        "value": "ThemeMode.system"
+      },
+      {
+        "scope": "ui_config",
+        "field": "useMaterial3",
+        "value": true
+      },
+      {
+        "scope": "ui_config",
+        "field": "color",
+        "value": "Blue"
+      },
+      {
+        "scope": "ui_config",
+        "field": "language",
+        "value": null
+      }
+    ],
+    "legacy_preferences": [
+      {
+        "key": "cert_install_skip",
+        "type": "bool",
+        "default": null,
+        "physical_key": "flutter.cert_install_skip"
+      },
+      {
+        "key": "remoteDeviceList",
+        "type": "string-list",
+        "encoding": "json-object-per-item",
+        "default": [],
+        "physical_key": "flutter.remoteDeviceList"
+      },
+      {
+        "key": "highlightEnabled",
+        "type": "bool",
+        "default": true,
+        "physical_key": "flutter.highlightEnabled"
+      },
+      {
+        "key": "highlightKeywords",
+        "type": "json-string",
+        "encoding": "json-object",
+        "default": "{}",
+        "physical_key": "flutter.highlightKeywords"
+      },
+      {
+        "key": "ohos.installationId",
+        "type": "string",
+        "default": null,
+        "physical_key": "flutter.ohos.installationId"
+      },
+      {
+        "key": "customerRepeat",
+        "type": "json-string",
+        "encoding": "json-object{count,interval}",
+        "default": null,
+        "physical_key": "flutter.customerRepeat"
+      }
+    ],
+    "notes": [
+      "Proxy defaults extracted from field initializers; enableSsl/startup stay platform expressions until P1 resolves them per platform.",
+      "Legacy preferences are listed for P1 key-table freeze; defaults are null until the physical key encoding is confirmed."
+    ]
+  },
+  "config-schema.json": {
+    "version": 1,
+    "file": "config.cnf",
+    "root": "ProxyConfigRoot",
+    "unknown_field_policy": "drop_unknown (verified: Configuration.toJson)",
+    "fields": [
+      {
+        "field": "port",
+        "type": "int",
+        "default": 9099,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "enableSsl",
+        "type": "bool",
+        "default": "raw == true",
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "startup",
+        "type": "bool",
+        "default": false,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "enableSystemProxy",
+        "type": "bool",
+        "default": true,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "enableDesktop",
+        "type": "bool",
+        "default": null,
+        "persist": false,
+        "unknown": "legacy-alias-for-enableSystemProxy"
+      },
+      {
+        "field": "enableSocks5",
+        "type": "bool",
+        "default": true,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "proxyPassDomains",
+        "type": "string",
+        "default": "SystemProxy.proxyPassDomains",
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "externalProxy",
+        "type": "object|null",
+        "default": null,
+        "persist": true,
+        "unknown": "normalized-to-six-keys"
+      },
+      {
+        "field": "appWhitelist",
+        "type": "string[]",
+        "default": [],
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "appWhitelistEnabled",
+        "type": "bool",
+        "default": true,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "appBlacklist",
+        "type": "string[]|null",
+        "default": null,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "historyCacheTime",
+        "type": "int",
+        "default": 0,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "enabledHttp2",
+        "type": "bool",
+        "default": false,
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "whitelist",
+        "type": "host-list",
+        "default": {
+          "list": [],
+          "enabled": false
+        },
+        "persist": true,
+        "unknown": "drop"
+      },
+      {
+        "field": "blacklist",
+        "type": "host-list",
+        "default": {
+          "list": [
+            ".*.apple.com",
+            ".*.icloud.com"
+          ],
+          "enabled": true
+        },
+        "persist": true,
+        "unknown": "drop"
+      }
+    ]
+  },
+  "rule-schema.json": {
+    "version": 1,
+    "priority_model": "(priority, registrationIndex)",
+    "sidecar_commit": "immutable content-addressed sidecar + index replacement",
+    "documents": [
+      {
+        "file": "request_rewrite.json",
+        "root": "ProxyConfigRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "url",
+          "type"
+        ],
+        "sidecar_dir": "rewrite",
+        "reference_field": "rewritePath",
+        "extra_keys": []
+      },
+      {
+        "file": "request_map.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "url",
+          "type"
+        ],
+        "sidecar_dir": "request_map",
+        "reference_field": "itemPath",
+        "extra_keys": []
+      },
+      {
+        "file": "script.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "scriptPath"
+        ],
+        "sidecar_dir": "scripts",
+        "reference_field": "scriptPath",
+        "extra_keys": []
+      },
+      {
+        "file": "request_block.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "url",
+          "type"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": []
+      },
+      {
+        "file": "request_breakpoint.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "url"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": []
+      },
+      {
+        "file": "request_crypto.json",
+        "root": "ProxyConfigRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "name",
+          "urlPattern"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": []
+      },
+      {
+        "file": "hosts.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "host"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": []
+      },
+      {
+        "file": "environments.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "id",
+          "name"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": []
+      },
+      {
+        "file": "network_condition.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "rules",
+        "required": [
+          "url",
+          "profileId"
+        ],
+        "extra_keys": [
+          "customProfiles"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null
+      },
+      {
+        "file": "client_certificates.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "id",
+          "host"
+        ],
+        "sidecar_dir": "client_certificates",
+        "reference_field": "certName",
+        "extra_keys": []
+      },
+      {
+        "file": "report_servers.json",
+        "root": "SupportRoot",
+        "layout": "list",
+        "items_key": null,
+        "required": [
+          "name",
+          "serverUrl"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": []
+      }
+    ]
+  },
+  "notes": [
+    "Frozen storage compatibility requirements; generation and verification need only native sources and these data files.",
+    "The flutter. preference prefix is an existing data encoding, not a runtime dependency.",
+    "Platform-dependent initial preference defaults are resolved to HarmonyOS values. Existing JSON with missing keys is still normalized by ConfigStore (for example missing enableSsl remains false)."
+  ]
+}

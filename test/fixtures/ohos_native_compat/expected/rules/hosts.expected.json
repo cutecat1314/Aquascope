@@ -1,0 +1,12 @@
+{
+  "drops_unknown_keys": true,
+  "schema_status": "verified-by-manager-roundtrip",
+  "source_keys": [
+    "enabled",
+    "host",
+    "id",
+    "isFolder",
+    "parent",
+    "toAddress"
+  ]
+}

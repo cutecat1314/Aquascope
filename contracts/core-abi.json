@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "status": "retired",
+  "decision": "P6-ABI-RETIRE-01",
+  "retiredMajor": 1,
+  "diagnosticMajor": 2,
+  "capabilities": 0,
+  "error": {"code": -12, "message": "abi_retired"},
+  "scope": "aquascope_core.h only; path/prefs helper C APIs remain supported",
+  "replacement": {
+    "binding": "ohos/entry/src/main/cpp/napi_init.cpp",
+    "services": "native-backend/src/runtime/app_services.cpp",
+    "methods": "contracts/ui-methods.json",
+    "rules": "contracts/feature-actions.json"
+  },
+  "reason": "P0 skeleton never used by production N-API; independent state would duplicate AppServices ownership and acknowledge unapplied rules/decisions",
+  "policy": "Legacy symbols diagnose retirement without I/O or success. No external ABI v1 binary compatibility promised; reject major mismatch. HAP does not export these symbols.",
+  "retiredOperations": [
+    "pp_core_create", "pp_core_destroy", "pp_core_epoch",
+    "pp_runtime_start", "pp_runtime_reconfigure", "pp_runtime_stop", "pp_runtime_state_get",
+    "pp_rules_apply", "pp_breakpoint_decide",
+    "pp_op_begin", "pp_op_cancel", "pp_op_status",
+    "pp_query_records", "pp_body_open", "pp_body_read", "pp_body_close",
+    "pp_export_start", "pp_job_progress", "pp_job_cancel", "pp_job_result", "pp_job_release"
+  ],
+  "diagnostics": ["pp_abi_version", "pp_capabilities", "pp_code_string"],
+  "tests": ["ABI.contract", "test/test_core_abi_retirement.py"]
+}

@@ -1,0 +1,69 @@
+{
+  "generatedBy": "dart-legacy-implementation",
+  "cases": [
+    {
+      "operation": "json.format",
+      "input": "{\"a\":1,\"b\":[2]}",
+      "output": "{\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n}"
+    },
+    {
+      "operation": "json.minify",
+      "input": "{ \"a\" : 1 }",
+      "output": "{\"a\":1}"
+    },
+    {
+      "operation": "url.encode",
+      "input": "a b&c",
+      "output": "a%20b%26c"
+    },
+    {
+      "operation": "url.decode",
+      "input": "a%20b%26c",
+      "output": "a b&c"
+    },
+    {
+      "operation": "base64.encode",
+      "input": "hello",
+      "output": "aGVsbG8="
+    },
+    {
+      "operation": "base64.decode",
+      "input": "aGVsbG8=",
+      "output": "hello"
+    },
+    {
+      "operation": "hex.encode",
+      "input": "AB",
+      "output": "41 42"
+    },
+    {
+      "operation": "hex.decode",
+      "input": "41 42",
+      "output": "AB"
+    },
+    {
+      "operation": "hash.md5",
+      "input": "abc",
+      "output": "900150983cd24fb0d6963f7d28e17f72"
+    },
+    {
+      "operation": "hash.sha256",
+      "input": "abc",
+      "output": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "operation": "time.seconds",
+      "input": "1700000000",
+      "output": "2023-11-14T22:13:20.000Z"
+    },
+    {
+      "operation": "time.milliseconds",
+      "input": "1700000000000",
+      "output": "2023-11-14T22:13:20.000Z"
+    }
+  ],
+  "timeNow": {
+    "output": "2026-11-15T02:37:58.314028Z",
+    "utcIso": true
+  }
+}

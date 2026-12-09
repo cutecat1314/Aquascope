@@ -1,0 +1,41 @@
+// Execute actual ArkTS modules with the Harmony SDK's TypeScript compiler.
+// Native APIs are supplied explicitly by each test; no UI engine is emulated.
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '../..');
+const propertiesPath = path.join(root, 'ohos/local.properties');
+const properties = fs.existsSync(propertiesPath) ? fs.readFileSync(propertiesPath, 'utf8') : '';
+const sdk = process.env.DEVECO_SDK_HOME || properties.match(/^hwsdk.dir=(.+)$/m)?.[1].trim().replace(/\\\\/g, '\\');
+if (!sdk) throw new Error('Set DEVECO_SDK_HOME to run ArkTS SDK tests');
+const ts = require(require.resolve('typescript', {
+  paths: [path.join(root, 'ohos'), path.join(sdk, 'default/openharmony/ets/build-tools/ets-loader')],
+}));
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+function fixture() {
+  const stubs = {};
+  const cache = new Map();
+  const values = new Map();
+  const storage = {
+    setOrCreate(key, value) { values.set(key, value); return true; },
+    set(key, value) { if (!values.has(key)) return false; values.set(key, value); return true; },
+    get(key) { return values.get(key); },
+  };
+  function load(file, base = path.join(root, 'ohos/entry/src/main/ets/backend')) {
+    const filename = path.resolve(base, file + '.ets');
+    if (cache.has(filename)) return cache.get(filename);
+    const exports = {};
+    cache.set(filename, exports);
+    const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
+    }).outputText;
+    new Function('require', 'exports', 'Observed', 'AppStorage', '$r', output)(name => {
+      if (Object.hasOwn(stubs, name)) return stubs[name];
+      if (name.startsWith('.')) return load(name, path.dirname(filename));
+      throw new Error(`Native SDK dependency requires an explicit stub: ${name}`);
+    }, exports, target => target, storage, name => ({ id: name }));
+    return exports;
+  }
+  return { stubs, load, storage };
+}
+module.exports = { fixture, tick };

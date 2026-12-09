@@ -1,0 +1,16 @@
+[
+  {
+    "name": "session-a",
+    "path": "history/1710000000000.txt",
+    "requestLength": 2,
+    "fileSize": 1234,
+    "createTime": 1710000000000
+  },
+  {
+    "name": "session-b",
+    "path": "history/1710000100000.txt",
+    "requestLength": 0,
+    "fileSize": null,
+    "createTime": 1710000100000
+  }
+]

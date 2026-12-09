@@ -1,0 +1,6 @@
+{
+  "__unknown": "drop-me",
+  "enabled": true,
+  "type": "blockRequest",
+  "url": "https://blocked.test/*"
+}

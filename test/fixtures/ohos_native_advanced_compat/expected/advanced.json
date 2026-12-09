@@ -1,0 +1,231 @@
+{
+  "generatedBy": "dart-legacy-implementation",
+  "textDiff": [
+    {
+      "left": "a\nb\nc",
+      "right": "a\nc",
+      "diffs": [
+        {
+          "type": "equal",
+          "text": "a",
+          "leftLine": 1,
+          "rightLine": 1
+        },
+        {
+          "type": "delete",
+          "text": "b",
+          "leftLine": 2,
+          "rightLine": null
+        },
+        {
+          "type": "equal",
+          "text": "c",
+          "leftLine": 3,
+          "rightLine": 2
+        }
+      ]
+    },
+    {
+      "left": "x\ny\nz",
+      "right": "x\ny\nq",
+      "diffs": [
+        {
+          "type": "equal",
+          "text": "x",
+          "leftLine": 1,
+          "rightLine": 1
+        },
+        {
+          "type": "equal",
+          "text": "y",
+          "leftLine": 2,
+          "rightLine": 2
+        },
+        {
+          "type": "delete",
+          "text": "z",
+          "leftLine": 3,
+          "rightLine": null
+        },
+        {
+          "type": "insert",
+          "text": "q",
+          "leftLine": null,
+          "rightLine": 3
+        }
+      ]
+    },
+    {
+      "left": "1\n2\n3\n4\n5",
+      "right": "1\n3\n4\n5",
+      "diffs": [
+        {
+          "type": "equal",
+          "text": "1",
+          "leftLine": 1,
+          "rightLine": 1
+        },
+        {
+          "type": "delete",
+          "text": "2",
+          "leftLine": 2,
+          "rightLine": null
+        },
+        {
+          "type": "equal",
+          "text": "3",
+          "leftLine": 3,
+          "rightLine": 2
+        },
+        {
+          "type": "equal",
+          "text": "4",
+          "leftLine": 4,
+          "rightLine": 3
+        },
+        {
+          "type": "equal",
+          "text": "5",
+          "leftLine": 5,
+          "rightLine": 4
+        }
+      ]
+    },
+    {
+      "left": "same\nunique-a\ncommon\nunique-b",
+      "right": "same\nunique-b\ncommon\nunique-a",
+      "diffs": [
+        {
+          "type": "equal",
+          "text": "same",
+          "leftLine": 1,
+          "rightLine": 1
+        },
+        {
+          "type": "delete",
+          "text": "unique-a",
+          "leftLine": 2,
+          "rightLine": null
+        },
+        {
+          "type": "delete",
+          "text": "common",
+          "leftLine": 3,
+          "rightLine": null
+        },
+        {
+          "type": "equal",
+          "text": "unique-b",
+          "leftLine": 4,
+          "rightLine": 2
+        },
+        {
+          "type": "insert",
+          "text": "common",
+          "leftLine": null,
+          "rightLine": 3
+        },
+        {
+          "type": "insert",
+          "text": "unique-a",
+          "leftLine": null,
+          "rightLine": 4
+        }
+      ]
+    },
+    {
+      "left": "a\n",
+      "right": "a",
+      "diffs": [
+        {
+          "type": "equal",
+          "text": "a",
+          "leftLine": 1,
+          "rightLine": 1
+        },
+        {
+          "type": "delete",
+          "text": "",
+          "leftLine": 2,
+          "rightLine": null
+        }
+      ]
+    },
+    {
+      "left": "",
+      "right": "x",
+      "diffs": [
+        {
+          "type": "delete",
+          "text": "",
+          "leftLine": 1,
+          "rightLine": null
+        },
+        {
+          "type": "insert",
+          "text": "x",
+          "leftLine": null,
+          "rightLine": 1
+        }
+      ]
+    }
+  ],
+  "xml": [
+    {
+      "input": "<a><b>t</b></a>",
+      "output": "<a>\n  <b>t</b>\n</a>"
+    },
+    {
+      "input": "<root><item id=\"1\">x</item><item id=\"2\">y</item></root>",
+      "output": "<root>\n  <item id=\"1\">x</item>\n  <item id=\"2\">y</item>\n</root>"
+    },
+    {
+      "input": "not xml",
+      "output": "not xml"
+    }
+  ],
+  "multipart": {
+    "boundary": "----AquascopeFixedBoundary",
+    "builtBase64": "LS0tLS0tQXF1YXNjb3BlRml4ZWRCb3VuZGFyeQ0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJmaWVsZCINCg0KdmFsdWUNCi0tLS0tLUFxdWFzY29wZUZpeGVkQm91bmRhcnkNCkNvbnRlbnQtRGlzcG9zaXRpb246IGZvcm0tZGF0YTsgbmFtZT0iZmlsZSI7IGZpbGVuYW1lPSJhLnR4dCINCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KDQpmaWxlLWNvbnRlbnQNCi0tLS0tLUFxdWFzY29wZUZpeGVkQm91bmRhcnktLQ0K",
+    "parsed": [
+      {
+        "name": "field",
+        "kind": "text",
+        "fileName": null,
+        "value": "value",
+        "contentBase64": "",
+        "contentType": null
+      },
+      {
+        "name": "file",
+        "kind": "file",
+        "fileName": "a.txt",
+        "value": "",
+        "contentBase64": "ZmlsZS1jb250ZW50",
+        "contentType": "text/plain"
+      }
+    ]
+  },
+  "curl": {
+    "export": "curl -X POST 'https://curl.test/api?a=1' \\\n  -H 'Content-Type: application/json' \\\n  -H 'Authorization: Bearer token' \\\n  -H 'Accept-Encoding: gzip'  \\\n   --data '{\"a\":true}' \\\n  --compressed",
+    "parse": {
+      "method": "POST",
+      "url": "https://curl.test/parsed",
+      "headers": {
+        "X-Test": "yes",
+        "Content-Type": "application/json"
+      },
+      "body": "{\"k\":1}"
+    }
+  },
+  "aes": {
+    "key": "0123456789abcdef",
+    "iv": "abcdef0123456789",
+    "keyLength": 128,
+    "mode": "CBC",
+    "padding": "PKCS7",
+    "plainBase64": "YWVzLWFxdWFzY29wZQ==",
+    "cipherBase64": "zocDId6YaeiPZ+XvmwI+Bw==",
+    "decryptedBase64": "YWVzLWFxdWFzY29wZQ=="
+  }
+}

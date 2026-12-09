@@ -1,0 +1,72 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "native_background",
+      "value": "#F7F8FA"
+    },
+    {
+      "name": "native_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "native_text",
+      "value": "#182033"
+    },
+    {
+      "name": "native_muted",
+      "value": "#657084"
+    },
+    {
+      "name": "native_divider",
+      "value": "#E4E8EF"
+    },
+    {
+      "name": "native_primary",
+      "value": "#4A6CF7"
+    },
+    {
+      "name": "native_success",
+      "value": "#1F8B4C"
+    },
+    {
+      "name": "native_error",
+      "value": "#B3261E"
+    },
+    {
+      "name": "native_tint",
+      "value": "#EEF1FF"
+    },
+    {
+      "name": "native_border",
+      "value": "#E9EDF4"
+    },
+    {
+      "name": "native_track",
+      "value": "#ECF0F6"
+    },
+    {
+      "name": "native_code_comment",
+      "value": "#829187"
+    },
+    {
+      "name": "native_code_string",
+      "value": "#4CA579"
+    },
+    {
+      "name": "native_code_number",
+      "value": "#C27B35"
+    },
+    {
+      "name": "native_code_keyword",
+      "value": "#9B72CF"
+    },
+    {
+      "name": "native_qr_surface",
+      "value": "#FFFFFF"
+    }
+  ]
+}

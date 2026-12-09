@@ -1,0 +1,1 @@
+{"port":8080,"enableSsl":false,"startup":false,"enableSystemProxy":true,"enableSocks5":true,"proxyPassDomains":"localhost,127.0.0.1","externalProxy":null,"appWhitelist":[],"appWhitelistEnabled":true,"appBlacklist":null,"historyCacheTime":0,"enabledHttp2":false,"whitelist":{"list":[],"enabled":false},"blacklist":{"list":[".*.apple.com",".*.icloud.com"],"enabled":true}}

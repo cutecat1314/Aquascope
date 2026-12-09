@@ -1,0 +1,418 @@
+{
+  "version": 1,
+  "defaults": [
+    {
+      "scope": "proxy",
+      "field": "port",
+      "value": 9099,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 10
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "enableSsl",
+      "value": true,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 10
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "enableSystemProxy",
+      "value": true,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 11
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "proxyPassDomains",
+      "value": "SystemProxy.proxyPassDomains",
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 12
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "enableSocks5",
+      "value": true,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 11
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "externalProxy",
+      "value": null,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 12
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "appWhitelist",
+      "value": [],
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 12
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "appWhitelistEnabled",
+      "value": true,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 13
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "appBlacklist",
+      "value": null,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 13
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "enabledHttp2",
+      "value": false,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 14
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "historyCacheTime",
+      "value": 0,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 13
+      }
+    },
+    {
+      "scope": "proxy",
+      "field": "startup",
+      "value": false,
+      "source": {
+        "path": "native-backend/src/storage/config_store.cpp",
+        "line": 10
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "upgradeNoticeV40",
+      "value": true,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 398
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "pipEnabled",
+      "value": false,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 403
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "pipIcon",
+      "value": false,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 408
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "headerViewMode",
+      "value": "table",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 413
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "bottomNavigation",
+      "value": true,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 418
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "memoryCleanupThreshold",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 423
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "autoReadEnabled",
+      "value": true,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 428
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "clearConfirm",
+      "value": false,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 433
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "windowSize",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 438
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "windowPosition",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 443
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "windowPositionScale",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 448
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "panelRatio",
+      "value": 0.3,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 453
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "minimizeToTray",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 458
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "mcpEnabled",
+      "value": false,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 463
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "mcpRedactEnabled",
+      "value": true,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 468
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "mcpToken",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 473
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "mcpBindAddress",
+      "value": "McpListenOptions.anyAddress",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 478
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "mcpPort",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 483
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "toolbarPins",
+      "value": [
+        "requestRewrite",
+        "requestMap",
+        "script"
+      ],
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 488
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "themeMode",
+      "value": "ThemeMode.system",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 497
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "useMaterial3",
+      "value": true,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 502
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "color",
+      "value": "Blue",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 507
+      }
+    },
+    {
+      "scope": "ui_config",
+      "field": "language",
+      "value": null,
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 512
+      }
+    }
+  ],
+  "legacy_preferences": [
+    {
+      "key": "cert_install_skip",
+      "type": "bool",
+      "default": null,
+      "physical_key": "flutter.cert_install_skip",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 518
+      },
+      "writer": [
+        "LegacyPreferenceAdapter",
+        "PreferenceStore"
+      ]
+    },
+    {
+      "key": "remoteDeviceList",
+      "type": "string-list",
+      "encoding": "json-object-per-item",
+      "default": [],
+      "physical_key": "flutter.remoteDeviceList",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 524
+      },
+      "writer": [
+        "LegacyPreferenceAdapter",
+        "PreferenceStore"
+      ]
+    },
+    {
+      "key": "highlightEnabled",
+      "type": "bool",
+      "default": true,
+      "physical_key": "flutter.highlightEnabled",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 531
+      },
+      "writer": [
+        "LegacyPreferenceAdapter",
+        "PreferenceStore"
+      ]
+    },
+    {
+      "key": "highlightKeywords",
+      "type": "json-string",
+      "encoding": "json-object",
+      "default": "{}",
+      "physical_key": "flutter.highlightKeywords",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 537
+      },
+      "writer": [
+        "LegacyPreferenceAdapter",
+        "PreferenceStore"
+      ]
+    },
+    {
+      "key": "ohos.installationId",
+      "type": "string",
+      "default": null,
+      "physical_key": "flutter.ohos.installationId",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 544
+      },
+      "writer": [
+        "LegacyPreferenceAdapter",
+        "PreferenceStore"
+      ]
+    },
+    {
+      "key": "customerRepeat",
+      "type": "json-string",
+      "encoding": "json-object{count,interval}",
+      "default": null,
+      "physical_key": "flutter.customerRepeat",
+      "source": {
+        "path": "contracts/baseline/storage.json",
+        "line": 550
+      },
+      "writer": [
+        "LegacyPreferenceAdapter",
+        "PreferenceStore"
+      ]
+    }
+  ],
+  "notes": [
+    "Frozen storage compatibility requirements; generation and verification need only native sources and these data files.",
+    "The flutter. preference prefix is an existing data encoding, not a runtime dependency.",
+    "Platform-dependent initial preference defaults are resolved to HarmonyOS values. Existing JSON with missing keys is still normalized by ConfigStore (for example missing enableSsl remains false)."
+  ]
+}

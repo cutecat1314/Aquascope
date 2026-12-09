@@ -1,0 +1,47 @@
+{
+  "generatedBy": "dart-legacy-implementation",
+  "items": [
+    {
+      "name": "session-a",
+      "path": "history/1710000000000.txt",
+      "requestLength": 2,
+      "fileSize": 1234,
+      "createTime": 1710000000000
+    },
+    {
+      "name": "session-b",
+      "path": "history/1710000100000.txt",
+      "requestLength": 0,
+      "fileSize": -1,
+      "createTime": 1710000100000
+    }
+  ],
+  "archive": {
+    "count": 2,
+    "ids": [
+      "hist-1",
+      "hist-2"
+    ],
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "urls": [
+      "https://history.test/a?x=1",
+      "https://history.test/b"
+    ],
+    "statuses": [
+      200,
+      204
+    ],
+    "requestBodies": [
+      "{\"a\":1}",
+      "body"
+    ],
+    "responseBodies": [
+      "{\"ok\":true}",
+      ""
+    ]
+  },
+  "archiveBytesEndWith": true
+}

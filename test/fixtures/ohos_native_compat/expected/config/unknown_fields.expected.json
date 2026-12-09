@@ -1,0 +1,12 @@
+{
+  "future_flag": true,
+  "nested": {
+    "x": [
+      1,
+      2,
+      3
+    ]
+  },
+  "port": 8080,
+  "unknown_policy": "preserve on read-modify-write"
+}

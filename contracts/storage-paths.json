@@ -1,0 +1,419 @@
+{
+  "version": 1,
+  "roots": {
+    "SupportRoot": {
+      "expression": "context.filesDir",
+      "owner": "ohos application sandbox"
+    },
+    "ProxyConfigRoot": {
+      "expression": "context.filesDir/.aquascope",
+      "owner": "proxy configuration"
+    }
+  },
+  "entries": [
+    {
+      "logical": "config",
+      "root": "ProxyConfigRoot",
+      "relative": "config.cnf",
+      "format": "json",
+      "readers": [
+        "Configuration"
+      ],
+      "writers": [
+        "Configuration.flushConfig"
+      ],
+      "unknown_field_policy": "drop_unknown (verified: native ConfigStore)",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 17
+      }
+    },
+    {
+      "logical": "request_rewrite",
+      "root": "ProxyConfigRoot",
+      "relative": "request_rewrite.json",
+      "format": "json",
+      "readers": [
+        "RequestRewriteManager"
+      ],
+      "writers": [
+        "RequestRewriteManager.flushRequestRewriteConfig"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 18
+      }
+    },
+    {
+      "logical": "request_rewrite_item",
+      "root": "ProxyConfigRoot",
+      "relative": "rewrite/<random>.json",
+      "format": "json",
+      "readers": [
+        "RequestRewriteManager"
+      ],
+      "writers": [
+        "RequestRewriteManager.addRule"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 19
+      }
+    },
+    {
+      "logical": "request_crypto",
+      "root": "ProxyConfigRoot",
+      "relative": "request_crypto.json",
+      "format": "json",
+      "readers": [
+        "RequestCryptoManager"
+      ],
+      "writers": [
+        "RequestCryptoManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 20
+      }
+    },
+    {
+      "logical": "request_map",
+      "root": "SupportRoot",
+      "relative": "request_map.json",
+      "format": "json",
+      "readers": [
+        "RequestMapManager"
+      ],
+      "writers": [
+        "RequestMapManager.flush"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 21
+      }
+    },
+    {
+      "logical": "request_map_item",
+      "root": "SupportRoot",
+      "relative": "request_map/<random>.json",
+      "format": "json",
+      "readers": [
+        "RequestMapManager"
+      ],
+      "writers": [
+        "RequestMapManager.addRule"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 22
+      }
+    },
+    {
+      "logical": "script",
+      "root": "SupportRoot",
+      "relative": "script.json",
+      "format": "json",
+      "readers": [
+        "ScriptManager"
+      ],
+      "writers": [
+        "ScriptManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 23
+      }
+    },
+    {
+      "logical": "hosts",
+      "root": "SupportRoot",
+      "relative": "hosts.json",
+      "format": "json",
+      "readers": [
+        "HostsManager"
+      ],
+      "writers": [
+        "HostsManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 24
+      }
+    },
+    {
+      "logical": "request_breakpoint",
+      "root": "SupportRoot",
+      "relative": "request_breakpoint.json",
+      "format": "json",
+      "readers": [
+        "RequestBreakpointManager"
+      ],
+      "writers": [
+        "RequestBreakpointManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 25
+      }
+    },
+    {
+      "logical": "request_block",
+      "root": "SupportRoot",
+      "relative": "request_block.json",
+      "format": "json",
+      "readers": [
+        "RequestBlockManager"
+      ],
+      "writers": [
+        "RequestBlockManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 26
+      }
+    },
+    {
+      "logical": "network_condition",
+      "root": "SupportRoot",
+      "relative": "network_condition.json",
+      "format": "json",
+      "readers": [
+        "NetworkConditionManager"
+      ],
+      "writers": [
+        "NetworkConditionManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 27
+      }
+    },
+    {
+      "logical": "environments",
+      "root": "SupportRoot",
+      "relative": "environments.json",
+      "format": "json",
+      "readers": [
+        "EnvironmentManager"
+      ],
+      "writers": [
+        "EnvironmentManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 28
+      }
+    },
+    {
+      "logical": "client_certificates_index",
+      "root": "SupportRoot",
+      "relative": "client_certificates.json",
+      "format": "json",
+      "readers": [
+        "ClientCertManager"
+      ],
+      "writers": [
+        "ClientCertManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 29
+      }
+    },
+    {
+      "logical": "client_certificate_item",
+      "root": "SupportRoot",
+      "relative": "client_certificates/<id>.crt",
+      "format": "pem",
+      "readers": [
+        "ClientCertManager"
+      ],
+      "writers": [
+        "ClientCertManager"
+      ],
+      "unknown_field_policy": "n/a",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 30
+      }
+    },
+    {
+      "logical": "histories",
+      "root": "SupportRoot",
+      "relative": "histories.json",
+      "format": "har-json-lines",
+      "readers": [
+        "HistoryStorage"
+      ],
+      "writers": [
+        "HistoryStorage",
+        "HistoryTask"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 31
+      }
+    },
+    {
+      "logical": "history_dir",
+      "root": "SupportRoot",
+      "relative": "history",
+      "format": "directory",
+      "readers": [
+        "HistoryStorage"
+      ],
+      "writers": [
+        "HistoryStorage"
+      ],
+      "unknown_field_policy": "n/a",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 32
+      }
+    },
+    {
+      "logical": "history_file",
+      "root": "SupportRoot",
+      "relative": "history/<basename>",
+      "format": "har-json-lines",
+      "readers": [
+        "HistoryStorage"
+      ],
+      "writers": [
+        "HistoryStorage",
+        "HistoryTask"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "basename_fallback": true,
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 33
+      }
+    },
+    {
+      "logical": "favorites",
+      "root": "SupportRoot",
+      "relative": "favorites.json",
+      "format": "json",
+      "readers": [
+        "FavoriteStorage",
+        "OhosNativeLibrary"
+      ],
+      "writers": [
+        "FavoriteStorage",
+        "OhosNativeLibrary"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 34
+      }
+    },
+    {
+      "logical": "report_servers",
+      "root": "SupportRoot",
+      "relative": "report_servers.json",
+      "format": "json",
+      "readers": [
+        "ReportServerManager"
+      ],
+      "writers": [
+        "ReportServerManager"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 35
+      }
+    },
+    {
+      "logical": "ui_config",
+      "root": "SupportRoot",
+      "relative": "ui_config.json",
+      "format": "json",
+      "readers": [
+        "AppConfiguration"
+      ],
+      "writers": [
+        "AppConfiguration.flushConfig"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "desktop_root": "ProxyConfigRoot",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 36
+      }
+    },
+    {
+      "logical": "ca_certificate",
+      "root": "SupportRoot",
+      "relative": "ca.crt",
+      "format": "pem",
+      "readers": [
+        "CertificateManager"
+      ],
+      "writers": [
+        "CertificateManager",
+        "assets/certs/ca.crt bootstrap"
+      ],
+      "unknown_field_policy": "n/a",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 37
+      }
+    },
+    {
+      "logical": "ca_private_key",
+      "root": "SupportRoot",
+      "relative": "ca_key.pem",
+      "format": "pem",
+      "readers": [
+        "CertificateManager"
+      ],
+      "writers": [
+        "CertificateManager",
+        "assets/certs/ca_key.pem bootstrap"
+      ],
+      "unknown_field_policy": "n/a",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 38
+      }
+    }
+  ]
+}

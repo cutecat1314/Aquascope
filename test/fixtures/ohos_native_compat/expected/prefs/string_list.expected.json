@@ -1,0 +1,7 @@
+{
+  "count": 5,
+  "identifier": "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu",
+  "json": "[\"a\",\"b\",\"中文\",\"a\\\"b\",\"line\\nbreak\"]",
+  "physical_key_example": "flutter.cert_install_skip",
+  "prefix": "flutter."
+}

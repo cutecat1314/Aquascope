@@ -1,0 +1,49 @@
+#ifndef AQUASCOPE_MCP_DISPATCHER_H
+#define AQUASCOPE_MCP_DISPATCHER_H
+
+#include <functional>
+#include <string>
+
+#include "../capture/body_store.h"
+#include "../capture/favorites.h"
+#include "../capture/materialize.h"
+#include "../query/capture_index.h"
+#include "../query/search.h"
+#include "../tools/http_client.h"
+#include "../runtime/app_services.h"
+#include "../tools/replay.h"
+#include "rules.h"
+
+namespace aquascope::mcp {
+
+struct McpCallResult {
+  bool ok = false;
+  bool implemented = true;
+  std::string result_json;
+  std::string error;
+};
+
+struct McpContext {
+  query::CaptureIndex* index = nullptr;
+  capture::BodyStore* bodies = nullptr;
+  capture::HistoryCoordinator* history = nullptr;
+  tools::ReplayManager* replay = nullptr;
+  RuleService* rules = nullptr;
+  capture::FavoriteStore* favorites = nullptr;
+  runtime::AppServices* app = nullptr;
+  std::string ca_directory;
+  std::string ca_pem;
+  std::function<std::string()> proxy_status;
+  std::function<McpCallResult(const std::string&, const std::string&)> runtime_action;
+  std::function<McpCallResult(const std::string&, const std::string&)> invoke;
+  // Audit receives only tool name and outcome; tokens and arguments stay private.
+  std::function<void(const std::string&, bool)> audit;
+};
+
+McpCallResult DispatchTool(const std::string& name,
+                           const std::string& arguments_json,
+                           McpContext& context);
+
+}  // namespace aquascope::mcp
+
+#endif

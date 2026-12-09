@@ -1,0 +1,7 @@
+{
+  "__unknown": "drop-me",
+  "enabled": true,
+  "name": "sample",
+  "scriptPath": "scripts/sample.js",
+  "url": "https://script.test/*"
+}

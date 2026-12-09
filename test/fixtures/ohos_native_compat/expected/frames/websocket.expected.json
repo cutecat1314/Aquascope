@@ -1,0 +1,8 @@
+{
+  "favorite_trim": {
+    "max_frames": 200,
+    "max_payload_bytes": 1048576
+  },
+  "frame_count": 201,
+  "total_bytes": 1208010
+}

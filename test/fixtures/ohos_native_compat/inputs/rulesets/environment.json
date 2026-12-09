@@ -1,0 +1,1 @@
+{"enabled":true,"list":[{"id":"env-1","name":"dev","isGlobal":false,"variables":[{"key":"base","value":"https://dev.test","enabled":true}]}]}

@@ -1,0 +1,432 @@
+{
+  "version": 2,
+  "sources": [
+    {
+      "path": "native-backend/src/runtime/router.cpp",
+      "sha256": "c1e7311e7324cc0e62f6155d2410e4249cd044da66b39fd67ce470b4567575c6"
+    },
+    {
+      "path": "native-backend/src/tools/features.cpp",
+      "sha256": "951632bf9197be070eba18d480b56fe23f2b34e3140b6b77bd41ad96d4e594ff"
+    },
+    {
+      "path": "native-backend/src/tools/tools.cpp",
+      "sha256": "35a4336b7dc1a00e2949fdbcb2c97bbe386f2a2fbba2007996bdb656736fe950"
+    },
+    {
+      "path": "native-backend/src/mcp/surface.cpp",
+      "sha256": "7bec334ade37c64392f044efd8b6b7d0d2d22bfb8e17904997384451519e6da7"
+    },
+    {
+      "path": "native-backend/src/core/core.cpp",
+      "sha256": "c2580130ae64ec317b56a12b7e4737909561ecc449221d6d1d2e3f14c4d9d98a"
+    },
+    {
+      "path": "ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets",
+      "sha256": "626d945adb4e84317ef20ece4d89cface15227e552cbb4bafb4abf6829bc214a"
+    },
+    {
+      "path": "contracts/baseline/ui-errors.json",
+      "sha256": "43e31748e3445620d13f2ae186f94df7fbf7ed25962f919c3475e5bb0c4c6607"
+    }
+  ],
+  "count": 42,
+  "features": [
+    {
+      "feature": "http",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-01",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "websocket",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-02",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "javascript",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-03",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "replay",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-04",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "qr",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-05",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "xml",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-06",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "compare",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-07",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "text",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-08",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "unicode",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-09",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "aes",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-10",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "regexp",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-11",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "certificateHash",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-12",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "block",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-13",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "breakpoint",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-14",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "crypto",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-15",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "rewrite",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-16",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "map",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-17",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "scripts",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-18",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "hosts",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-19",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "environment",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-20",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "media",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-21",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "features",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-22",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "history",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-23",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "favorites",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-24",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "records",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-25",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "capture",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-26",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "requestActions",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-27",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "paused",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-28",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "remote",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-29",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "highlight",
+      "owner": "aquascope::tools",
+      "route": "library",
+      "test_id": "P5-FEATURE-30",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "settings",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-31",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "network",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-32",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "preferences",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-33",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "domains",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-34",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "apps",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-35",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "certificates",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-36",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "clientCertificates",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-37",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "weakNetwork",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-38",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "reports",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-39",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "mcp",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-40",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "about",
+      "owner": "aquascope::tools",
+      "route": "settings",
+      "test_id": "P5-FEATURE-41",
+      "input_limit_bytes": null,
+      "pagination": null
+    },
+    {
+      "feature": "jsonTree",
+      "owner": "aquascope::tools",
+      "route": "structure",
+      "test_id": "P5-FEATURE-42",
+      "input_limit_bytes": null,
+      "pagination": null
+    }
+  ]
+}

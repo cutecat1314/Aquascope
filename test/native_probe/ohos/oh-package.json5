@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.1.0",
+  "name": "aquascope_native_probe",
+  "version": "1.0.0",
+  "description": "Isolated native probe without Flutter injection",
+  "dependencies": {}
+}

@@ -1,0 +1,2416 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aquascope entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Aquascope network capture and debugging"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Aquascope"
+    },
+    {
+      "name": "native_all_features",
+      "value": "All features"
+    },
+    {
+      "name": "native_running",
+      "value": "Running"
+    },
+    {
+      "name": "native_stopped",
+      "value": "Stopped"
+    },
+    {
+      "name": "native_search",
+      "value": "Search URL or method"
+    },
+    {
+      "name": "native_clear",
+      "value": "Clear"
+    },
+    {
+      "name": "native_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "native_clear_confirm",
+      "value": "Clear all captured requests?"
+    },
+    {
+      "name": "native_recent",
+      "value": "Recent requests"
+    },
+    {
+      "name": "native_domains",
+      "value": "Domains"
+    },
+    {
+      "name": "native_search_mode_domain",
+      "value": "Domain"
+    },
+    {
+      "name": "native_search_mode_keyword",
+      "value": "Keyword"
+    },
+    {
+      "name": "native_search_match_exact",
+      "value": "Exact"
+    },
+    {
+      "name": "native_search_match_fuzzy",
+      "value": "Fuzzy"
+    },
+    {
+      "name": "native_search_domain_hint",
+      "value": "Search domains"
+    },
+    {
+      "name": "native_search_keyword_hint",
+      "value": "Search keywords"
+    },
+    {
+      "name": "native_no_matches",
+      "value": "No matching requests"
+    },
+    {
+      "name": "native_waiting",
+      "value": "Waiting for requests"
+    },
+    {
+      "name": "native_empty_hint",
+      "value": "Start capture and use an app or open a webpage. Try adjusting the search if no requests match."
+    },
+    {
+      "name": "native_count",
+      "value": "Recent %d of %d requests"
+    },
+    {
+      "name": "native_toolbox",
+      "value": "Toolbox"
+    },
+    {
+      "name": "native_config",
+      "value": "Config"
+    },
+    {
+      "name": "native_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "native_start",
+      "value": "Start capture"
+    },
+    {
+      "name": "native_stop",
+      "value": "Stop capture"
+    },
+    {
+      "name": "native_back",
+      "value": "Back"
+    },
+    {
+      "name": "native_copy_url",
+      "value": "Copy URL"
+    },
+    {
+      "name": "native_details",
+      "value": "Details"
+    },
+    {
+      "name": "native_saved",
+      "value": "Saved"
+    },
+    {
+      "name": "native_cancelled",
+      "value": "Cancelled"
+    },
+    {
+      "name": "native_preview_limited",
+      "value": "Preview limit reached. Export or open more actions for full data."
+    },
+    {
+      "name": "native_previous",
+      "value": "Previous"
+    },
+    {
+      "name": "native_next",
+      "value": "Next"
+    },
+    {
+      "name": "native_auto",
+      "value": "Auto"
+    },
+    {
+      "name": "native_frame_body",
+      "value": "Frame #%d · Back to messages"
+    },
+    {
+      "name": "native_encoded_body",
+      "value": "Unsupported content encoding: showing original encoded bytes."
+    },
+    {
+      "name": "native_streaming_body",
+      "value": "Streaming body is not buffered here. See captured messages."
+    },
+    {
+      "name": "native_copy_page",
+      "value": "Copy this page"
+    },
+    {
+      "name": "native_export_body",
+      "value": "Export raw body"
+    },
+    {
+      "name": "native_more_actions",
+      "value": "More actions"
+    },
+    {
+      "name": "native_request",
+      "value": "Request"
+    },
+    {
+      "name": "native_response",
+      "value": "Response"
+    },
+    {
+      "name": "native_headers",
+      "value": "Headers"
+    },
+    {
+      "name": "native_body",
+      "value": "Body"
+    },
+    {
+      "name": "native_messages",
+      "value": "Messages"
+    },
+    {
+      "name": "native_no_response",
+      "value": "No response available yet."
+    },
+    {
+      "name": "native_export_har",
+      "value": "Export HAR"
+    },
+    {
+      "name": "native_rule_block",
+      "value": "Block requests"
+    },
+    {
+      "name": "native_rule_rewrite",
+      "value": "Rewrite"
+    },
+    {
+      "name": "native_rule_map",
+      "value": "Request mapping"
+    },
+    {
+      "name": "native_rule_crypto",
+      "value": "Request encryption"
+    },
+    {
+      "name": "native_rule_scripts",
+      "value": "Scripts"
+    },
+    {
+      "name": "native_rule_breakpoint",
+      "value": "Breakpoints"
+    },
+    {
+      "name": "native_refresh",
+      "value": "Refresh"
+    },
+    {
+      "name": "native_rules_hint",
+      "value": "Changes use your existing rules. Tap Edit to manage rules."
+    },
+    {
+      "name": "native_rules_count",
+      "value": "%d rules"
+    },
+    {
+      "name": "native_edit",
+      "value": "Edit"
+    },
+    {
+      "name": "native_confirm_clear",
+      "value": "Confirm before clearing"
+    },
+    {
+      "name": "native_certificates",
+      "value": "HTTPS and certificates"
+    },
+    {
+      "name": "native_hosts",
+      "value": "Hosts"
+    },
+    {
+      "name": "native_environment",
+      "value": "Environment variables"
+    },
+    {
+      "name": "native_history",
+      "value": "History"
+    },
+    {
+      "name": "native_favorites",
+      "value": "Favorites"
+    },
+    {
+      "name": "native_more_settings",
+      "value": "Network and other settings"
+    },
+    {
+      "name": "native_timestamp",
+      "value": "Timestamp"
+    },
+    {
+      "name": "native_replay",
+      "value": "Replay tasks"
+    },
+    {
+      "name": "native_compare",
+      "value": "Text comparison"
+    },
+    {
+      "name": "native_text_editor",
+      "value": "Text editor"
+    },
+    {
+      "name": "native_qr",
+      "value": "QR code"
+    },
+    {
+      "name": "native_regexp",
+      "value": "Regular expression"
+    },
+    {
+      "name": "native_certificate_hash",
+      "value": "Certificate hash"
+    },
+    {
+      "name": "native_more_tools",
+      "value": "More tools"
+    },
+    {
+      "name": "native_format",
+      "value": "Format"
+    },
+    {
+      "name": "native_minify",
+      "value": "Minify"
+    },
+    {
+      "name": "native_encode",
+      "value": "Encode"
+    },
+    {
+      "name": "native_decode",
+      "value": "Decode"
+    },
+    {
+      "name": "native_now",
+      "value": "Now"
+    },
+    {
+      "name": "native_input",
+      "value": "Input (up to 64 KiB UTF-8)"
+    },
+    {
+      "name": "native_output",
+      "value": "Output"
+    },
+    {
+      "name": "native_copy_output",
+      "value": "Copy output"
+    },
+    {
+      "name": "native_unsaved",
+      "value": "Unsaved changes"
+    },
+    {
+      "name": "native_discard_prompt",
+      "value": "Discard these edits?"
+    },
+    {
+      "name": "native_discard",
+      "value": "Discard"
+    },
+    {
+      "name": "native_new",
+      "value": "Add"
+    },
+    {
+      "name": "native_save",
+      "value": "Save"
+    },
+    {
+      "name": "native_delete",
+      "value": "Delete"
+    },
+    {
+      "name": "native_move_up",
+      "value": "Move up"
+    },
+    {
+      "name": "native_move_down",
+      "value": "Move down"
+    },
+    {
+      "name": "native_import",
+      "value": "Import file"
+    },
+    {
+      "name": "native_export_input",
+      "value": "Export input"
+    },
+    {
+      "name": "native_export_output",
+      "value": "Export output"
+    },
+    {
+      "name": "native_share",
+      "value": "Share input"
+    },
+    {
+      "name": "native_run",
+      "value": "Run"
+    },
+    {
+      "name": "native_reset_environment",
+      "value": "Stop / reset"
+    },
+    {
+      "name": "native_send",
+      "value": "Send"
+    },
+    {
+      "name": "native_send_binary",
+      "value": "Send Base64 binary"
+    },
+    {
+      "name": "native_connect",
+      "value": "Connect"
+    },
+    {
+      "name": "native_disconnect",
+      "value": "Disconnect"
+    },
+    {
+      "name": "native_choose_file",
+      "value": "Choose file"
+    },
+    {
+      "name": "native_import_curl",
+      "value": "Import cURL"
+    },
+    {
+      "name": "native_export_curl",
+      "value": "Export cURL"
+    },
+    {
+      "name": "native_export_response",
+      "value": "Export raw response"
+    },
+    {
+      "name": "native_encrypt",
+      "value": "Encrypt"
+    },
+    {
+      "name": "native_decrypt",
+      "value": "Decrypt"
+    },
+    {
+      "name": "native_replace",
+      "value": "Replace"
+    },
+    {
+      "name": "native_match",
+      "value": "Match"
+    },
+    {
+      "name": "native_start_task",
+      "value": "Start task"
+    },
+    {
+      "name": "native_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "native_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "native_cancel_task",
+      "value": "Cancel task"
+    },
+    {
+      "name": "native_clear_finished",
+      "value": "Clear finished"
+    },
+    {
+      "name": "native_export_messages",
+      "value": "Export messages"
+    },
+    {
+      "name": "native_scan",
+      "value": "Scan code"
+    },
+    {
+      "name": "native_scan_image",
+      "value": "Scan image"
+    },
+    {
+      "name": "native_find_replace",
+      "value": "Find / replace"
+    },
+    {
+      "name": "native_find",
+      "value": "Find"
+    },
+    {
+      "name": "native_replace_all",
+      "value": "Replace all"
+    },
+    {
+      "name": "native_confirm_action",
+      "value": "Confirm this action?"
+    },
+    {
+      "name": "native_confirm",
+      "value": "Confirm"
+    },
+    {
+      "name": "native_edit_request",
+      "value": "Edit / resend"
+    },
+    {
+      "name": "native_save_qr",
+      "value": "Save QR image"
+    },
+    {
+      "name": "native_script_logs",
+      "value": "Script console"
+    },
+    {
+      "name": "native_clear_logs",
+      "value": "Clear console"
+    },
+    {
+      "name": "native_load_remote",
+      "value": "Preview remote source"
+    },
+    {
+      "name": "native_nav_capture",
+      "value": "Capture"
+    },
+    {
+      "name": "native_group_traffic",
+      "value": "Traffic and records"
+    },
+    {
+      "name": "native_group_rules",
+      "value": "Traffic rules"
+    },
+    {
+      "name": "native_group_tools",
+      "value": "Debugging tools"
+    },
+    {
+      "name": "native_group_settings",
+      "value": "Connections and settings"
+    },
+    {
+      "name": "native_feature_search",
+      "value": "Search features, rules or tools"
+    },
+    {
+      "name": "native_tool_search",
+      "value": "Search tools"
+    },
+    {
+      "name": "native_tools_hint",
+      "value": "Encoding, request debugging and text utilities"
+    },
+    {
+      "name": "native_tools_basic",
+      "value": "Encoding and essentials"
+    },
+    {
+      "name": "native_tools_advanced",
+      "value": "Requests and advanced tools"
+    },
+    {
+      "name": "native_summary_search",
+      "value": "Search recently displayed requests"
+    },
+    {
+      "name": "native_full_search",
+      "value": "All records"
+    },
+    {
+      "name": "native_filter_reset",
+      "value": "Reset filters"
+    },
+    {
+      "name": "native_search_empty_hint",
+      "value": "Try another keyword or reset the filters"
+    },
+    {
+      "name": "native_capture_ready_hint",
+      "value": "Start capture, then make a request in a browser or app"
+    },
+    {
+      "name": "native_capture_running_hint",
+      "value": "Waiting for traffic. Open a page in a browser or app"
+    },
+    {
+      "name": "native_paused_count",
+      "value": "Paused · %d"
+    },
+    {
+      "name": "native_proxy_endpoint",
+      "value": "Proxy port · %d"
+    },
+    {
+      "name": "native_group_library",
+      "value": "Records and favorites"
+    },
+    {
+      "name": "native_group_connection",
+      "value": "Network and certificates"
+    },
+    {
+      "name": "native_enabled",
+      "value": "Enabled"
+    },
+    {
+      "name": "native_disabled",
+      "value": "Disabled"
+    },
+    {
+      "name": "native_tool_json_hint",
+      "value": "Format, minify and edit JSON"
+    },
+    {
+      "name": "native_tool_url_hint",
+      "value": "Encode and decode URLs"
+    },
+    {
+      "name": "native_tool_base64_hint",
+      "value": "Encode and decode Base64"
+    },
+    {
+      "name": "native_tool_hex_hint",
+      "value": "Convert text and hexadecimal"
+    },
+    {
+      "name": "native_tool_hash_hint",
+      "value": "MD5 and SHA-256 digests"
+    },
+    {
+      "name": "native_tool_time_hint",
+      "value": "Convert timestamps and dates"
+    },
+    {
+      "name": "native_feature_capture",
+      "value": "Live traffic"
+    },
+    {
+      "name": "native_feature_capture_hint",
+      "value": "Browse and filter all traffic"
+    },
+    {
+      "name": "native_feature_records",
+      "value": "Request search"
+    },
+    {
+      "name": "native_feature_records_hint",
+      "value": "Find requests across full records"
+    },
+    {
+      "name": "native_feature_domains",
+      "value": "Domain filters"
+    },
+    {
+      "name": "native_feature_domains_hint",
+      "value": "Include or exclude domains"
+    },
+    {
+      "name": "native_feature_history",
+      "value": "History"
+    },
+    {
+      "name": "native_feature_history_hint",
+      "value": "Browse saved capture sessions"
+    },
+    {
+      "name": "native_feature_favorites",
+      "value": "Favorites"
+    },
+    {
+      "name": "native_feature_favorites_hint",
+      "value": "Keep important requests together"
+    },
+    {
+      "name": "native_feature_paused",
+      "value": "Paused requests"
+    },
+    {
+      "name": "native_feature_paused_hint",
+      "value": "Edit, resume or drop paused traffic"
+    },
+    {
+      "name": "native_feature_requestActions",
+      "value": "Request actions"
+    },
+    {
+      "name": "native_feature_requestActions_hint",
+      "value": "Choose a request to copy, save or export"
+    },
+    {
+      "name": "native_feature_media",
+      "value": "Media preview"
+    },
+    {
+      "name": "native_feature_media_hint",
+      "value": "Choose a request to preview its media"
+    },
+    {
+      "name": "native_feature_block",
+      "value": "Request blocking"
+    },
+    {
+      "name": "native_feature_block_hint",
+      "value": "Block matching requests"
+    },
+    {
+      "name": "native_feature_breakpoint",
+      "value": "Breakpoint rules"
+    },
+    {
+      "name": "native_feature_breakpoint_hint",
+      "value": "Pause requests or responses for inspection"
+    },
+    {
+      "name": "native_feature_rewrite",
+      "value": "Rewrite"
+    },
+    {
+      "name": "native_feature_rewrite_hint",
+      "value": "Modify request and response content"
+    },
+    {
+      "name": "native_feature_map",
+      "value": "Map"
+    },
+    {
+      "name": "native_feature_map_hint",
+      "value": "Map destinations or serve local content"
+    },
+    {
+      "name": "native_feature_crypto",
+      "value": "Crypto rules"
+    },
+    {
+      "name": "native_feature_crypto_hint",
+      "value": "Configure traffic encryption and decryption"
+    },
+    {
+      "name": "native_feature_scripts",
+      "value": "Script rules"
+    },
+    {
+      "name": "native_feature_scripts_hint",
+      "value": "Process traffic with scripts"
+    },
+    {
+      "name": "native_feature_hosts",
+      "value": "Hosts"
+    },
+    {
+      "name": "native_feature_hosts_hint",
+      "value": "Manage hostname and address mappings"
+    },
+    {
+      "name": "native_feature_environment",
+      "value": "Environment"
+    },
+    {
+      "name": "native_feature_environment_hint",
+      "value": "Manage variables used by rules"
+    },
+    {
+      "name": "native_feature_http",
+      "value": "HTTP client"
+    },
+    {
+      "name": "native_feature_http_hint",
+      "value": "Compose and send HTTP requests"
+    },
+    {
+      "name": "native_feature_websocket",
+      "value": "WebSocket"
+    },
+    {
+      "name": "native_feature_websocket_hint",
+      "value": "Connect and exchange messages"
+    },
+    {
+      "name": "native_feature_javascript",
+      "value": "JavaScript"
+    },
+    {
+      "name": "native_feature_javascript_hint",
+      "value": "Write and run JavaScript"
+    },
+    {
+      "name": "native_feature_replay",
+      "value": "Replay"
+    },
+    {
+      "name": "native_feature_replay_hint",
+      "value": "Configure and run replay tasks"
+    },
+    {
+      "name": "native_feature_qr",
+      "value": "QR code"
+    },
+    {
+      "name": "native_feature_qr_hint",
+      "value": "Generate a QR code from text"
+    },
+    {
+      "name": "native_feature_xml",
+      "value": "XML"
+    },
+    {
+      "name": "native_feature_xml_hint",
+      "value": "Format and inspect XML"
+    },
+    {
+      "name": "native_feature_compare",
+      "value": "Text comparison"
+    },
+    {
+      "name": "native_feature_compare_hint",
+      "value": "Compare two texts"
+    },
+    {
+      "name": "native_feature_text",
+      "value": "Text editor"
+    },
+    {
+      "name": "native_feature_text_hint",
+      "value": "Edit and process text"
+    },
+    {
+      "name": "native_feature_unicode",
+      "value": "Unicode"
+    },
+    {
+      "name": "native_feature_unicode_hint",
+      "value": "Convert Unicode text"
+    },
+    {
+      "name": "native_feature_aes",
+      "value": "AES"
+    },
+    {
+      "name": "native_feature_aes_hint",
+      "value": "Encrypt or decrypt text"
+    },
+    {
+      "name": "native_feature_regexp",
+      "value": "Regular expression"
+    },
+    {
+      "name": "native_feature_regexp_hint",
+      "value": "Test patterns and inspect matches"
+    },
+    {
+      "name": "native_feature_certificateHash",
+      "value": "Certificate hash"
+    },
+    {
+      "name": "native_feature_certificateHash_hint",
+      "value": "Calculate certificate fingerprints"
+    },
+    {
+      "name": "native_feature_jsonTree",
+      "value": "JSON tree"
+    },
+    {
+      "name": "native_feature_jsonTree_hint",
+      "value": "Browse and edit structured JSON"
+    },
+    {
+      "name": "native_feature_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "native_feature_settings_hint",
+      "value": "Manage network, certificates and preferences"
+    },
+    {
+      "name": "native_feature_network",
+      "value": "Network settings"
+    },
+    {
+      "name": "native_feature_network_hint",
+      "value": "Port, HTTPS and upstream proxy"
+    },
+    {
+      "name": "native_feature_preferences",
+      "value": "Appearance and preferences"
+    },
+    {
+      "name": "native_feature_preferences_hint",
+      "value": "Theme, language and behavior"
+    },
+    {
+      "name": "native_feature_apps",
+      "value": "App filters"
+    },
+    {
+      "name": "native_feature_apps_hint",
+      "value": "Configure capture scope by application"
+    },
+    {
+      "name": "native_feature_certificates",
+      "value": "CA certificates"
+    },
+    {
+      "name": "native_feature_certificates_hint",
+      "value": "Manage HTTPS capture certificates"
+    },
+    {
+      "name": "native_feature_clientCertificates",
+      "value": "Client certificates"
+    },
+    {
+      "name": "native_feature_clientCertificates_hint",
+      "value": "Manage mutual TLS identities"
+    },
+    {
+      "name": "native_feature_weakNetwork",
+      "value": "Network conditions"
+    },
+    {
+      "name": "native_feature_weakNetwork_hint",
+      "value": "Configure latency, bandwidth and packet loss"
+    },
+    {
+      "name": "native_feature_reports",
+      "value": "Traffic reporting"
+    },
+    {
+      "name": "native_feature_reports_hint",
+      "value": "Manage traffic reporting destinations"
+    },
+    {
+      "name": "native_feature_mcp",
+      "value": "MCP service"
+    },
+    {
+      "name": "native_feature_mcp_hint",
+      "value": "Connect automation tools and clients"
+    },
+    {
+      "name": "native_feature_remote",
+      "value": "Remote devices"
+    },
+    {
+      "name": "native_feature_remote_hint",
+      "value": "Connect and manage remote proxies"
+    },
+    {
+      "name": "native_feature_highlight",
+      "value": "Keyword highlights"
+    },
+    {
+      "name": "native_feature_highlight_hint",
+      "value": "Highlight matching requests"
+    },
+    {
+      "name": "native_feature_about",
+      "value": "About"
+    },
+    {
+      "name": "native_feature_about_hint",
+      "value": "Version and open source licenses"
+    },
+    {
+      "name": "native_feature_features",
+      "value": "All features"
+    },
+    {
+      "name": "native_feature_features_hint",
+      "value": "Find every feature by category"
+    },
+    {
+      "name": "native_json",
+      "value": "JSON"
+    },
+    {
+      "name": "native_url",
+      "value": "URL"
+    },
+    {
+      "name": "native_base64",
+      "value": "Base64"
+    },
+    {
+      "name": "native_hex",
+      "value": "HEX"
+    },
+    {
+      "name": "native_hash",
+      "value": "MD5 / SHA-256"
+    },
+    {
+      "name": "native_request_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "native_start_service",
+      "value": "Start service"
+    },
+    {
+      "name": "native_stop_service",
+      "value": "Stop service"
+    },
+    {
+      "name": "native_tree_code",
+      "value": "Tree / code"
+    },
+    {
+      "name": "native_connection_show",
+      "value": "Show connection details"
+    },
+    {
+      "name": "native_connection_hide",
+      "value": "Hide connection details"
+    },
+    {
+      "name": "native_generate_qr",
+      "value": "Generate QR code"
+    },
+    {
+      "name": "native_qr_content",
+      "value": "QR code content"
+    },
+    {
+      "name": "native_input_label",
+      "value": "Input"
+    },
+    {
+      "name": "native_qr_placeholder",
+      "value": "Enter text or a URL"
+    },
+    {
+      "name": "native_editor_limit",
+      "value": "Maximum 512 KiB"
+    },
+    {
+      "name": "native_editor_count",
+      "value": "%d lines · %d characters"
+    },
+    {
+      "name": "native_editor_expand",
+      "value": "Expand and edit"
+    },
+    {
+      "name": "native_editor_fold",
+      "value": "Fold blocks"
+    },
+    {
+      "name": "native_tree_parent",
+      "value": "Parent"
+    },
+    {
+      "name": "native_tree_key",
+      "value": "Key / new key"
+    },
+    {
+      "name": "native_tree_value",
+      "value": "JSON value"
+    },
+    {
+      "name": "native_tree_set",
+      "value": "Replace value"
+    },
+    {
+      "name": "native_tree_add",
+      "value": "Add node"
+    },
+    {
+      "name": "native_tree_rename",
+      "value": "Rename"
+    },
+    {
+      "name": "native_form_name",
+      "value": "Name"
+    },
+    {
+      "name": "native_form_url",
+      "value": "URL pattern"
+    },
+    {
+      "name": "native_form_enabled",
+      "value": "Enable rule"
+    },
+    {
+      "name": "native_form_type",
+      "value": "Block type"
+    },
+    {
+      "name": "native_form_host",
+      "value": "Hostname"
+    },
+    {
+      "name": "native_form_toAddress",
+      "value": "Target address"
+    },
+    {
+      "name": "native_form_interceptRequest",
+      "value": "Pause requests"
+    },
+    {
+      "name": "native_form_interceptResponse",
+      "value": "Pause responses"
+    },
+    {
+      "name": "native_form_urlPattern",
+      "value": "URL pattern"
+    },
+    {
+      "name": "native_form_script",
+      "value": "Script source"
+    },
+    {
+      "name": "native_form_urls",
+      "value": "URL patterns"
+    },
+    {
+      "name": "native_form_variables",
+      "value": "Variables"
+    },
+    {
+      "name": "native_form_port",
+      "value": "Proxy port"
+    },
+    {
+      "name": "native_form_enableSsl",
+      "value": "HTTPS capture"
+    },
+    {
+      "name": "native_form_enabledHttp2",
+      "value": "HTTP/2"
+    },
+    {
+      "name": "native_form_enableSocks5",
+      "value": "SOCKS5"
+    },
+    {
+      "name": "native_form_startup",
+      "value": "Capture at startup"
+    },
+    {
+      "name": "native_form_proxyPassDomains",
+      "value": "Bypass domains"
+    },
+    {
+      "name": "native_form_historyCacheTime",
+      "value": "History retention"
+    },
+    {
+      "name": "native_form_externalProxy",
+      "value": "Upstream proxy"
+    },
+    {
+      "name": "native_form_theme",
+      "value": "Theme"
+    },
+    {
+      "name": "native_form_locale",
+      "value": "Language"
+    },
+    {
+      "name": "native_form_accent",
+      "value": "Accent color (ARGB)"
+    },
+    {
+      "name": "native_form_clearConfirm",
+      "value": "Confirm before clearing"
+    },
+    {
+      "name": "native_form_invalid",
+      "value": "Check the input value"
+    },
+    {
+      "name": "native_form_rules_empty",
+      "value": "No rules yet. Add one to get started."
+    },
+    {
+      "name": "native_form_request_content",
+      "value": "Request content"
+    },
+    {
+      "name": "native_form_curl",
+      "value": "cURL import / export"
+    },
+    {
+      "name": "native_form_method",
+      "value": "Method"
+    },
+    {
+      "name": "native_form_headers",
+      "value": "Headers"
+    },
+    {
+      "name": "native_form_body",
+      "value": "Body"
+    },
+    {
+      "name": "native_form_document",
+      "value": "Configuration"
+    },
+    {
+      "name": "native_form_source",
+      "value": "Source"
+    },
+    {
+      "name": "native_form_input",
+      "value": "Input"
+    },
+    {
+      "name": "native_form_token",
+      "value": "Access token"
+    },
+    {
+      "name": "native_form_global",
+      "value": "Enable this rule set"
+    },
+    {
+      "name": "native_form_apply",
+      "value": "Apply switch"
+    },
+    {
+      "name": "native_form_rules",
+      "value": "Rules"
+    },
+    {
+      "name": "native_form_saved_hint",
+      "value": "Changes apply after saving"
+    },
+    {
+      "name": "native_form_response_empty",
+      "value": "Send a request to view the response"
+    },
+    {
+      "name": "native_form_input_empty",
+      "value": "Enter content to process"
+    },
+    {
+      "name": "native_form_output_empty",
+      "value": "Run the tool to see its result"
+    },
+    {
+      "name": "native_form_collapse_summary",
+      "value": "Hide request info"
+    },
+    {
+      "name": "native_form_expand_summary",
+      "value": "Show request info"
+    },
+    {
+      "name": "native_form_import",
+      "value": "Import"
+    },
+    {
+      "name": "native_form_export",
+      "value": "Export"
+    },
+    {
+      "name": "native_form_reset",
+      "value": "Reset"
+    },
+    {
+      "name": "native_choice_system",
+      "value": "System"
+    },
+    {
+      "name": "native_choice_light",
+      "value": "Light"
+    },
+    {
+      "name": "native_choice_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "native_choice_blockRequest",
+      "value": "Block request"
+    },
+    {
+      "name": "native_choice_blockResponse",
+      "value": "Block response"
+    },
+    {
+      "name": "native_choice_chinese",
+      "value": "Simplified Chinese"
+    },
+    {
+      "name": "native_choice_english",
+      "value": "English"
+    },
+    {
+      "name": "native_rule_content",
+      "value": "Rule content"
+    },
+    {
+      "name": "native_ca_generate",
+      "value": "Generate certificate"
+    },
+    {
+      "name": "native_ca_export_ca",
+      "value": "Export CA certificate (CRT)"
+    },
+    {
+      "name": "native_ca_restore",
+      "value": "Restore previous certificate"
+    },
+    {
+      "name": "native_ca_valid",
+      "value": "Certificate valid"
+    },
+    {
+      "name": "native_ca_invalid",
+      "value": "Certificate unavailable"
+    },
+    {
+      "name": "native_ca_subject",
+      "value": "Subject"
+    },
+    {
+      "name": "native_ca_dates",
+      "value": "Validity (from / to)"
+    },
+    {
+      "name": "native_ca_install_hint",
+      "value": "After generating a new certificate, install and trust this CA again in system settings."
+    },
+    {
+      "name": "native_ca_exported",
+      "value": "Certificate file saved"
+    },
+    {
+      "name": "native_ca_replace_confirm",
+      "value": "This replaces the capture CA and requires installing and trusting it again. The current certificate is backed up for restoration. Continue?"
+    },
+    {
+      "name": "native_ca_not_ca",
+      "value": "Not a CA certificate. Current certificate unchanged."
+    },
+    {
+      "name": "native_ca_expired",
+      "value": "Certificate expired or not yet valid. Current certificate unchanged."
+    },
+    {
+      "name": "native_fields_enabled",
+      "value": "Enabled"
+    },
+    {
+      "name": "native_fields_name",
+      "value": "Name"
+    },
+    {
+      "name": "native_fields_url",
+      "value": "URL pattern (supports *)"
+    },
+    {
+      "name": "native_fields_type",
+      "value": "Action type"
+    },
+    {
+      "name": "native_fields_item",
+      "value": "Mapped response"
+    },
+    {
+      "name": "native_fields_statusCode",
+      "value": "Status code"
+    },
+    {
+      "name": "native_fields_headers",
+      "value": "Headers"
+    },
+    {
+      "name": "native_fields_body",
+      "value": "Body"
+    },
+    {
+      "name": "native_fields_bodyType",
+      "value": "Body format"
+    },
+    {
+      "name": "native_fields_bodyFile",
+      "value": "Body file path"
+    },
+    {
+      "name": "native_fields_script",
+      "value": "Script"
+    },
+    {
+      "name": "native_fields_method",
+      "value": "Method"
+    },
+    {
+      "name": "native_fields_items",
+      "value": "Rewrite operations (in order)"
+    },
+    {
+      "name": "native_fields_values",
+      "value": "Operation values"
+    },
+    {
+      "name": "native_fields_key",
+      "value": "Key / match"
+    },
+    {
+      "name": "native_fields_value",
+      "value": "Value / replacement"
+    },
+    {
+      "name": "native_fields_useRegex",
+      "value": "Use regular expression"
+    },
+    {
+      "name": "native_fields_redirectUrl",
+      "value": "Redirect URL"
+    },
+    {
+      "name": "native_fields_path",
+      "value": "Request path"
+    },
+    {
+      "name": "native_fields_queryParam",
+      "value": "Query parameters"
+    },
+    {
+      "name": "native_fields_urlPattern",
+      "value": "URL pattern (supports *)"
+    },
+    {
+      "name": "native_fields_field",
+      "value": "Body JSON field (empty for entire body)"
+    },
+    {
+      "name": "native_fields_config",
+      "value": "Crypto parameters"
+    },
+    {
+      "name": "native_fields_iv",
+      "value": "Initialization vector (IV)"
+    },
+    {
+      "name": "native_fields_mode",
+      "value": "Cipher mode"
+    },
+    {
+      "name": "native_fields_padding",
+      "value": "Padding"
+    },
+    {
+      "name": "native_fields_keyLength",
+      "value": "Key length (bits)"
+    },
+    {
+      "name": "native_fields_ivSource",
+      "value": "IV source"
+    },
+    {
+      "name": "native_fields_ivPrefixLength",
+      "value": "IV prefix length (bytes)"
+    },
+    {
+      "name": "native_fields_latencyMs",
+      "value": "Latency (ms)"
+    },
+    {
+      "name": "native_fields_bandwidthKbps",
+      "value": "Bandwidth (Kbps, 0 unlimited)"
+    },
+    {
+      "name": "native_fields_failureRate",
+      "value": "Failure rate (0 to 1)"
+    },
+    {
+      "name": "native_fields_port",
+      "value": "Proxy port"
+    },
+    {
+      "name": "native_fields_enableSsl",
+      "value": "HTTPS decryption"
+    },
+    {
+      "name": "native_fields_enabledHttp2",
+      "value": "HTTP/2"
+    },
+    {
+      "name": "native_fields_enableSocks5",
+      "value": "SOCKS5"
+    },
+    {
+      "name": "native_fields_startup",
+      "value": "Capture on startup"
+    },
+    {
+      "name": "native_fields_proxyPassDomains",
+      "value": "VPN bypass domains (comma separated)"
+    },
+    {
+      "name": "native_fields_historyCacheTime",
+      "value": "History cache duration"
+    },
+    {
+      "name": "native_fields_externalProxy",
+      "value": "Upstream proxy"
+    },
+    {
+      "name": "native_fields_whitelist",
+      "value": "HTTPS decryption allowlist"
+    },
+    {
+      "name": "native_fields_blacklist",
+      "value": "HTTPS decryption blocklist"
+    },
+    {
+      "name": "native_fields_capturePacket",
+      "value": "Capture upstream proxy traffic"
+    },
+    {
+      "name": "native_fields_host",
+      "value": "Host / domain"
+    },
+    {
+      "name": "native_fields_username",
+      "value": "Username"
+    },
+    {
+      "name": "native_fields_password",
+      "value": "Password"
+    },
+    {
+      "name": "native_fields_list",
+      "value": "Patterns (one per line)"
+    },
+    {
+      "name": "native_fields_appWhitelistEnabled",
+      "value": "Use application allowlist"
+    },
+    {
+      "name": "native_fields_appWhitelist",
+      "value": "App allowlist (one bundle name per line)"
+    },
+    {
+      "name": "native_fields_appBlacklist",
+      "value": "App blocklist (one bundle name per line)"
+    },
+    {
+      "name": "native_fields_theme",
+      "value": "Theme"
+    },
+    {
+      "name": "native_fields_locale",
+      "value": "Language"
+    },
+    {
+      "name": "native_fields_accent",
+      "value": "Accent (#AARRGGBB)"
+    },
+    {
+      "name": "native_fields_clearConfirm",
+      "value": "Confirm before clearing"
+    },
+    {
+      "name": "native_fields_bottomNavigation",
+      "value": "Show bottom navigation"
+    },
+    {
+      "name": "native_fields_variables",
+      "value": "Environment variables"
+    },
+    {
+      "name": "native_fields_urls",
+      "value": "URL patterns (one per line)"
+    },
+    {
+      "name": "native_fields_id",
+      "value": "ID (matching imported certificate files)"
+    },
+    {
+      "name": "native_fields_domains",
+      "value": "Domains (one per line)"
+    },
+    {
+      "name": "native_fields_serverUrl",
+      "value": "Report server URL"
+    },
+    {
+      "name": "native_fields_root",
+      "value": "Entries"
+    },
+    {
+      "name": "native_forms_add",
+      "value": "Add entry"
+    },
+    {
+      "name": "native_forms_remove",
+      "value": "Remove entry"
+    },
+    {
+      "name": "native_forms_entry",
+      "value": "Entry"
+    },
+    {
+      "name": "native_forms_empty",
+      "value": "No entries. Tap Add entry."
+    },
+    {
+      "name": "native_forms_malformed",
+      "value": "Configuration format incompatible. Reload or import a valid configuration."
+    },
+    {
+      "name": "native_forms_saved_hint",
+      "value": "Tap Save after editing"
+    },
+    {
+      "name": "native_options_local",
+      "value": "Local response"
+    },
+    {
+      "name": "native_options_script",
+      "value": "Script response"
+    },
+    {
+      "name": "native_options_requestReplace",
+      "value": "Replace request"
+    },
+    {
+      "name": "native_options_responseReplace",
+      "value": "Replace response"
+    },
+    {
+      "name": "native_options_requestUpdate",
+      "value": "Update request"
+    },
+    {
+      "name": "native_options_responseUpdate",
+      "value": "Update response"
+    },
+    {
+      "name": "native_options_redirect",
+      "value": "Redirect"
+    },
+    {
+      "name": "native_options_replaceRequestLine",
+      "value": "Replace request line"
+    },
+    {
+      "name": "native_options_replaceRequestHeader",
+      "value": "Replace request header"
+    },
+    {
+      "name": "native_options_replaceRequestBody",
+      "value": "Replace request body"
+    },
+    {
+      "name": "native_options_replaceResponseStatus",
+      "value": "Replace response status"
+    },
+    {
+      "name": "native_options_replaceResponseHeader",
+      "value": "Replace response header"
+    },
+    {
+      "name": "native_options_replaceResponseBody",
+      "value": "Replace response body"
+    },
+    {
+      "name": "native_options_updateBody",
+      "value": "Update body"
+    },
+    {
+      "name": "native_options_addQueryParam",
+      "value": "Add query parameter"
+    },
+    {
+      "name": "native_options_removeQueryParam",
+      "value": "Remove query parameter"
+    },
+    {
+      "name": "native_options_updateQueryParam",
+      "value": "Update query parameter"
+    },
+    {
+      "name": "native_options_addHeader",
+      "value": "Add header"
+    },
+    {
+      "name": "native_options_removeHeader",
+      "value": "Remove header"
+    },
+    {
+      "name": "native_options_updateHeader",
+      "value": "Update header"
+    },
+    {
+      "name": "native_options_text",
+      "value": "Text"
+    },
+    {
+      "name": "native_options_base64",
+      "value": "Base64"
+    },
+    {
+      "name": "native_options_file",
+      "value": "File"
+    },
+    {
+      "name": "native_options_manual",
+      "value": "Manual"
+    },
+    {
+      "name": "native_options_prefix",
+      "value": "Body prefix"
+    },
+    {
+      "name": "native_options_system",
+      "value": "System"
+    },
+    {
+      "name": "native_options_light",
+      "value": "Light"
+    },
+    {
+      "name": "native_options_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "native_options_blockRequest",
+      "value": "Block request"
+    },
+    {
+      "name": "native_options_blockResponse",
+      "value": "Block response"
+    },
+    {
+      "name": "native_options_zh_CN",
+      "value": "Simplified Chinese"
+    },
+    {
+      "name": "native_options_en_US",
+      "value": "English"
+    },
+    {
+      "name": "native_highlight_enabled",
+      "value": "Enable keyword highlights"
+    },
+    {
+      "name": "native_highlight_keywords",
+      "value": "Keywords and colors"
+    },
+    {
+      "name": "native_highlight_color",
+      "value": "Color value"
+    },
+    {
+      "name": "native_form_all_methods",
+      "value": "All methods"
+    },
+    {
+      "name": "native_about_edition",
+      "value": "HarmonyOS edition"
+    },
+    {
+      "name": "native_about_description",
+      "value": "Inspect network requests, debug traffic and manage rules"
+    },
+    {
+      "name": "native_about_version",
+      "value": "Installed version"
+    },
+    {
+      "name": "native_about_version_error",
+      "value": "Unable to read version information. Please retry."
+    },
+    {
+      "name": "native_about_copied",
+      "value": "Version information copied"
+    },
+    {
+      "name": "native_about_copy_error",
+      "value": "Could not copy. Please retry."
+    },
+    {
+      "name": "native_about_license_error",
+      "value": "Could not read the license. Please retry."
+    },
+    {
+      "name": "native_about_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "native_about_license",
+      "value": "Open source license"
+    },
+    {
+      "name": "native_about_copy",
+      "value": "Copy version"
+    },
+    {
+      "name": "native_history_count",
+      "value": "%d requests"
+    },
+    {
+      "name": "native_history_total",
+      "value": "%d total"
+    },
+    {
+      "name": "native_history_open",
+      "value": "View requests"
+    },
+    {
+      "name": "native_history_export",
+      "value": "Export HAR"
+    },
+    {
+      "name": "native_history_detail",
+      "value": "Archived request"
+    },
+    {
+      "name": "native_history_imported",
+      "value": "History imported"
+    },
+    {
+      "name": "native_history_exported",
+      "value": "HAR file saved"
+    },
+    {
+      "name": "native_history_failed",
+      "value": "Operation failed. Check the HAR file or refresh and retry."
+    },
+    {
+      "name": "native_history_delete_confirm",
+      "value": "Delete history from %s? All requests in this archive will be removed."
+    },
+    {
+      "name": "native_history_empty",
+      "value": "No history yet. Captured requests are saved here automatically. You can also import a HAR file."
+    },
+    {
+      "name": "native_history_no_requests",
+      "value": "No requests in this archive"
+    },
+    {
+      "name": "native_history_skipped",
+      "value": "Skipped %d incomplete or damaged records"
+    },
+    {
+      "name": "native_history_binary",
+      "value": "Binary body (hex preview)"
+    },
+    {
+      "name": "native_history_preview",
+      "value": "Body preview limited. Export HAR for the complete content."
+    },
+    {
+      "name": "native_history_headers_limited",
+      "value": "Headers show up to 100 entries with limited value lengths. Export HAR for complete content."
+    },
+    {
+      "name": "native_copied",
+      "value": "Copied to clipboard"
+    },
+    {
+      "name": "native_initializing",
+      "value": "Initializing proxy…"
+    },
+    {
+      "name": "native_action_drop",
+      "value": "Drop request"
+    },
+    {
+      "name": "native_action_rotate",
+      "value": "Rotate access token"
+    },
+    {
+      "name": "native_form_status",
+      "value": "Status code"
+    },
+    {
+      "name": "native_form_reason",
+      "value": "Reason"
+    },
+    {
+      "name": "native_form_body_kind",
+      "value": "Body kind"
+    },
+    {
+      "name": "native_form_messages",
+      "value": "Messages"
+    },
+    {
+      "name": "native_form_right",
+      "value": "Comparison text"
+    },
+    {
+      "name": "native_form_pattern",
+      "value": "Pattern"
+    },
+    {
+      "name": "native_form_replacement",
+      "value": "Replacement"
+    },
+    {
+      "name": "native_form_case_sensitive",
+      "value": "Case sensitive"
+    },
+    {
+      "name": "native_paused_empty",
+      "value": "No paused request"
+    },
+    {
+      "name": "native_paused_release",
+      "value": "Allow request"
+    },
+    {
+      "name": "native_paused_decision",
+      "value": "Decision"
+    },
+    {
+      "name": "native_paused_request_phase",
+      "value": "Request phase"
+    },
+    {
+      "name": "native_paused_response_phase",
+      "value": "Response phase"
+    },
+    {
+      "name": "native_paused_original",
+      "value": "Original request"
+    },
+    {
+      "name": "native_mcp_endpoint",
+      "value": "Service endpoint"
+    },
+    {
+      "name": "native_mcp_running",
+      "value": "Service running"
+    },
+    {
+      "name": "native_mcp_stopped",
+      "value": "Service stopped"
+    },
+    {
+      "name": "native_mcp_port",
+      "value": "MCP port"
+    },
+    {
+      "name": "native_mcp_copy_token",
+      "value": "Copy token"
+    },
+    {
+      "name": "native_ws_session",
+      "value": "Session messages"
+    },
+    {
+      "name": "native_ws_hint",
+      "value": "One JSON string per message"
+    },
+    {
+      "name": "native_script_console",
+      "value": "Console output"
+    },
+    {
+      "name": "native_replay_empty",
+      "value": "No saved request"
+    },
+    {
+      "name": "native_favorites_empty",
+      "value": "No favorite yet"
+    },
+    {
+      "name": "native_document_save_hint",
+      "value": "Save to apply"
+    },
+    {
+      "name": "native_options_original",
+      "value": "Original"
+    },
+    {
+      "name": "native_action_unknown",
+      "value": "Unknown action"
+    },
+    {
+      "name": "native_form_unknown_field",
+      "value": "Unnamed field"
+    },
+    {
+      "name": "native_favorite_add",
+      "value": "Add to favorites"
+    },
+    {
+      "name": "native_favorite_added",
+      "value": "Added to favorites"
+    },
+    {
+      "name": "native_request_actions_current",
+      "value": "Current request"
+    },
+    {
+      "name": "native_request_actions_pick",
+      "value": "Pick a request from the list below"
+    },
+    {
+      "name": "native_request_actions_missing",
+      "value": "This request is no longer in the list; details stay available"
+    },
+    {
+      "name": "native_error_abi_retired",
+      "value": "Native interface retired"
+    },
+    {
+      "name": "native_error_breakpoint_expired",
+      "value": "Breakpoint expired"
+    },
+    {
+      "name": "native_error_busy",
+      "value": "Busy, try again later"
+    },
+    {
+      "name": "native_error_capture_busy",
+      "value": "Capture busy"
+    },
+    {
+      "name": "native_error_capture_rejected",
+      "value": "Capture rejected"
+    },
+    {
+      "name": "native_error_chunk_limit",
+      "value": "Chunk limit exceeded"
+    },
+    {
+      "name": "native_error_client_certificate_expired",
+      "value": "Client certificate expired"
+    },
+    {
+      "name": "native_error_config_busy",
+      "value": "Configuration busy"
+    },
+    {
+      "name": "native_error_config_unavailable",
+      "value": "Configuration unavailable"
+    },
+    {
+      "name": "native_error_config_write_failed",
+      "value": "Failed to write configuration"
+    },
+    {
+      "name": "native_error_copy_limit",
+      "value": "Copy limit exceeded"
+    },
+    {
+      "name": "native_error_decoded_preview_limit",
+      "value": "Decoded preview limit exceeded"
+    },
+    {
+      "name": "native_error_disk_error",
+      "value": "Disk error"
+    },
+    {
+      "name": "native_error_draining",
+      "value": "Draining, try again later"
+    },
+    {
+      "name": "native_error_editor_busy",
+      "value": "Editor busy"
+    },
+    {
+      "name": "native_error_editor_closed",
+      "value": "Editor closed"
+    },
+    {
+      "name": "native_error_editor_file_limit",
+      "value": "Editor file limit exceeded"
+    },
+    {
+      "name": "native_error_editor_operation_failed",
+      "value": "Editor operation failed"
+    },
+    {
+      "name": "native_error_editor_output_limit",
+      "value": "Editor output limit exceeded"
+    },
+    {
+      "name": "native_error_editor_unavailable",
+      "value": "Editor unavailable"
+    },
+    {
+      "name": "native_error_export_unavailable",
+      "value": "Export unavailable"
+    },
+    {
+      "name": "native_error_favorite_expired",
+      "value": "Favorite expired"
+    },
+    {
+      "name": "native_error_feature_unavailable",
+      "value": "Feature unavailable"
+    },
+    {
+      "name": "native_error_frame_expired",
+      "value": "Frame expired"
+    },
+    {
+      "name": "native_error_history_expired",
+      "value": "History entry expired"
+    },
+    {
+      "name": "native_error_invalid_argument",
+      "value": "Invalid argument"
+    },
+    {
+      "name": "native_error_invalid_body_mode",
+      "value": "Invalid body mode"
+    },
+    {
+      "name": "native_error_invalid_capture_state",
+      "value": "Invalid capture state"
+    },
+    {
+      "name": "native_error_invalid_config_arguments",
+      "value": "Invalid configuration arguments"
+    },
+    {
+      "name": "native_error_invalid_detail_arguments",
+      "value": "Invalid detail arguments"
+    },
+    {
+      "name": "native_error_invalid_detail_side",
+      "value": "Invalid detail side"
+    },
+    {
+      "name": "native_error_invalid_editor_arguments",
+      "value": "Invalid editor arguments"
+    },
+    {
+      "name": "native_error_invalid_editor_field",
+      "value": "Invalid editor field"
+    },
+    {
+      "name": "native_error_invalid_editor_fields",
+      "value": "Invalid editor fields"
+    },
+    {
+      "name": "native_error_invalid_file_field",
+      "value": "Invalid file field"
+    },
+    {
+      "name": "native_error_invalid_image",
+      "value": "Invalid image"
+    },
+    {
+      "name": "native_error_invalid_limit",
+      "value": "Invalid limit"
+    },
+    {
+      "name": "native_error_invalid_request_id",
+      "value": "Invalid request ID"
+    },
+    {
+      "name": "native_error_invalid_section",
+      "value": "Invalid section"
+    },
+    {
+      "name": "native_error_invalid_structure_arguments",
+      "value": "Invalid structure arguments"
+    },
+    {
+      "name": "native_error_invalid_tool_arguments",
+      "value": "Invalid tool arguments"
+    },
+    {
+      "name": "native_error_javascript_busy",
+      "value": "JavaScript busy"
+    },
+    {
+      "name": "native_error_javascript_error",
+      "value": "JavaScript error"
+    },
+    {
+      "name": "native_error_javascript_timeout",
+      "value": "JavaScript timed out"
+    },
+    {
+      "name": "native_error_javascript_worker_failed",
+      "value": "JavaScript worker failed"
+    },
+    {
+      "name": "native_error_json_depth_limit",
+      "value": "JSON depth limit exceeded"
+    },
+    {
+      "name": "native_error_json_preview_limit",
+      "value": "JSON preview limit exceeded"
+    },
+    {
+      "name": "native_error_json_tree_limit",
+      "value": "JSON tree limit exceeded"
+    },
+    {
+      "name": "native_error_library_busy",
+      "value": "Library busy"
+    },
+    {
+      "name": "native_error_message_expired",
+      "value": "Message expired"
+    },
+    {
+      "name": "native_error_native_route_required",
+      "value": "Native route required"
+    },
+    {
+      "name": "native_error_native_ui_disposed",
+      "value": "Native UI disposed"
+    },
+    {
+      "name": "native_error_navigation_busy",
+      "value": "Navigation busy"
+    },
+    {
+      "name": "native_error_no_response",
+      "value": "No response"
+    },
+    {
+      "name": "native_error_not_implemented",
+      "value": "Not implemented"
+    },
+    {
+      "name": "native_error_not_media",
+      "value": "Not media content"
+    },
+    {
+      "name": "native_error_picker_already_active",
+      "value": "Picker already active"
+    },
+    {
+      "name": "native_error_port_in_use",
+      "value": "Port in use"
+    },
+    {
+      "name": "native_error_qr_input_limit",
+      "value": "QR input limit exceeded"
+    },
+    {
+      "name": "native_error_remote_source_limit",
+      "value": "Remote source limit exceeded"
+    },
+    {
+      "name": "native_error_replay_expired",
+      "value": "Replay task expired"
+    },
+    {
+      "name": "native_error_request_expired",
+      "value": "Request expired"
+    },
+    {
+      "name": "native_error_rollback_failed",
+      "value": "Rollback failed"
+    },
+    {
+      "name": "native_error_rule_changed",
+      "value": "Rule changed"
+    },
+    {
+      "name": "native_error_rule_expired",
+      "value": "Rule expired"
+    },
+    {
+      "name": "native_error_rule_size_limit",
+      "value": "Rule size limit exceeded"
+    },
+    {
+      "name": "native_error_rules_busy",
+      "value": "Rules busy"
+    },
+    {
+      "name": "native_error_session_expired",
+      "value": "Session expired"
+    },
+    {
+      "name": "native_error_settings_busy",
+      "value": "Settings busy"
+    },
+    {
+      "name": "native_error_stale_handle",
+      "value": "Stale handle"
+    },
+    {
+      "name": "native_error_tool_input_limit",
+      "value": "Tool input limit exceeded"
+    },
+    {
+      "name": "native_error_tool_output_limit",
+      "value": "Tool output limit exceeded"
+    },
+    {
+      "name": "native_error_unknown_config",
+      "value": "Unknown configuration"
+    },
+    {
+      "name": "native_error_unknown_editor",
+      "value": "Unknown editor"
+    },
+    {
+      "name": "native_error_unknown_editor_action",
+      "value": "Unknown editor action"
+    },
+    {
+      "name": "native_error_unknown_library_action",
+      "value": "Unknown library action"
+    },
+    {
+      "name": "native_error_unknown_media_action",
+      "value": "Unknown media action"
+    },
+    {
+      "name": "native_error_unknown_native_library",
+      "value": "Unknown native library"
+    },
+    {
+      "name": "native_error_unknown_native_settings",
+      "value": "Unknown native settings"
+    },
+    {
+      "name": "native_error_unknown_remote_action",
+      "value": "Unknown remote action"
+    },
+    {
+      "name": "native_error_unknown_rule_action",
+      "value": "Unknown rule action"
+    },
+    {
+      "name": "native_error_unknown_rule_field",
+      "value": "Unknown rule field"
+    },
+    {
+      "name": "native_error_unknown_rules",
+      "value": "Unknown rules"
+    },
+    {
+      "name": "native_error_unknown_settings_action",
+      "value": "Unknown settings action"
+    },
+    {
+      "name": "native_error_unknown_tool_operation",
+      "value": "Unknown tool operation"
+    },
+    {
+      "name": "native_error_unsupported_preview_encoding",
+      "value": "Unsupported preview encoding"
+    },
+    {
+      "name": "native_error_websocket_not_connected",
+      "value": "WebSocket not connected"
+    },
+    {
+      "name": "native_error_native_not_ready",
+      "value": "Proxy is not ready"
+    },
+    {
+      "name": "native_error_native_ui_failed",
+      "value": "Native call failed"
+    },
+    {
+      "name": "native_error_invalid_boolean_result",
+      "value": "Invalid result"
+    },
+    {
+      "name": "native_error_operation_cancelled",
+      "value": "Operation cancelled"
+    },
+    {
+      "name": "native_error_unknown_native_feature",
+      "value": "Unknown feature"
+    },
+    {
+      "name": "native_error_vpn_start_failed",
+      "value": "Failed to start capture"
+    },
+    {
+      "name": "native_error_vpn_stop_failed",
+      "value": "Failed to stop capture"
+    },
+    {
+      "name": "native_error_history_file_service_unavailable",
+      "value": "History file service unavailable"
+    },
+    {
+      "name": "native_error_certificate_file_service_unavailable",
+      "value": "Certificate file service unavailable"
+    },
+    {
+      "name": "native_error_configuration_file_service_unavailable",
+      "value": "Configuration file service unavailable"
+    },
+    {
+      "name": "native_qr_invalid",
+      "value": "Invalid QR matrix"
+    },
+    {
+      "name": "native_media_pick",
+      "value": "Choose file"
+    },
+    {
+      "name": "native_media_hint",
+      "value": "Pick an image or video to preview it locally."
+    },
+    {
+      "name": "native_form_path",
+      "value": "File path"
+    },
+    {
+      "name": "native_error_media_file_unavailable",
+      "value": "The selected file is no longer available"
+    },
+    {
+      "name": "native_error_media_file_too_large",
+      "value": "The selected file is too large to preview"
+    },
+    {
+      "name": "native_error_media_type_unsupported",
+      "value": "This file type cannot be previewed"
+    },
+    {
+      "name": "native_error_invalid_media_action",
+      "value": "Unsupported media action"
+    },
+    {
+      "name": "native_error_media_file_service_unavailable",
+      "value": "The file picker is unavailable"
+    },
+    {
+      "name": "native_error_favorite_save_failed",
+      "value": "The favorite could not be saved"
+    },
+    {
+      "name": "native_media_preview",
+      "value": "Media preview"
+    }
+  ]
+}

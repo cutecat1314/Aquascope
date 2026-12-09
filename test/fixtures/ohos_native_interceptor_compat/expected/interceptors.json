@@ -1,0 +1,508 @@
+{
+  "generatedBy": "dart-legacy-implementation",
+  "environment": {
+    "config": {
+      "enabled": true,
+      "activeId": "dev",
+      "environments": [
+        {
+          "id": "global",
+          "name": "Global",
+          "isGlobal": true,
+          "variables": [
+            {
+              "key": "host",
+              "value": "global.test",
+              "enabled": true
+            },
+            {
+              "key": "shared",
+              "value": "global-value",
+              "enabled": true
+            }
+          ]
+        },
+        {
+          "id": "dev",
+          "name": "Dev",
+          "isGlobal": false,
+          "variables": [
+            {
+              "key": "host",
+              "value": "dev.test",
+              "enabled": true
+            },
+            {
+              "key": "path",
+              "value": "v1/users",
+              "enabled": true
+            }
+          ]
+        }
+      ]
+    },
+    "inputs": [
+      "https://{{host}}/{{path}}",
+      "prefix-{{shared}}-suffix",
+      "{{missing}}"
+    ],
+    "expected": [
+      "https://dev.test/v1/users",
+      "prefix-global-value-suffix",
+      "{{missing}}"
+    ]
+  },
+  "hosts": {
+    "config": {
+      "enabled": true,
+      "list": [
+        {
+          "id": "folder-1",
+          "parent": null,
+          "enabled": true,
+          "isFolder": true,
+          "host": "",
+          "toAddress": null
+        },
+        {
+          "id": "child-1",
+          "parent": "folder-1",
+          "enabled": true,
+          "isFolder": false,
+          "host": "api.folder.test",
+          "toAddress": "10.0.0.2"
+        },
+        {
+          "id": "top-1",
+          "parent": null,
+          "enabled": true,
+          "isFolder": false,
+          "host": "*.example.test",
+          "toAddress": "127.0.0.1"
+        },
+        {
+          "id": "top-2",
+          "parent": null,
+          "enabled": false,
+          "isFolder": false,
+          "host": "off.example.test",
+          "toAddress": "10.0.0.3"
+        }
+      ]
+    },
+    "inputs": [
+      "api.example.test",
+      "off.example.test",
+      "api.folder.test",
+      "other.test"
+    ],
+    "expected": [
+      "127.0.0.1",
+      "127.0.0.1",
+      "10.0.0.2",
+      null
+    ]
+  },
+  "block": {
+    "config": {
+      "enabled": true,
+      "list": [
+        {
+          "enabled": true,
+          "url": "https://blocked.test/*",
+          "type": "blockRequest"
+        },
+        {
+          "enabled": true,
+          "url": "https://response.test/*",
+          "type": "blockResponse"
+        },
+        {
+          "enabled": false,
+          "url": "https://disabled.test/*",
+          "type": "blockRequest"
+        }
+      ]
+    },
+    "inputs": [
+      "https://blocked.test/a",
+      "https://response.test/a",
+      "https://disabled.test/a",
+      "https://other.test/a"
+    ],
+    "expected": [
+      {
+        "request": true,
+        "response": false
+      },
+      {
+        "request": false,
+        "response": true
+      },
+      {
+        "request": false,
+        "response": false
+      },
+      {
+        "request": false,
+        "response": false
+      }
+    ]
+  },
+  "rewrite": {
+    "rules": [
+      {
+        "enabled": true,
+        "name": "replace-request",
+        "url": "https://replace.test/*",
+        "type": "requestReplace",
+        "rewritePath": "/rewrite/replace.json"
+      },
+      {
+        "enabled": true,
+        "name": "update-request",
+        "url": "https://update.test/*",
+        "type": "requestUpdate",
+        "rewritePath": "/rewrite/update.json"
+      },
+      {
+        "enabled": true,
+        "name": "replace-response",
+        "url": "https://response-rewrite.test/*",
+        "type": "responseReplace",
+        "rewritePath": "/rewrite/response.json"
+      },
+      {
+        "enabled": true,
+        "name": "update-response",
+        "url": "https://response-update.test/*",
+        "type": "responseUpdate",
+        "rewritePath": "/rewrite/response-update.json"
+      },
+      {
+        "enabled": true,
+        "name": "redirect",
+        "url": "https://old.test/*",
+        "type": "redirect",
+        "rewritePath": "/rewrite/redirect.json"
+      }
+    ],
+    "items": {
+      "/rewrite/replace.json": [
+        {
+          "enabled": true,
+          "type": "replaceRequestLine",
+          "values": {
+            "method": "POST",
+            "path": "/v2/{{path}}",
+            "queryParam": "q=1"
+          }
+        },
+        {
+          "enabled": true,
+          "type": "replaceRequestHeader",
+          "values": {
+            "headers": {
+              "X-Replaced": "yes",
+              "X-Multi": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        },
+        {
+          "enabled": true,
+          "type": "replaceRequestBody",
+          "values": {
+            "body": "{\"replaced\":true,\"host\":\"{{host}}\"}",
+            "bodyType": "text"
+          }
+        }
+      ],
+      "/rewrite/update.json": [
+        {
+          "enabled": true,
+          "type": "addQueryParam",
+          "values": {
+            "key": "added",
+            "value": "{{host}}"
+          }
+        },
+        {
+          "enabled": true,
+          "type": "updateQueryParam",
+          "values": {
+            "key": "token",
+            "value": "token=updated",
+            "useRegex": false
+          }
+        },
+        {
+          "enabled": true,
+          "type": "removeQueryParam",
+          "values": {
+            "key": "drop"
+          }
+        },
+        {
+          "enabled": true,
+          "type": "addHeader",
+          "values": {
+            "key": "X-Added",
+            "value": "{{host}}"
+          }
+        },
+        {
+          "enabled": true,
+          "type": "updateBody",
+          "values": {
+            "key": "old",
+            "value": "new",
+            "useRegex": false
+          }
+        }
+      ],
+      "/rewrite/response.json": [
+        {
+          "enabled": true,
+          "type": "replaceResponseStatus",
+          "values": {
+            "statusCode": 201
+          }
+        },
+        {
+          "enabled": true,
+          "type": "replaceResponseHeader",
+          "values": {
+            "headers": {
+              "X-Resp": "yes",
+              "X-Multi-Resp": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        },
+        {
+          "enabled": true,
+          "type": "replaceResponseBody",
+          "values": {
+            "body": "{\"response\":true}",
+            "bodyType": "text"
+          }
+        }
+      ],
+      "/rewrite/response-update.json": [
+        {
+          "enabled": true,
+          "type": "addHeader",
+          "values": {
+            "key": "X-Updated",
+            "value": "{{host}}"
+          }
+        },
+        {
+          "enabled": true,
+          "type": "updateBody",
+          "values": {
+            "key": "upstream",
+            "value": "rewritten",
+            "useRegex": false
+          }
+        }
+      ],
+      "/rewrite/redirect.json": [
+        {
+          "enabled": true,
+          "type": "redirect",
+          "values": {
+            "redirectUrl": "https://new.test/{{path}}?source=redirect"
+          }
+        }
+      ]
+    },
+    "cases": [
+      {
+        "method": "PUT",
+        "url": "https://replace.test/original",
+        "requestHeaders": {
+          "X-Keep": "keep",
+          "X-Replaced": "no"
+        },
+        "requestBody": "{\"original\":true}",
+        "responseStatus": 200,
+        "responseHeaders": {
+          "X-Resp-Keep": "keep"
+        },
+        "responseBody": "{\"upstream\":\"ok\"}"
+      },
+      {
+        "method": "GET",
+        "url": "https://update.test/search?token=old&drop=1&keep=2",
+        "requestHeaders": {
+          "X-Existing": "value"
+        },
+        "requestBody": "{\"message\":\"old\"}",
+        "responseStatus": 200,
+        "responseHeaders": {
+          "Content-Type": "application/json"
+        },
+        "responseBody": "{\"message\":\"upstream\"}"
+      },
+      {
+        "method": "GET",
+        "url": "https://response-rewrite.test/data",
+        "requestHeaders": {},
+        "requestBody": "",
+        "responseStatus": 500,
+        "responseHeaders": {
+          "X-Resp-Keep": "keep"
+        },
+        "responseBody": "{\"upstream\":true}"
+      },
+      {
+        "method": "GET",
+        "url": "https://response-update.test/data",
+        "requestHeaders": {},
+        "requestBody": "",
+        "responseStatus": 200,
+        "responseHeaders": {
+          "X-Resp-Keep": "keep"
+        },
+        "responseBody": "{\"message\":\"upstream\"}"
+      }
+    ],
+    "expected": [
+      {
+        "method": "POST",
+        "url": "https://replace.test/v2/v1/users?q=1",
+        "requestHeaders": {
+          "X-Keep": "keep",
+          "X-Replaced": "yes",
+          "X-Multi": [
+            "a",
+            "b"
+          ],
+          "Content-Length": "35"
+        },
+        "requestBody": "{\"replaced\":true,\"host\":\"dev.test\"}",
+        "responseStatus": 200,
+        "responseHeaders": {
+          "X-Resp-Keep": "keep"
+        },
+        "responseBody": "{\"upstream\":\"ok\"}"
+      },
+      {
+        "method": "GET",
+        "url": "https://update.test/search?token=updated%3Dold&keep=2&added=dev.test",
+        "requestHeaders": {
+          "X-Existing": "value",
+          "X-Added": "dev.test",
+          "Content-Length": "17"
+        },
+        "requestBody": "{\"message\":\"new\"}",
+        "responseStatus": 200,
+        "responseHeaders": {
+          "Content-Type": "application/json"
+        },
+        "responseBody": "{\"message\":\"upstream\"}"
+      },
+      {
+        "method": "GET",
+        "url": "https://response-rewrite.test/data",
+        "requestHeaders": {},
+        "requestBody": "",
+        "responseStatus": 201,
+        "responseHeaders": {
+          "X-Resp-Keep": "keep",
+          "X-Resp": "yes",
+          "X-Multi-Resp": [
+            "a",
+            "b"
+          ],
+          "Content-Length": "17"
+        },
+        "responseBody": "{\"response\":true}"
+      },
+      {
+        "method": "GET",
+        "url": "https://response-update.test/data",
+        "requestHeaders": {},
+        "requestBody": "",
+        "responseStatus": 200,
+        "responseHeaders": {
+          "X-Resp-Keep": "keep",
+          "X-Updated": "dev.test",
+          "Content-Length": "23"
+        },
+        "responseBody": "{\"message\":\"rewritten\"}"
+      }
+    ],
+    "redirect": {
+      "input": "https://old.test/path/segment",
+      "expected": "https://new.test/v1/users?source=redirect",
+      "rule": {
+        "name": "redirect",
+        "enabled": true,
+        "url": "https://old.test/*",
+        "type": "redirect",
+        "rewritePath": "/rewrite/redirect.json",
+        "items": [
+          {
+            "enabled": true,
+            "type": "redirect",
+            "values": {
+              "redirectUrl": "https://new.test/{{path}}?source=redirect"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "map": {
+    "rule": {
+      "name": "local-map",
+      "enabled": true,
+      "url": "https://map.test/*",
+      "type": "local",
+      "itemPath": "/request_map/local.json"
+    },
+    "item": {
+      "statusCode": 202,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Map": "{{host}}"
+      },
+      "body": "{\"mapped\":true,\"host\":\"{{host}}\"}",
+      "bodyType": "text"
+    },
+    "url": "https://map.test/endpoint",
+    "expected": {
+      "matched": true,
+      "status": 202,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Map": "dev.test"
+      },
+      "body": "{\"mapped\":true,\"host\":\"dev.test\"}"
+    }
+  },
+  "crypto": {
+    "config": {
+      "key": "0123456789abcdef",
+      "iv": "",
+      "ivSource": "manual",
+      "ivPrefixLength": 16,
+      "mode": "ECB",
+      "padding": "PKCS7",
+      "keyLength": 128
+    },
+    "cipherBase64": "U8R/fh9vZpGiqe0Wo1qm3VZR1bB8o1I6KodQNNLG04k=",
+    "expected": {
+      "ok": true,
+      "text": "{\"secret\":\"aquascope\"}",
+      "hasText": true
+    }
+  }
+}

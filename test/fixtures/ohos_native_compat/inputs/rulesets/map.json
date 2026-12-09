@@ -1,0 +1,1 @@
+{"enabled":true,"list":[{"name":"m1","enabled":true,"url":"https://api.test/v1/*","type":"local","itemPath":"request_map/abc.json"}]}

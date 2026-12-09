@@ -1,0 +1,1 @@
+{"enabled":true,"list":[{"id":"c1","host":"mtls.test","name":"client","enabled":true,"certName":"CN=Aquascope Test Client","notAfter":1798761600000}]}

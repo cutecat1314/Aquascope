@@ -1,0 +1,127 @@
+name: Publish unsigned HAP
+
+# The HAP is built locally (it needs the HarmonyOS 26.0.1 SDK and the DevEco
+# toolchain, neither of which exists on a GitHub-hosted runner). This workflow
+# only publishes the artifact that `tool/publish_unsigned.ps1` commits under
+# dist/unsigned/: it verifies the checksum, creates the GitHub Release for the
+# pushed tag and uploads the unsigned HAP.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)publish, for example v1.0.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-unsigned-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Release unsigned HAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          case "$tag" in
+            v*) ;;
+            *) echo "::error::Release tag must start with 'v', got '$tag'"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $tag"
+
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Verify unsigned artifact and checksum
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, sys, zipfile
+
+          dist = pathlib.Path("dist/unsigned")
+          manifest_path = dist / "manifest.json"
+          if not manifest_path.is_file():
+              sys.exit("dist/unsigned/manifest.json is missing; run tool/publish_unsigned.ps1")
+
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+          hap = dist / manifest["artifact"]
+          if not hap.is_file():
+              sys.exit(f"artifact not found: {hap}")
+          if "unsigned" not in hap.name.lower():
+              sys.exit(f"refusing to publish a non-unsigned artifact: {hap.name}")
+
+          digest = hashlib.sha256(hap.read_bytes()).hexdigest()
+          if digest != manifest["sha256"].lower():
+              sys.exit(f"sha256 mismatch: manifest={manifest['sha256']} actual={digest}")
+          if hap.stat().st_size != int(manifest["sizeBytes"]):
+              sys.exit("size mismatch between manifest and artifact")
+
+          with zipfile.ZipFile(hap) as archive:
+              names = archive.namelist()
+          for required in ("module.json", "resources.index"):
+              if required not in names:
+                  sys.exit(f"{required} is missing from the HAP; the package looks broken")
+          if not any(name.startswith("libs/") for name in names):
+              sys.exit("no native libraries in the HAP; the package looks broken")
+
+          summary = pathlib.Path(__import__("os").environ["GITHUB_STEP_SUMMARY"])
+          summary.write_text(
+              "\n".join([
+                  f"### Unsigned HAP {manifest['versionName']} ({manifest['versionCode']})",
+                  "",
+                  "| field | value |",
+                  "| --- | --- |",
+                  f"| artifact | `{hap.name}` |",
+                  f"| size | {hap.stat().st_size:,} bytes |",
+                  f"| sha256 | `{digest}` |",
+                  f"| bundle | `{manifest['bundleName']}` |",
+                  f"| target SDK | {manifest['compatibleSdkVersion']} |",
+                  f"| built at | {manifest['builtAtUtc']} |",
+                  "",
+              ]),
+              encoding="utf-8",
+          )
+          print(f"verified {hap.name} ({hap.stat().st_size} bytes, sha256 {digest})")
+          PY
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-hap-${{ steps.tag.outputs.tag }}
+          path: |
+            dist/unsigned/*.hap
+            dist/unsigned/*.sha256
+            dist/unsigned/manifest.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: Aquascope ${{ steps.tag.outputs.tag }} (unsigned)
+          body_path: dist/unsigned/RELEASE_NOTES.md
+          files: |
+            dist/unsigned/*.hap
+            dist/unsigned/*.sha256
+            dist/unsigned/manifest.json
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
+          make_latest: true

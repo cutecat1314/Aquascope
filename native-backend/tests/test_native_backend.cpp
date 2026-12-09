@@ -1,0 +1,511 @@
+#include <cstdlib>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+#include <filesystem>
+#include <future>
+#include <iostream>
+#include <thread>
+
+#include "net/stream.h"
+#include "runtime/json_helpers.h"
+#include "runtime/native_backend.h"
+#include "storage/atomic_file.h"
+
+using namespace aquascope;
+using json::Value;
+using runtime::Number;
+using runtime::Parse;
+using runtime::Text;
+namespace {
+int failures = 0;
+void Check(bool condition, const char* name) {
+  if (!condition) {
+    ++failures;
+    std::cerr << "FAIL: " << name << '\n';
+  }
+}
+std::string Editor(runtime::NativeBackend& app, const std::string& feature,
+                   const std::string& action,
+                   const Value& fields = Value::Object(),
+                   const std::string& token = "") {
+  auto q = Value::Object();
+  q.Set("feature", Value::String(feature));
+  q.Set("action", Value::String(action));
+  q.Set("token", Value::String(token));
+  auto rows = Value::Array();
+  for (const auto& pair : fields.object) {
+    auto field = Value::Object();
+    field.Set("id", Value::String(pair.first));
+    field.Set("value", pair.second);
+    rows.Push(field);
+  }
+  q.Set("fields", rows);
+  return app.Editor(json::Serialize(q));
+}
+std::string Get(uint16_t port, const std::string& url,
+                const std::string& body = "") {
+  std::string error;
+  auto client = net::Stream::Connect("127.0.0.1", port, &error);
+  if (!client) return "connect:" + error;
+  std::string request = (body.empty() ? "GET " : "POST ") + url +
+                        " HTTP/1.1\r\nHost: native.test\r\nConnection: "
+                        "close\r\nContent-Length: " +
+                        std::to_string(body.size()) + "\r\n\r\n" + body;
+  if (!client->Write(request)) return "write_failed";
+  std::string head;
+  if (!client->Head(&head)) return "no_response";
+  http1::ResponseHead parsed;
+  std::size_t used;
+  http1::ParseResponseHead(head, &used, &parsed, &error);
+  auto lengths = http1::HeaderValues(parsed.headers, "Content-Length");
+  std::string payload;
+  if (!lengths.empty())
+    client->Exact(static_cast<std::size_t>(std::stoull(lengths.front())),
+                  &payload);
+  return std::to_string(parsed.status) + ":" + payload;
+}
+std::string Rpc(uint16_t port, const std::string& body,
+                const std::string& token) {
+  std::string error;
+  auto client = net::Stream::Connect("127.0.0.1", port, &error);
+  if (!client) return "";
+  std::string request =
+      "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: " +
+      std::to_string(body.size()) + "\r\n";
+  if (!token.empty()) request += "Authorization: Bearer " + token + "\r\n";
+  request += "\r\n" + body;
+  client->Write(request);
+  std::string head;
+  if (!client->Head(&head)) return "";
+  http1::ResponseHead parsed;
+  std::size_t used;
+  http1::ParseResponseHead(head, &used, &parsed, &error);
+  auto length = http1::HeaderValues(parsed.headers, "Content-Length");
+  std::string payload;
+  if (!length.empty()) client->Exact(std::stoull(length.front()), &payload);
+  return std::to_string(parsed.status) + ":" + payload;
+}
+std::string Field(const Value& state, const std::string& key) {
+  const auto* rows = state.Find("fields");
+  if (rows)
+    for (const auto& row : rows->array)
+      if (Text(row, "id") == key) return Text(row, "value");
+  return "";
+}
+}  // namespace
+int main(int argc, char** argv) {
+  if (argc == 3 && std::string(argv[1]) == "--crash-root") {
+    runtime::NativeBackend owner(argv[2]);
+    std::_Exit(0);
+  }
+  auto root = (std::filesystem::temp_directory_path() /
+               ("aquascope-production-" + std::to_string(runtime::NowMs())))
+                  .string();
+  std::filesystem::create_directories(root + "/.aquascope");
+  storage::AtomicWriteFile(
+      root + "/.aquascope/config.cnf",
+      "{\"port\":0,\"enableSsl\":true,\"enabledHttp2\":true}", false);
+  // Legacy managers create zero-byte files before the first save.
+  for (const auto* name : {"hosts.json", "request_map.json", "script.json",
+                           "client_certificates.json", "report_servers.json"})
+    storage::AtomicWriteFile(root + "/" + name, "", false);
+  try {
+    {
+      runtime::NativeBackend app(root);
+      auto prefs = Value::Object();
+      prefs.Set("document", Value::String(R"({"theme":"dark","locale":"zh-CN","accent":"#FF556677","nativeUiFuture":{"keep":true}})"));
+      Editor(app, "preferences", "save", prefs);
+      auto presentation = Parse(app.Handle("getSnapshot", "").output);
+      Check(presentation.Find("presentation") &&
+                Text(*presentation.Find("presentation"), "theme") == "dark" &&
+                Text(*presentation.Find("presentation"), "accent") == "#FF556677",
+            "persisted native preferences reach the production UI snapshot");
+      bool conflict = false;
+      try {
+        runtime::NativeBackend second(root);
+      } catch (const std::exception&) {
+        conflict = true;
+      }
+      Check(conflict,
+            "live production writer cannot be stolen by another owner");
+      Check(app.SetCapture(true), "production listener starts");
+      auto route = Parse(
+          app.Editor(R"({"feature":"features","action":"edit","item":"mcp"})"));
+      Check(Text(route, "route") == "mcp",
+            "native feature catalog routes the actual UI selection into MCP "
+            "editor");
+      auto config = Parse(app.Config());
+      Check(Number(config, "version") == 1 &&
+                config.Find("rules")->array.size() == 6,
+            "configuration is a native UI DTO");
+      Check(app.Handle("setConfig", "{\"id\":\"map\",\"enabled\":true}").ok,
+            "map enabled through UI port");
+      auto mapped =
+          app.CallMcp("create_map_local",
+                      "{\"url\":\"http://no-network.invalid/"
+                      "*\",\"status_code\":201,\"body\":\"native-map\"}");
+      Check(mapped.ok, "MCP updates the production rule store");
+      Check(
+          Get(app.port(), "http://no-network.invalid/path") == "201:native-map",
+          "UI/MCP rule changes alter real traffic without upstream DNS");
+      query::QueryPage page;
+      app.index().Query(0, 200, &page);
+      Check(!page.items.empty() && page.items.back().status == 201,
+            "real traffic reaches shared capture index");
+      auto rule = Value::Object();
+      rule.Set("rule",
+               Value::String("{\"url\":\"http://pause.invalid/"
+                             "*\",\"interceptRequest\":true,"
+                             "\"interceptResponse\":false,\"enabled\":true}"));
+      Editor(app, "breakpoint", "save", rule);
+      Check(app.Handle("setConfig", "{\"id\":\"breakpoint\",\"enabled\":true}")
+                .ok,
+            "breakpoint enabled through the native config");
+      auto map = Value::Object();
+      map.Set(
+          "rule",
+          Value::String(
+              "{\"url\":\"http://pause.invalid/"
+              "*\",\"type\":\"script\",\"enabled\":true,\"item\":{\"script\":"
+              "\"JSON.stringify({statusCode:202,body:__request.body})\"}}"));
+      Editor(app, "map", "save", map);
+      auto traffic = std::async(std::launch::async, [&] {
+        return Get(app.port(), "http://pause.invalid/body", "old");
+      });
+      for (int count = 0; count < 200 && app.rules().pauses().Pending().empty();
+           ++count)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      auto state = Parse(Editor(app, "paused", "get"));
+      Check(!Text(state, "token").empty(),
+            "real request is exposed to native paused editor");
+      auto fields = Value::Object();
+      fields.Set("bodyKind", Value::String("text"));
+      fields.Set("body", Value::String("edited-by-native"));
+      Editor(app, "paused", "resume", fields, Text(state, "token"));
+      Check(
+          traffic.get() == "202:edited-by-native",
+          "native editor resumes the actual pending flow with modified bytes");
+      Check(app.rules().pauses().Pending().empty(),
+            "decided pause is released");
+
+      // The favorite entry point stores the captured request with its bytes.
+      query::QueryPage favorite_page;
+      app.index().Query(0, 200, &favorite_page);
+      Check(!favorite_page.items.empty(), "captured record is available");
+      if (!favorite_page.items.empty()) {
+        const auto& row = favorite_page.items.back();
+        auto favorite_query = Value::Object();
+        favorite_query.Set("feature", Value::String("favorites"));
+        favorite_query.Set("action", Value::String("add_favorite"));
+        favorite_query.Set("requestId",
+                           Value::String(std::to_string(row.record_id)));
+        auto favorite_state = Parse(app.Editor(json::Serialize(favorite_query)));
+        bool stored = false;
+        const auto* items = favorite_state.Find("items");
+        if (items)
+          for (const auto& item : items->array)
+            if (Text(item, "detail") == std::to_string(row.record_id) &&
+                Text(item, "title") == row.url)
+              stored = true;
+        Check(stored, "add_favorite stores the captured request in the list");
+        auto exported = Parse(app.Editor(
+            R"({"feature":"favorites","action":"export"})"));
+        Check(!Text(exported, "output").empty() &&
+                  Text(exported, "output").find(row.url) != std::string::npos,
+              "the stored favorite exports the original request URL");
+      }
+      for (const auto& invalid : {"", "abc", "12a"}) {
+        auto bad = Value::Object();
+        bad.Set("feature", Value::String("favorites"));
+        bad.Set("action", Value::String("add_favorite"));
+        bad.Set("requestId", Value::String(invalid));
+        std::string message;
+        try {
+          app.Editor(json::Serialize(bad));
+        } catch (const std::exception& error) { message = error.what(); }
+        Check(message == "invalid_request_id",
+              "add_favorite rejects a malformed request id");
+      }
+      {
+        auto missing = Value::Object();
+        missing.Set("feature", Value::String("favorites"));
+        missing.Set("action", Value::String("add_favorite"));
+        missing.Set("requestId", Value::String("999999999"));
+        std::string message;
+        try {
+          app.Editor(json::Serialize(missing));
+        } catch (const std::exception& error) { message = error.what(); }
+        Check(message == "request_expired",
+              "add_favorite reports an expired request id");
+      }
+
+      // Media preview validates a staged file and never touches preferences.
+      std::filesystem::create_directories(root + "/media");
+      storage::AtomicWriteFile(root + "/media/clip.mp4", "media-bytes", false);
+      storage::AtomicWriteFile(root + "/media/notes.txt", "not-media", false);
+      auto MediaQuery = [&](const std::string& action, const std::string& path) {
+        auto query = Value::Object();
+        query.Set("feature", Value::String("media"));
+        query.Set("action", Value::String(action));
+        if (!path.empty()) {
+          auto rows = Value::Array();
+          auto field = Value::Object();
+          field.Set("id", Value::String("path"));
+          field.Set("value", Value::String(path));
+          rows.Push(field);
+          query.Set("fields", rows);
+        }
+        return query;
+      };
+      {
+        auto empty = Parse(app.Editor(json::Serialize(MediaQuery("get", ""))));
+        Check(Text(empty, "output").empty() && Text(empty, "token").empty(),
+              "media starts without a preview");
+        Check(empty.Find("actions") && empty.Find("actions")->array.size() == 2,
+              "media exposes only read and pick actions");
+      }
+      {
+        auto state = Parse(app.Editor(
+            json::Serialize(MediaQuery("pick", root + "/media/clip.mp4"))));
+        Check(Text(state, "token") == "video/mp4",
+              "media reports the mime type of the staged file");
+        Check(Text(state, "output").rfind("file://", 0) == 0 &&
+                  Text(state, "output").find("clip.mp4") != std::string::npos,
+              "media exposes a file URI for the staged file");
+      }
+      for (const auto& entry :
+           {std::pair<const char*, const char*>{"notes.txt", "media_type_unsupported"},
+            std::pair<const char*, const char*>{"../favorites.json", "media_file_unavailable"},
+            std::pair<const char*, const char*>{"missing.mp4", "media_file_unavailable"}}) {
+        std::string message;
+        try {
+          app.Editor(json::Serialize(
+              MediaQuery("pick", root + "/media/" + entry.first)));
+        } catch (const std::exception& error) { message = error.what(); }
+        Check(message == entry.second, entry.first);
+      }
+      {
+        std::string message;
+        try {
+          app.Editor(json::Serialize(MediaQuery("save", "")));
+        } catch (const std::exception& error) { message = error.what(); }
+        Check(message == "unknown_media_action",
+              "media rejects any writing action");
+        auto preferences = Parse(Editor(app, "preferences", "get"));
+        Check(Text(preferences, "document").find("media-bytes") == std::string::npos,
+              "media preview never writes user preferences");
+      }
+
+      auto script_fields = Value::Object();
+      script_fields.Set(
+          "rule",
+          Value::String(
+              R"({"urls":["http://script.invalid/*"],"enabled":true,"script":"function onRequest(ctx,req){req.headers['X-Native']='header';req.body='script-body';return req;} function onResponse(ctx,req,res){res.headers['X-Response']='yes';res.body+='-response';return res;}"})"));
+      Editor(app, "scripts", "save", script_fields);
+      Check(app.Handle("setConfig", R"({"id":"scripts","enabled":true})").ok,
+            "native script chain enabled");
+      Check(
+          app.CallMcp(
+                 "create_map_local",
+                 R"({"url":"http://script.invalid/*","status_code":200,"body":"mapped"})")
+              .ok,
+          "script test map created");
+      Check(
+          Get(app.port(), "http://script.invalid/flow", "input") ==
+              "200:mapped-response",
+          "script response hook changes synthetic response on actual traffic");
+      app.index().Query(0, 200, &page);
+      bool script_headers = false;
+      for (const auto& row : page.items)
+        if (row.url == "http://script.invalid/flow") {
+          auto request_headers =
+              http1::HeaderValues(row.request_headers, "X-Native");
+          auto response_headers =
+              http1::HeaderValues(row.response_headers, "X-Response");
+          script_headers =
+              !request_headers.empty() && request_headers.front() == "header" &&
+              !response_headers.empty() && response_headers.front() == "yes";
+        }
+      Check(script_headers,
+            "script request and response headers reach the production detail "
+            "index");
+      auto version = app.applied_version();
+      auto invalid =
+          app.CallMcp("create_map_local", R"({"url":"","status_code":200})");
+      Check(!invalid.ok && app.applied_version() == version,
+            "failed rule validation leaves version unchanged");
+      auto replay_fields = Value::Object();
+      replay_fields.Set("url", Value::String("http://127.0.0.1:1/replay"));
+      replay_fields.Set("name", Value::String("saved-native-replay"));
+      auto replay = Parse(Editor(app, "replay", "save", replay_fields));
+      Check(Number(replay, "selected") == 0 &&
+                replay.Find("items")->array.size() == 1,
+            "native replay selection uses row offset and persists actual "
+            "request");
+      auto mcp_fields = Value::Object();
+      mcp_fields.Set("port", Value::String("0"));
+      Editor(app, "mcp", "start", mcp_fields);
+      auto mcp_state = Parse(Editor(app, "mcp", "get"));
+      auto token = Field(mcp_state, "token");
+      Check(token.size() == 48 && app.mcp_port() != 0,
+            "mobile MCP has a secure token and real listener");
+      auto rpc =
+          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/"
+          "call\",\"params\":{\"name\":\"get_proxy_status\",\"arguments\":{}}}";
+      Check(Rpc(app.mcp_port(), rpc, "") == "401:",
+            "mobile MCP rejects missing authentication without data");
+      Check(Rpc(app.mcp_port(), rpc, token).rfind("200:", 0) == 0,
+            "authenticated MCP reaches shared native runtime");
+      auto initialized = Rpc(
+          app.mcp_port(),
+          R"({"jsonrpc":"2.0","id":91,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"native-test","version":"1"}}})",
+          token);
+      auto init = Parse(initialized.substr(4));
+      Check(
+          Number(init, "id") == 91 && init.Find("result")->Find("serverInfo") &&
+              init.Find("result")->Find("capabilities")->Find("tools"),
+          "MCP initialization preserves numeric id and publishes capabilities");
+      auto listed = Parse(
+          Rpc(app.mcp_port(),
+              R"({"jsonrpc":"2.0","id":"schema","method":"tools/list"})", token)
+              .substr(4));
+      auto tools = listed.Find("result")->Find("tools");
+      bool schemas = tools && tools->array.size() == 43;
+      if (schemas)
+        for (const auto& tool : tools->array)
+          schemas = schemas && tool.Find("inputSchema") &&
+                    Text(*tool.Find("inputSchema"), "type") == "object";
+      Check(schemas && Text(listed, "id") == "schema",
+            "all 43 MCP tools expose input schemas and preserve string ids");
+      auto called = Parse(Rpc(app.mcp_port(), rpc, token).substr(4));
+      auto result = called.Find("result");
+      Check(Number(called, "id") == 1 && result && result->Find("content") &&
+                result->Find("content")->array.size() == 1 &&
+                !runtime::Boolean(*result, "isError", true),
+            "MCP tool results use standard content envelope");
+      Check(Rpc(app.mcp_port(),
+                R"({"jsonrpc":"2.0","method":"notifications/initialized"})",
+                token) == "202:",
+            "MCP initialization notification has no JSON-RPC reply");
+
+      std::string audit;
+      storage::ReadFileBytes(root + "/mcp-audit.jsonl", &audit);
+      Check(audit.find("get_proxy_status") != std::string::npos &&
+                audit.find(token) == std::string::npos,
+            "MCP audit records outcome without credentials");
+
+      Editor(app, "mcp", "stop");
+      Check(app.Handle("bindPlatform", "true").ok,
+            "native platform controller binds");
+      auto operation = std::async(std::launch::async, [&] {
+        return app.CallMcp("set_system_proxy", R"({"enabled":true})");
+      });
+      uint64_t command = 0;
+      for (int n = 0; n < 200 && !command; ++n) {
+        auto snapshot = Parse(app.Handle("getSnapshot", "").output);
+        auto pending = snapshot.Find("platformCommand");
+        if (pending)
+          command = Number(*pending, "id");
+        else
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      Check(command != 0 && operation.wait_for(std::chrono::milliseconds(0)) !=
+                                std::future_status::ready,
+            "MCP waits for actual platform receipt");
+      auto receipt = Value::Object();
+      receipt.Set("id", Value::Integer(command));
+      receipt.Set("running", Value::Bool(false));
+      receipt.Set("error", Value::String("vpn_permission_denied"));
+      Check(app.Handle("platformState", json::Serialize(receipt)).ok,
+            "VPN receipt accepted");
+      auto denied = operation.get();
+      Check(!denied.ok && denied.error == "vpn_permission_denied",
+            "MCP returns actual VPN failure instead of success");
+      app.Stop();
+      std::string histories;
+      Check(storage::ReadFileBytes(root+"/histories.json",&histories),"captured history index exists");
+      auto recorded=Parse(histories);
+      bool timed=recorded.IsArray()&&!recorded.array.empty();
+      for(const auto& entry:recorded.array) timed=timed && Text(entry,"name")==capture::HistoryCoordinator::TimeName(Number(entry,"createTime"));
+      Check(timed,"real captured archive names are persisted as local creation time");
+    }
+    {
+      runtime::NativeBackend reopened(root);
+      auto saved_prefs = Parse(reopened.Handle("getSnapshot", "").output);
+      Check(saved_prefs.Find("presentation") && Text(*saved_prefs.Find("presentation"), "locale") == "zh-CN" &&
+                Editor(reopened, "preferences", "get").find("nativeUiFuture") != std::string::npos,
+            "native presentation and unknown preference fields survive restart");
+      Check(reopened.SetCapture(true),
+            "native backend can restart with existing CA and rules");
+      Check(Parse(Editor(reopened, "replay", "get"))
+                    .Find("items")
+                    ->array.size() == 1,
+            "replay requests survive native backend restart");
+      Check(Get(reopened.port(), "http://no-network.invalid/after-restart") ==
+                "201:native-map",
+            "committed production rules survive restart");
+      Check(
+          reopened
+              .CallMcp(
+                  "create_map_local",
+                  R"({"url":"http://reopened.invalid/*","body":"fresh-after-restart"})")
+              .ok,
+          "new rule created after backend restart");
+      Check(Get(reopened.port(), "http://reopened.invalid/body") ==
+                "200:fresh-after-restart",
+            "new response forwarded after backend restart");
+      query::QueryPage page;
+      reopened.index().Query(0, 200, &page);
+      bool fresh = false;
+      for (const auto& row : page.items)
+        if (row.url == "http://reopened.invalid/body") {
+          auto args = Value::Object();
+          args.Set("recordId", Value::Integer(row.record_id));
+          auto body = reopened.CallMcp("get_flow_body", json::Serialize(args));
+          fresh = body.ok &&
+                  body.result_json.find("ZnJlc2gtYWZ0ZXItcmVzdGFydA==") !=
+                      std::string::npos;
+        }
+      Check(fresh,
+            "MCP reads new body bytes after recovery without aliasing previous "
+            "ids");
+    }
+  } catch (const std::exception& error) {
+    ++failures;
+    std::cerr << "EXCEPTION: " << error.what() << '\n';
+  }
+  const auto crash_root = root + "-crash";
+#ifdef _WIN32
+  const char* child_args[] = {argv[0], "--crash-root", crash_root.c_str(),
+                              nullptr};
+  Check(_spawnv(_P_WAIT, argv[0], child_args) == 0,
+        "child process holds leases then exits without cleanup");
+#else
+  auto child = fork();
+  if (child == 0) {
+    execl(argv[0], argv[0], "--crash-root", crash_root.c_str(),
+          static_cast<char*>(nullptr));
+    std::_Exit(127);
+  }
+  int status = 0;
+  if (child > 0) waitpid(child, &status, 0);
+  Check(child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+        "child process holds leases then exits without cleanup");
+#endif
+  try {
+    runtime::NativeBackend restarted(crash_root);
+    Check(restarted.Handle("getConfig", "").ok,
+          "production restarts after forced process exit without deleting data "
+          "or locks");
+  } catch (const std::exception& error) {
+    ++failures;
+    std::cerr << "forced restart: " << error.what() << '\n';
+  }
+  // Test artifacts stay in the OS temp tree for failure inspection.
+  std::cout << "Native backend integration failures: " << failures << '\n';
+  return failures ? 1 : 0;
+}

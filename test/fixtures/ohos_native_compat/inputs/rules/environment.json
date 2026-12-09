@@ -1,0 +1,13 @@
+{
+  "__unknown": "drop-me",
+  "id": "env-sample",
+  "isGlobal": false,
+  "name": "dev",
+  "variables": [
+    {
+      "enabled": true,
+      "key": "base",
+      "value": "https://dev.test"
+    }
+  ]
+}

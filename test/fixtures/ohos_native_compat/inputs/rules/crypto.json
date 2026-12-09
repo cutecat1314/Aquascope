@@ -1,0 +1,16 @@
+{
+  "__unknown": "drop-me",
+  "config": {
+    "iv": "",
+    "ivPrefixLength": 16,
+    "ivSource": "manual",
+    "key": "0011223344556677",
+    "keyLength": 128,
+    "mode": "ECB",
+    "padding": "PKCS7"
+  },
+  "enabled": true,
+  "field": "data",
+  "name": "crypto-sample",
+  "urlPattern": "https://crypto.test/.*"
+}

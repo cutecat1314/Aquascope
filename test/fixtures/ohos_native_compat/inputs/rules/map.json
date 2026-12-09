@@ -1,0 +1,8 @@
+{
+  "__unknown": "drop-me",
+  "enabled": true,
+  "itemPath": "request_map/sample.json",
+  "name": "map-sample",
+  "type": "local",
+  "url": "https://api.test/v1/*"
+}

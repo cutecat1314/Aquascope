@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Aquascope native probe module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Probe ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Aquascope Probe"
+    }
+  ]
+}
