@@ -10,6 +10,6 @@
     "artifact":  "Aquascope-1.0.0-unsigned.hap",
     "sizeBytes":  9848417,
     "sha256":  "d319347b79c87a5a9229dbfcf6ce51cc046db3919b900b549fb83ef23cc94ecf",
-    "builtAtUtc":  "2026-12-09T10:25:08Z",
-    "gitCommit":  "bea18b0"
+    "builtAtUtc":  "2026-12-09T10:38:47Z",
+    "gitCommit":  "157c88c"
 }
