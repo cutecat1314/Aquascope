@@ -134,7 +134,7 @@ $size = (Get-Item -LiteralPath $target).Length
 Write-Utf8 (Join-Path $dist "$artifact.sha256") "$hash  $artifact`n"
 
 $commit = 'unknown'
-$gitCommit = Invoke-Git rev-parse --short HEAD
+$gitCommit = Invoke-Git -Arguments @('rev-parse', '--short', 'HEAD')
 if ($gitCommit.ExitCode -eq 0) { $commit = ([string]$gitCommit.Output).Trim() }
 $builtAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
@@ -175,12 +175,12 @@ Write-Utf8 (Join-Path $dist 'RELEASE_NOTES.md') $notes
 
 Write-Output "Artifact: $target ($sizeText, sha256 $hash)"
 
-$gitResult = Invoke-Git add -- dist/unsigned
+$gitResult = Invoke-Git -Arguments @('add', '--', 'dist/unsigned')
 if ($gitResult.ExitCode -ne 0) { throw "git add failed: $($gitResult.Output)" }
 
-$gitResult = Invoke-Git status --porcelain -- dist/unsigned
+$gitResult = Invoke-Git -Arguments @('status', '--porcelain', '--', 'dist/unsigned')
 if ($gitResult.Output) {
-  $gitResult = Invoke-Git commit -m "release: unsigned HAP $Version" --quiet
+  $gitResult = Invoke-Git -Arguments @('commit', '-m', "release: unsigned HAP $Version", '--quiet')
   if ($gitResult.ExitCode -ne 0) { throw "git commit failed: $($gitResult.Output)" }
   Write-Output 'Committed dist/unsigned'
 } else {
@@ -188,14 +188,14 @@ if ($gitResult.Output) {
 }
 
 $tag = "v$Version"
-$gitResult = Invoke-Git tag --list $tag
+$gitResult = Invoke-Git -Arguments @('tag', '--list', $tag)
 if ($gitResult.Output) {
   if (-not $AllowExistingTag) {
     throw "Tag $tag already exists. Bump versionName or pass -AllowExistingTag."
   }
   Write-Output "Reusing existing tag $tag"
 } else {
-  $gitResult = Invoke-Git tag -a $tag -m "Aquascope $Version (unsigned)"
+  $gitResult = Invoke-Git -Arguments @('tag', '-a', $tag, '-m', "Aquascope $Version (unsigned)")
   if ($gitResult.ExitCode -ne 0) { throw "git tag failed: $($gitResult.Output)" }
   Write-Output "Tagged $tag"
 }
@@ -205,12 +205,12 @@ if ($SkipPush) {
   exit 0
 }
 
-$gitResult = Invoke-Git push origin HEAD
+$gitResult = Invoke-Git -Arguments @('push', 'origin', 'HEAD')
 if ($gitResult.ExitCode -ne 0) { throw "git push failed: $($gitResult.Output)" }
-$gitResult = Invoke-Git push origin "refs/tags/$tag"
+$gitResult = Invoke-Git -Arguments @('push', 'origin', "refs/tags/$tag")
 if ($gitResult.ExitCode -ne 0) { throw "git push of the release tag failed: $($gitResult.Output)" }
 
-$gitResult = Invoke-Git remote get-url origin
+$gitResult = Invoke-Git -Arguments @('remote', 'get-url', 'origin')
 $remote = ([string]$gitResult.Output).Trim() -replace '\.git$', ''
 Write-Output "Pushed $tag. The publish workflow is creating the release:"
 Write-Output "  $remote/actions"
