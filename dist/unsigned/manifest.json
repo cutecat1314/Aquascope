@@ -1,0 +1,15 @@
+{
+    "app":  "Aquascope",
+    "bundleName":  "com.aquascope.app",
+    "versionName":  "1.0.0",
+    "versionCode":  1000000,
+    "compatibleSdkVersion":  "26.0.1.120",
+    "apiReleaseType":  "Beta1",
+    "buildMode":  "release",
+    "signed":  false,
+    "artifact":  "Aquascope-1.0.0-unsigned.hap",
+    "sizeBytes":  9848417,
+    "sha256":  "d319347b79c87a5a9229dbfcf6ce51cc046db3919b900b549fb83ef23cc94ecf",
+    "builtAtUtc":  "2026-12-09T10:23:15Z",
+    "gitCommit":  "8b4d0de"
+}

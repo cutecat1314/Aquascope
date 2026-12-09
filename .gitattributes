@@ -1,0 +1,10 @@
+* text=auto
+
+# HAP archives must never be line-ending converted.
+*.hap binary
+*.so binary
+*.png binary
+*.ttf binary
+
+# Checksum files are parsed by sha256sum -c on Linux runners.
+*.sha256 text eol=lf

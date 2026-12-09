@@ -49,6 +49,22 @@ function Write-Utf8([string]$Path, [string]$Text) {
   [System.IO.File]::WriteAllText($Path, $Text, $encoding)
 }
 
+# Windows PowerShell turns native stderr into a terminating error while
+# ErrorActionPreference is Stop. git routinely writes harmless warnings to
+# stderr, so check exit codes instead.
+function Invoke-Git {
+  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $output = & git @Arguments 2>&1
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previous
+  }
+  return [pscustomobject]@{ ExitCode = $code; Output = $output }
+}
+
 $bundleName = Read-AppField '"bundleName"\s*:\s*"([^"]+)"'
 $versionName = Read-AppField '"versionName"\s*:\s*"([^"]+)"'
 $versionCode = Read-AppField '"versionCode"\s*:\s*(\d+)'
@@ -59,8 +75,15 @@ Write-Output "Publishing Aquascope $Version (versionCode $versionCode, bundle $b
 if (-not $SkipBuild) {
   $buildArguments = @{ Mode = 'FullHap'; Configuration = 'Release' }
   if ($SdkRoot) { $buildArguments['SdkRoot'] = $SdkRoot }
-  & (Join-Path $repoRoot 'tool/build_ohos_native.ps1') @buildArguments
-  if ($LASTEXITCODE -ne 0) { throw 'Release HAP build failed' }
+  $previousPreference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & (Join-Path $repoRoot 'tool/build_ohos_native.ps1') @buildArguments
+    $buildExitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previousPreference
+  }
+  if ($buildExitCode -ne 0) { throw 'Release HAP build failed' }
 }
 
 $source = Join-Path $repoRoot 'ohos/entry/build/default/outputs/default/entry-default-unsigned.hap'
@@ -70,11 +93,13 @@ if (-not (Test-Path -LiteralPath $source)) {
 
 $dist = Join-Path $repoRoot 'dist/unsigned'
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
-Get-ChildItem -LiteralPath $dist -Include '*.hap', '*.sha256' -File | Remove-Item -Force
-$stale = @('manifest.json', 'RELEASE_NOTES.md')
-foreach ($name in $stale) {
+foreach ($file in [System.IO.Directory]::GetFiles($dist)) {
+  $extension = [System.IO.Path]::GetExtension($file)
+  if ($extension -eq '.hap' -or $extension -eq '.sha256') { [System.IO.File]::Delete($file) }
+}
+foreach ($name in @('manifest.json', 'RELEASE_NOTES.md')) {
   $path = Join-Path $dist $name
-  if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+  if ([System.IO.File]::Exists($path)) { [System.IO.File]::Delete($path) }
 }
 
 $artifact = "Aquascope-$Version-unsigned.hap"
@@ -109,7 +134,8 @@ $size = (Get-Item -LiteralPath $target).Length
 Write-Utf8 (Join-Path $dist "$artifact.sha256") "$hash  $artifact`n"
 
 $commit = 'unknown'
-try { $commit = (& git rev-parse --short HEAD).Trim() } catch { }
+$gitCommit = Invoke-Git rev-parse --short HEAD
+if ($gitCommit.ExitCode -eq 0) { $commit = ([string]$gitCommit.Output).Trim() }
 $builtAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
 $manifest = [ordered]@{
@@ -149,41 +175,43 @@ Write-Utf8 (Join-Path $dist 'RELEASE_NOTES.md') $notes
 
 Write-Output "Artifact: $target ($sizeText, sha256 $hash)"
 
-& git add -- dist/unsigned
-if ($LASTEXITCODE -ne 0) { throw 'git add failed' }
-$staged = & git status --porcelain -- dist/unsigned
-if ($staged) {
-  & git commit -m "release: unsigned HAP $Version" --quiet
-  if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
+$gitResult = Invoke-Git add -- dist/unsigned
+if ($gitResult.ExitCode -ne 0) { throw "git add failed: $($gitResult.Output)" }
+
+$gitResult = Invoke-Git status --porcelain -- dist/unsigned
+if ($gitResult.Output) {
+  $gitResult = Invoke-Git commit -m "release: unsigned HAP $Version" --quiet
+  if ($gitResult.ExitCode -ne 0) { throw "git commit failed: $($gitResult.Output)" }
   Write-Output 'Committed dist/unsigned'
 } else {
   Write-Output 'dist/unsigned is already up to date'
 }
 
 $tag = "v$Version"
-$existingTags = & git tag --list $tag
-if ($existingTags) {
+$gitResult = Invoke-Git tag --list $tag
+if ($gitResult.Output) {
   if (-not $AllowExistingTag) {
     throw "Tag $tag already exists. Bump versionName or pass -AllowExistingTag."
   }
   Write-Output "Reusing existing tag $tag"
 } else {
-  & git tag -a $tag -m "Aquascope $Version (unsigned)"
-  if ($LASTEXITCODE -ne 0) { throw 'git tag failed' }
+  $gitResult = Invoke-Git tag -a $tag -m "Aquascope $Version (unsigned)"
+  if ($gitResult.ExitCode -ne 0) { throw "git tag failed: $($gitResult.Output)" }
   Write-Output "Tagged $tag"
 }
 
 if ($SkipPush) {
-  Write-Output 'Skipped push. Run: git push origin HEAD; git push origin refs/tags/' + $tag
+  Write-Output "Skipped push. Run: git push origin HEAD; git push origin refs/tags/$tag"
   exit 0
 }
 
-& git push origin HEAD
-if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
-& git push origin "refs/tags/$tag"
-if ($LASTEXITCODE -ne 0) { throw 'git push of the release tag failed' }
+$gitResult = Invoke-Git push origin HEAD
+if ($gitResult.ExitCode -ne 0) { throw "git push failed: $($gitResult.Output)" }
+$gitResult = Invoke-Git push origin "refs/tags/$tag"
+if ($gitResult.ExitCode -ne 0) { throw "git push of the release tag failed: $($gitResult.Output)" }
 
-$remote = (& git remote get-url origin) -replace '\.git$', ''
+$gitResult = Invoke-Git remote get-url origin
+$remote = ([string]$gitResult.Output).Trim() -replace '\.git$', ''
 Write-Output "Pushed $tag. The publish workflow is creating the release:"
 Write-Output "  $remote/actions"
 Write-Output "  $remote/releases/tag/$tag"
