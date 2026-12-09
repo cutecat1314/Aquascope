@@ -22,7 +22,7 @@
   Stage, commit and tag locally but do not push (the release is not published).
 
 .PARAMETER AllowExistingTag
-  Reuse an existing v<version> tag instead of failing.
+  Reuse an existing <version> tag instead of failing.
 #>
 param(
   [string]$Version,
@@ -187,7 +187,9 @@ if ($gitResult.Output) {
   Write-Output 'dist/unsigned is already up to date'
 }
 
-$tag = "v$Version"
+# Release tag is exactly the app versionName (no v-prefix) so GitHub releases
+# line up with the version shown by the app itself.
+$tag = "$Version"
 $gitResult = Invoke-Git -Arguments @('tag', '--list', $tag)
 if ($gitResult.Output) {
   if (-not $AllowExistingTag) {

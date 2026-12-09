@@ -41,11 +41,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tool/publish_unsigned.ps1 -SkipPus
 ```
 
 版本号取自 `ohos/AppScope/app.json5` 的 `versionName`，可用 `-Version 1.2.0` 覆盖。
-tag 为 `v<version>`；已存在时会报错，确需复用加 `-AllowExistingTag`。
+tag 直接等于 `versionName`（例如 `1.0.0`，不带 `v` 前缀），与应用“关于”页显示的版本一致；已存在时会报错，确需复用加 `-AllowExistingTag`。
 
 ## 重新发布某个 tag
 
-仓库 Actions 页面选择 `Publish unsigned HAP` → Run workflow，填入已存在的 tag（如 `v1.0.0`）。
+仓库 Actions 页面选择 `Publish unsigned HAP` → Run workflow，填入已存在的 tag（如 `1.0.0`）。
 工作流会 checkout 该 tag 的 `dist/unsigned/`，复核后更新对应 Release。
 
 ## 签名材料
