@@ -54,10 +54,6 @@ $versionName = Read-AppField '"versionName"\s*:\s*"([^"]+)"'
 $versionCode = Read-AppField '"versionCode"\s*:\s*(\d+)'
 if (-not $Version) { $Version = $versionName }
 
-$buildProfile = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'ohos/build-profile.json5'))
-$sdkMatch = [regex]::Match($buildProfile, '"compatibleSdkVersion"\s*:\s*"([^"]+)"')
-if ($sdkMatch.Success) { $compatibleSdk = $sdkMatch.Groups[1].Value } else { $compatibleSdk = 'unknown' }
-
 Write-Output "Publishing Aquascope $Version (versionCode $versionCode, bundle $bundleName)"
 
 if (-not $SkipBuild) {
@@ -85,6 +81,29 @@ $artifact = "Aquascope-$Version-unsigned.hap"
 $target = Join-Path $dist $artifact
 Copy-Item -LiteralPath $source -Destination $target -Force
 
+# Read the SDK/version facts from the package itself instead of local build
+# configuration, and refuse anything that already carries signature material.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($target)
+try {
+  $moduleEntry = $archive.GetEntry('module.json')
+  if (-not $moduleEntry) { throw 'module.json is missing from the HAP; the package looks broken' }
+  $reader = New-Object System.IO.StreamReader($moduleEntry.Open())
+  try { $moduleText = $reader.ReadToEnd() } finally { $reader.Dispose() }
+  $signatureEntries = @($archive.Entries | Where-Object { $_.FullName -match '^META-INF/.*\.(RSA|SF|DSA)$' })
+  $nativeEntries = @($archive.Entries | Where-Object { $_.FullName -like 'libs/*' })
+} finally {
+  $archive.Dispose()
+}
+if ($signatureEntries.Count -gt 0) {
+  throw 'Refusing to publish: the HAP already contains signature material. Build with signingConfigs empty.'
+}
+if ($nativeEntries.Count -eq 0) { throw 'Refusing to publish: the HAP has no native libraries.' }
+
+$module = $moduleText | ConvertFrom-Json
+$compatibleSdk = $module.app.compileSdkVersion
+$releaseType = $module.app.apiReleaseType
+
 $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower()
 $size = (Get-Item -LiteralPath $target).Length
 Write-Utf8 (Join-Path $dist "$artifact.sha256") "$hash  $artifact`n"
@@ -99,6 +118,7 @@ $manifest = [ordered]@{
   versionName          = $Version
   versionCode          = [int]$versionCode
   compatibleSdkVersion = $compatibleSdk
+  apiReleaseType       = $releaseType
   buildMode            = 'release'
   signed               = $false
   artifact             = $artifact
@@ -112,11 +132,12 @@ Write-Utf8 (Join-Path $dist 'manifest.json') ($manifest | ConvertTo-Json -Depth 
 $templatePath = Join-Path $repoRoot 'tool/templates/unsigned-release-notes.md'
 $notes = [System.IO.File]::ReadAllText($templatePath)
 $sizeText = '{0:N1} MB' -f ($size / 1MB)
+$sdkLabel = "$compatibleSdk ($releaseType)"
 $replacements = @{
   '{{VERSION}}'      = $Version
   '{{VERSION_CODE}}' = $versionCode
   '{{BUNDLE}}'       = $bundleName
-  '{{SDK}}'          = $compatibleSdk
+  '{{SDK}}'          = $sdkLabel
   '{{ARTIFACT}}'     = $artifact
   '{{SIZE}}'         = $sizeText
   '{{SHA256}}'       = $hash
