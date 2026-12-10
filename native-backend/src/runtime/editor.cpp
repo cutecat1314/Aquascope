@@ -358,6 +358,8 @@ std::string NativeBackend::Editor(const std::string& payload) {
       tools::HttpSpec request;
       request.ca_directory = ca_directory_;
       request.ca_pem = upstream_ca_pem_;
+      // The user typed this target, so local-network destinations stay usable.
+      request.scope = tools::OutboundScope::kLocalNetwork;
       request.method = method;
       request.url = url;
       request.headers = Headers(headers);
@@ -412,6 +414,7 @@ std::string NativeBackend::Editor(const std::string& payload) {
       tools::HttpSpec request;
       request.ca_directory = ca_directory_;
       request.ca_pem = upstream_ca_pem_;
+      request.scope = tools::OutboundScope::kLocalNetwork;
       request.method = text("method", "GET");
       request.url = text("url");
       request.body = text("body");
@@ -426,6 +429,9 @@ std::string NativeBackend::Editor(const std::string& payload) {
       tools::ReplayEntry entry;
       if (!replay_.Find(id, &entry))
         throw std::runtime_error("replay_not_found");
+      // The persisted entry does not carry a scope, and replaying a capture of
+      // a LAN host is a normal user action, so widen it here.
+      entry.spec.scope = tools::OutboundScope::kLocalNetwork;
       lock.unlock();
       auto result = tools::ExecuteHttp(entry.spec);
       lock.lock();
@@ -484,8 +490,9 @@ std::string NativeBackend::Editor(const std::string& payload) {
       if (messages.IsArray())
         for (const auto& item : messages.array)
           send.push_back(item.AsString(""));
-      auto result = tools::ExecuteWebSocket(text("url"), send, 5000,
-                                            ca_directory_, upstream_ca_pem_);
+      auto result = tools::ExecuteWebSocket(
+          text("url"), send, 5000, ca_directory_, upstream_ca_pem_,
+          tools::OutboundScope::kLocalNetwork);
       if (!result.ok) throw std::runtime_error(result.error);
       auto data = Value::Array();
       for (const auto& message : result.messages)

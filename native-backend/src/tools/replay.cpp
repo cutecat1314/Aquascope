@@ -78,6 +78,9 @@ HttpOutcome ReplayManager::Execute(uint64_t id) const {
   outcome.error = "replay_unavailable";
   return outcome;
 #else
+  // Replay is user-initiated and may target a host on the local network; the
+  // stored entry does not persist a scope.
+  entry.spec.scope = OutboundScope::kLocalNetwork;
   return ExecuteHttp(entry.spec);
 #endif
 }

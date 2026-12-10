@@ -71,6 +71,8 @@ tools::HttpOutcome RemoteManager::Request(const std::string& method,
                                           const std::string& path,
                                           const std::string& body) const {
   tools::HttpSpec spec;
+  // Remote devices are discovered on the local network by design.
+  spec.scope = tools::OutboundScope::kLocalNetwork;
   spec.method = method;
   spec.url = Endpoint(path);
   spec.body = body;

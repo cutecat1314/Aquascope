@@ -127,6 +127,7 @@ void TestHttp() {
   spec.headers.push_back({"Content-Type", "application/json"});
   spec.body = "{\"send\":1}";
   spec.timeout_ms = 2000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
   const aquascope::tools::HttpOutcome outcome =
       aquascope::tools::ExecuteHttp(spec);
   server.join();
@@ -145,9 +146,12 @@ void TestHttpFailure() {
   aquascope::tools::HttpSpec spec;
   spec.url = "http://127.0.0.1:1/closed";
   spec.timeout_ms = 200;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
   const auto outcome = aquascope::tools::ExecuteHttp(spec);
   Check(!outcome.ok, "http failure reported");
   Check(!outcome.error.empty(), "http failure has error");
+  Check(outcome.error != "blocked_address",
+        "local scope still reaches loopback");
   aquascope::tools::HttpSpec invalid;
   invalid.url = "not-a-url";
   Check(aquascope::tools::ExecuteHttp(invalid).error == "invalid_url",
@@ -177,13 +181,228 @@ void TestWebSocket() {
   });
 
   const auto outcome = aquascope::tools::ExecuteWebSocket(
-      "ws://127.0.0.1:" + std::to_string(port) + "/echo", {"hello-ws"}, 2000);
+      "ws://127.0.0.1:" + std::to_string(port) + "/echo", {"hello-ws"}, 2000, "",
+      "", aquascope::tools::OutboundScope::kLocalNetwork);
   server.join();
   CloseRaw(listener);
   Check(outcome.ok, "ws execute succeeds");
   Check(outcome.status == 101, "ws upgrade status");
   Check(outcome.messages.size() == 1 && outcome.messages[0] == "hello-ws",
         "ws echo payload");
+}
+
+void TestAddressClassification() {
+  using aquascope::tools::ClassifyOutboundAddress;
+  using aquascope::tools::OutboundScope;
+  struct Case {
+    const char* host;
+    OutboundScope scope;
+    const char* reason;
+  };
+  const Case cases[] = {
+      {"127.0.0.1", OutboundScope::kPublicOnly, "loopback_address"},
+      {"127.0.0.1", OutboundScope::kLocalNetwork, ""},
+      {"10.1.2.3", OutboundScope::kPublicOnly, "private_address"},
+      {"10.1.2.3", OutboundScope::kLocalNetwork, ""},
+      {"192.168.1.10", OutboundScope::kPublicOnly, "private_address"},
+      {"192.168.1.10", OutboundScope::kLocalNetwork, ""},
+      {"172.16.5.4", OutboundScope::kPublicOnly, "private_address"},
+      {"172.32.5.4", OutboundScope::kPublicOnly, ""},
+      {"100.64.0.1", OutboundScope::kPublicOnly, "private_address"},
+      {"169.254.1.1", OutboundScope::kLocalNetwork, "link_local_address"},
+      {"169.254.169.254", OutboundScope::kLocalNetwork, "metadata_address"},
+      {"100.100.100.200", OutboundScope::kLocalNetwork, "metadata_address"},
+      {"224.0.0.1", OutboundScope::kLocalNetwork, "multicast_address"},
+      {"255.255.255.255", OutboundScope::kPublicOnly, "reserved_address"},
+      {"0.0.0.0", OutboundScope::kPublicOnly, "reserved_address"},
+      {"8.8.8.8", OutboundScope::kPublicOnly, ""},
+      {"::1", OutboundScope::kPublicOnly, "loopback_address"},
+      {"::1", OutboundScope::kLocalNetwork, ""},
+      {"::ffff:127.0.0.1", OutboundScope::kPublicOnly, "loopback_address"},
+      {"::ffff:10.0.0.1", OutboundScope::kPublicOnly, "private_address"},
+      {"fd00::1", OutboundScope::kPublicOnly, "private_address"},
+      {"fd00::1", OutboundScope::kLocalNetwork, ""},
+      {"fe80::1", OutboundScope::kLocalNetwork, "link_local_address"},
+      {"ff02::1", OutboundScope::kLocalNetwork, "multicast_address"},
+      {"::", OutboundScope::kPublicOnly, "reserved_address"},
+      {"2001:4860:4860::8888", OutboundScope::kPublicOnly, ""},
+      {"example.com", OutboundScope::kPublicOnly, "unclassified_address"},
+  };
+  bool ok = true;
+  for (const auto& item : cases) {
+    const std::string reason = ClassifyOutboundAddress(item.host, item.scope);
+    if (reason != item.reason) {
+      std::fprintf(stderr, "FAIL: classify %s scope=%d got '%s' want '%s'\n",
+                   item.host, static_cast<int>(item.scope), reason.c_str(),
+                   item.reason);
+      ok = false;
+    }
+  }
+  Check(ok, "outbound address classification table");
+}
+
+void ReleaseAccept(RawSocket listener, int port) {
+  const RawSocket probe = socket(AF_INET, SOCK_STREAM, 0);
+  if (probe == kInvalid) {
+    return;
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = htons(static_cast<unsigned short>(port));
+  connect(probe, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  CloseRaw(probe);
+}
+
+void TestStrictScopeRejectsLoopback() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != -1, "strict scope listener");
+  std::thread server([&] {
+    const RawSocket client = accept(listener, nullptr, nullptr);
+    if (client != kInvalid) {
+      CloseRaw(client);
+    }
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(port) + "/private";
+  spec.timeout_ms = 800;
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  Check(!outcome.ok, "strict scope refuses loopback");
+  Check(outcome.error == "blocked_address",
+        "strict scope reports blocked_address");
+  Check(outcome.status == 0, "blocked request returns no status");
+  ReleaseAccept(listener, port);
+  server.join();
+  CloseRaw(listener);
+}
+
+void TestMetadataBlockedInEveryScope() {
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://169.254.169.254/latest/meta-data/";
+  spec.timeout_ms = 300;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  Check(!outcome.ok && outcome.error == "blocked_address",
+        "metadata endpoint refused under local scope");
+
+  aquascope::tools::HttpSpec v6;
+  v6.url = "http://[fd00:ec2::254]/latest/meta-data/";
+  v6.timeout_ms = 300;
+  v6.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  const auto v6_outcome = aquascope::tools::ExecuteHttp(v6);
+  Check(!v6_outcome.ok && v6_outcome.error == "blocked_address",
+        "IPv6 metadata endpoint refused under local scope");
+}
+
+void TestTotalDeadline() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != -1, "deadline listener");
+  std::thread server([&] {
+    const RawSocket client = accept(listener, nullptr, nullptr);
+    if (client == kInvalid) {
+      return;
+    }
+    char buffer[512];
+    recv(client, buffer, sizeof(buffer), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    CloseRaw(client);
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(port) + "/drip";
+  spec.timeout_ms = 400;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  const auto started = std::chrono::steady_clock::now();
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - started)
+                           .count();
+  Check(!outcome.ok && outcome.error == "timeout",
+        "silent server hits the wall-clock deadline");
+  Check(elapsed < 1100, "deadline is not stretched by per-recv timeouts");
+  server.join();
+  CloseRaw(listener);
+}
+
+void TestRedirectNotFollowed() {
+  int first_port = 0;
+  int second_port = 0;
+  const RawSocket first = CreateListener(&first_port);
+  const RawSocket second = CreateListener(&second_port);
+  Check(first != -1 && second != -1, "redirect listeners");
+  std::atomic<bool> followed{false};
+  std::thread watch([&] {
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(second, &set);
+    timeval wait{};
+    wait.tv_sec = 0;
+    wait.tv_usec = 600000;
+    if (select(static_cast<int>(second) + 1, &set, nullptr, nullptr, &wait) > 0) {
+      const RawSocket client = accept(second, nullptr, nullptr);
+      if (client != kInvalid) {
+        followed.store(true);
+        CloseRaw(client);
+      }
+    }
+  });
+  std::thread server([&] {
+    const RawSocket client = accept(first, nullptr, nullptr);
+    if (client == kInvalid) {
+      return;
+    }
+    char buffer[1024];
+    recv(client, buffer, sizeof(buffer), 0);
+    const std::string response =
+        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" +
+        std::to_string(second_port) +
+        "/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    SendAll(client, response);
+    CloseRaw(client);
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(first_port) + "/start";
+  spec.timeout_ms = 2000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  server.join();
+  watch.join();
+  Check(outcome.ok && outcome.status == 302, "redirect status is returned raw");
+  Check(outcome.body.empty(), "redirect body is not fetched");
+  Check(!followed.load(), "redirect target is never contacted");
+  CloseRaw(first);
+  CloseRaw(second);
+}
+
+void TestBodyCap() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != -1, "body cap listener");
+  std::thread server([&] {
+    const RawSocket client = accept(listener, nullptr, nullptr);
+    if (client == kInvalid) {
+      return;
+    }
+    char buffer[1024];
+    recv(client, buffer, sizeof(buffer), 0);
+    const std::string payload(512, 'x');
+    const std::string response =
+        "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+        "\r\nConnection: close\r\n\r\n" + payload;
+    SendAll(client, response);
+    CloseRaw(client);
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(port) + "/large";
+  spec.timeout_ms = 2000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  spec.max_body_bytes = 64;
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  server.join();
+  CloseRaw(listener);
+  Check(!outcome.ok && outcome.error == "response_body_too_large",
+        "caller body cap is enforced");
 }
 
 }  // namespace
@@ -199,6 +418,12 @@ int main() {
   TestHttp();
   TestHttpFailure();
   TestWebSocket();
+  TestAddressClassification();
+  TestStrictScopeRejectsLoopback();
+  TestMetadataBlockedInEveryScope();
+  TestTotalDeadline();
+  TestRedirectNotFollowed();
+  TestBodyCap();
 #ifdef _WIN32
   WSACleanup();
 #endif

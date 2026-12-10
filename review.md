@@ -23,13 +23,15 @@
 | 7 CI 门禁 | `.github/workflows/native-gate.yml`、`docs/ohos-ci-gate.md` | YAML 解析通过；`publish-unsigned.yml` 无 diff；未在真实 runner 运行 |
 | 8 错误路径 | ArkTS 错误码映射、`NativeUiStore`、`NativeCore`、三语资源、`contracts/baseline/ui-errors.json` | 初始化失败停止轮询、可重试、12 个错误码本地化与契约一致；正常/失败/取消用例通过 |
 | 9 表单本地化 | `docs/ohos-native-form-coverage.md`、`test/ohos_native_ui_labels_test.cjs` | 42 功能均有承载界面；无原始 JSON 表单；schema 字段标题全覆盖，新测试通过 |
+| 10 出站安全（第二轮） | `native-backend/src/tools/http_client.{h,cpp}`、`runtime/native_backend.cpp`、`mcp/dispatcher.cpp`、`remote/remote.cpp`、`runtime/editor.cpp`、`tools/replay.cpp`、`docs/ohos-outbound-egress-policy.md` | 地址分类 + 双档策略 + 总时长 + 正文上限；`ADV.http` 27 条分类断言与 6 组运行时用例通过；`send_request` 拒 loopback，`replay_flow` 保持可用 |
 
 ## 审查发现
 
 1. **已修复（阻断级）**：HPACK 解码把 `01xxxxxx` 误判为 `001xxxxx` 动态表尺寸更新，名字索引 ≥32（如 `date`）时破坏 Node h2 源站响应。修复后新增 `literal name index 33 ...` 回归；变异条件为恢复旧位掩码。
 2. **已修复（测试级）**：Node h2 测试源站同时注册 `stream` 与 `request`，升级后两条回调都写响应。改为只走 h2 面，避免假失败。
 3. **已知边界（不阻断）**：上游 h2 不复用连接、SSE 在上游 h2 下整段缓冲、h2c CONNECT 仍为不透明隧道（已标注 `TCP tunnel`/`TLS tunnel`）。
-4. **已知边界（安全）**：`confirm:true` 不是真人审批；关闭保护后可读原始正文；脚本 fetch 无出站 SSRF 限制；`remote_url` 拉取/缓存仍未实现。
+4. **已知边界（安全）**：`confirm:true` 不是真人审批；关闭保护后可读原始正文；`remote_url` 拉取/缓存仍未实现。
+   - 2026-12-10 第二轮已收口：脚本 `fetch` 与 MCP `send_request` 改为 public-only 出站策略（拒 loopback/私网/链路本地/组播/保留/云元数据，按解析后地址判定），总时长按墙钟预算生效，脚本正文上限 8 MiB，3xx 不跟随 `Location`。用户手输、重放、远程设备与上报 webhook 保持局域网可达。详见 `docs/ohos-outbound-egress-policy.md`。剩余边界：脚本仍可访问任意公网、WebSocket 判定与连接之间有窗口、链路本地场景不可用。
 5. **已知边界（验收）**：11 项设备项仍 `unverified`；`hdc list targets` 为空，本轮未操作设备/VPN。
 6. **已知边界（性能）**：端到端转发吞吐、解压、历史加载、HAR 导出未建立基准；主机数据不代表设备。
 7. **已知边界（CI）**：自托管工作流未实际运行；runner 需本机提供 `ohos/build-profile.json5` 与 SDK。

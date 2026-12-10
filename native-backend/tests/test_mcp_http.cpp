@@ -66,6 +66,7 @@ void TestServer() {
   spec.method = "POST";
   spec.url = "http://127.0.0.1:" + std::to_string(first_port) + "/mcp";
   spec.timeout_ms = 3000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
   spec.headers.push_back({"Authorization", "Bearer " + auth.token});
   spec.body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}";
   auto outcome = aquascope::tools::ExecuteHttp(spec);

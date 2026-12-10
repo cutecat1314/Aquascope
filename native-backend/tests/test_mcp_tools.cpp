@@ -335,7 +335,7 @@ void TestNetworkTools() {
   getsockname(listener, reinterpret_cast<sockaddr*>(&bound), &length);
   const int port = ntohs(bound.sin_port);
   std::thread server([&] {
-    for (int request_index = 0; request_index < 2; ++request_index) {
+    for (int request_index = 0; request_index < 1; ++request_index) {
       const RawSocket client = accept(listener, nullptr, nullptr);
       if (client == kInvalid) {
         return;
@@ -365,13 +365,15 @@ void TestNetworkTools() {
   });
 
   aquascope::mcp::McpContext context;
+  // An MCP client is untrusted: send_request must not reach loopback, so the
+  // loopback server below is only contacted by the replay path.
   const auto sent = aquascope::mcp::DispatchTool(
       "send_request",
       "{\"method\":\"GET\",\"url\":\"http://127.0.0.1:" + std::to_string(port) +
           "/one\"}",
       context);
-  Check(sent.ok && sent.result_json.find("\"status\":200") != std::string::npos,
-        "mcp send_request");
+  Check(!sent.ok && sent.error == "blocked_address",
+        "mcp send_request refuses loopback");
 
   aquascope::tools::ReplayManager replay;
   aquascope::tools::HttpSpec spec;

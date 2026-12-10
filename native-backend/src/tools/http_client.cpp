@@ -25,7 +25,9 @@
 namespace aquascope::tools {
 namespace {
 
-constexpr std::size_t kMaxBody = 64u * 1024u * 1024u;
+// Hard ceiling for a response head. Bodies use kMaxBodyBytes (or the caller's
+// lower cap); this only bounds the header block.
+constexpr std::size_t kMaxHead = 256u * 1024u;
 
 #ifdef _WIN32
 using RawSocket = SOCKET;
@@ -90,7 +92,7 @@ UrlParts ParseUrl(const std::string& url) {
 }
 
 RawSocket Connect(const UrlParts& parts, uint32_t timeout_ms,
-                  std::string* error) {
+                  OutboundScope scope, std::string* error) {
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -103,8 +105,21 @@ RawSocket Connect(const UrlParts& parts, uint32_t timeout_ms,
     return kInvalid;
   }
   RawSocket socket_handle = kInvalid;
+  std::string blocked;
   for (addrinfo* candidate = result; candidate != nullptr;
        candidate = candidate->ai_next) {
+    // Classify the address we are about to connect to, not the name that
+    // produced it: this is what makes decimal/octal literals and a rebinding
+    // DNS answer fail the check too.
+    char numeric[NI_MAXHOST] = {0};
+    if (getnameinfo(candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen),
+                    numeric, sizeof(numeric), nullptr, 0, NI_NUMERICHOST) == 0) {
+      const std::string reason = ClassifyOutboundAddress(numeric, scope);
+      if (!reason.empty()) {
+        blocked = reason;
+        continue;
+      }
+    }
     socket_handle = socket(candidate->ai_family, candidate->ai_socktype,
                            candidate->ai_protocol);
     if (socket_handle == kInvalid) {
@@ -120,7 +135,9 @@ RawSocket Connect(const UrlParts& parts, uint32_t timeout_ms,
   }
   freeaddrinfo(result);
   if (socket_handle == kInvalid && error != nullptr) {
-    *error = "connect_failed";
+    // A refusal is reported as one stable token. The specific range is not
+    // echoed back to untrusted callers.
+    *error = blocked.empty() ? "connect_failed" : "blocked_address";
   }
   return socket_handle;
 }
@@ -134,39 +151,6 @@ bool SendAll(RawSocket socket, const std::string& data) {
       return false;
     }
     sent += static_cast<std::size_t>(written);
-  }
-  return true;
-}
-
-bool RecvUntil(RawSocket socket, const std::string& terminator,
-               std::string* buffer, bool* closed) {
-  while (buffer->find(terminator) == std::string::npos) {
-    if (buffer->size() > 256u * 1024u) {
-      return false;
-    }
-    char chunk[8192];
-    const int received = recv(socket, chunk, sizeof(chunk), 0);
-    if (received <= 0) {
-      *closed = true;
-      return false;
-    }
-    buffer->append(chunk, static_cast<std::size_t>(received));
-  }
-  return true;
-}
-
-bool RecvExact(RawSocket socket, std::size_t length, std::string* out) {
-  out->clear();
-  out->reserve(length);
-  while (out->size() < length) {
-    char chunk[8192];
-    const std::size_t remaining = length - out->size();
-    const int received = recv(socket, chunk,
-                              static_cast<int>(std::min(remaining, sizeof(chunk))), 0);
-    if (received <= 0) {
-      return false;
-    }
-    out->append(chunk, static_cast<std::size_t>(received));
   }
   return true;
 }
@@ -223,6 +207,172 @@ SSL_CTX* CreateSslContext(const HttpSpec& spec) {
 
 }  // namespace
 
+namespace {
+
+void IsV4(const unsigned char* bytes, uint32_t* out) {
+  *out = (static_cast<uint32_t>(bytes[0]) << 24) |
+         (static_cast<uint32_t>(bytes[1]) << 16) |
+         (static_cast<uint32_t>(bytes[2]) << 8) |
+         static_cast<uint32_t>(bytes[3]);
+}
+
+std::string ClassifyV4(uint32_t address, OutboundScope scope) {
+  // Cloud metadata endpoints are reachable from a LAN too, so they are refused
+  // before the scope check.
+  if (address == 0xA9FEA9FEu) return "metadata_address";  // 169.254.169.254
+  if (address == 0x646464C8u) return "metadata_address";  // 100.100.100.200
+  if ((address & 0xFF000000u) == 0x00000000u) return "reserved_address";
+  if ((address & 0xFF000000u) == 0x7F000000u) {
+    return scope == OutboundScope::kLocalNetwork ? std::string()
+                                                 : "loopback_address";
+  }
+  if ((address & 0xFFFF0000u) == 0xA9FE0000u) return "link_local_address";
+  if ((address & 0xFF000000u) == 0xE0000000u) return "multicast_address";
+  if ((address & 0xF0000000u) == 0xF0000000u) return "reserved_address";
+  const bool private_range =
+      (address & 0xFF000000u) == 0x0A000000u ||   // 10/8
+      (address & 0xFFF00000u) == 0xAC100000u ||   // 172.16/12
+      (address & 0xFFFF0000u) == 0xC0A80000u ||   // 192.168/16
+      (address & 0xFFC00000u) == 0x64400000u;     // 100.64/10 carrier NAT
+  if (private_range) {
+    return scope == OutboundScope::kLocalNetwork ? std::string()
+                                                 : "private_address";
+  }
+  const bool documentation =
+      (address & 0xFFFFFF00u) == 0xC0000200u ||   // 192.0.2/24
+      (address & 0xFFFFFF00u) == 0xC6336400u ||   // 198.51.100/24
+      (address & 0xFFFFFF00u) == 0xCB007100u ||   // 203.0.113/24
+      (address & 0xFFFE0000u) == 0xC6120000u;     // 198.18/15 benchmark
+  if (documentation) return "reserved_address";
+  return {};
+}
+
+std::string ClassifyV6(const unsigned char* bytes, OutboundScope scope) {
+  bool mapped = true;
+  for (int index = 0; index < 10; ++index) {
+    if (bytes[index] != 0) {
+      mapped = false;
+      break;
+    }
+  }
+  if (mapped && bytes[10] == 0xFF && bytes[11] == 0xFF) {
+    uint32_t embedded = 0;
+    IsV4(bytes + 12, &embedded);
+    return ClassifyV4(embedded, scope);
+  }
+  static const unsigned char kEc2Metadata[16] = {0xFD, 0x00, 0x0E, 0xC2, 0,
+                                                 0,    0,    0,    0,    0,
+                                                 0,    0,    0,    0,    0x02,
+                                                 0x54};
+  if (std::memcmp(bytes, kEc2Metadata, 16) == 0) return "metadata_address";
+  bool unspecified = true;
+  for (int index = 0; index < 16; ++index) {
+    if (bytes[index] != 0) {
+      unspecified = false;
+      break;
+    }
+  }
+  if (unspecified) return "reserved_address";
+  bool loopback = true;
+  for (int index = 0; index < 15; ++index) {
+    if (bytes[index] != 0) {
+      loopback = false;
+      break;
+    }
+  }
+  if (loopback && bytes[15] == 1) {
+    return scope == OutboundScope::kLocalNetwork ? std::string()
+                                                 : "loopback_address";
+  }
+  if ((bytes[0] & 0xFE) == 0xFC) {  // fc00::/7 unique local
+    return scope == OutboundScope::kLocalNetwork ? std::string()
+                                                 : "private_address";
+  }
+  if (bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80) return "link_local_address";
+  if (bytes[0] == 0xFF) return "multicast_address";
+  // 2001:db8::/32 documentation and 64:ff9b::/96 NAT64 can reach an IPv4
+  // target that the v4 classifier would have refused.
+  if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D &&
+      bytes[3] == 0xB8) {
+    return "reserved_address";
+  }
+  if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF &&
+      bytes[3] == 0x9B) {
+    return "reserved_address";
+  }
+  return {};
+}
+
+}  // namespace
+
+std::string ClassifyOutboundAddress(const std::string& numeric_host,
+                                    OutboundScope scope) {
+  std::string host = numeric_host;
+  const std::size_t zone = host.find('%');
+  if (zone != std::string::npos) {
+    host.resize(zone);
+  }
+  if (host.empty()) {
+    return "unclassified_address";
+  }
+  in_addr v4{};
+  if (inet_pton(AF_INET, host.c_str(), &v4) == 1) {
+    uint32_t address = 0;
+    IsV4(reinterpret_cast<const unsigned char*>(&v4.s_addr), &address);
+    return ClassifyV4(address, scope);
+  }
+  in6_addr v6{};
+  if (inet_pton(AF_INET6, host.c_str(), &v6) == 1) {
+    return ClassifyV6(v6.s6_addr, scope);
+  }
+  // Callers resolve first and pass the numeric form; anything else means the
+  // check would have been skipped, so refuse instead of allowing.
+  return "unclassified_address";
+}
+
+namespace {
+
+// WebSocket connections go through net::Stream, which resolves the name
+// itself, so the address is vetted here first. This leaves a short window
+// between the check and the connect; it is documented as a known boundary
+// because the only WebSocket caller is user-initiated.
+bool HostAllowed(const std::string& host, uint16_t port, OutboundScope scope,
+                 std::string* error) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* result = nullptr;
+  const std::string text_port = std::to_string(port);
+  if (getaddrinfo(host.c_str(), text_port.c_str(), &hints, &result) != 0) {
+    *error = "dns_failed";
+    return false;
+  }
+  bool allowed = false;
+  std::string blocked;
+  for (addrinfo* candidate = result; candidate != nullptr;
+       candidate = candidate->ai_next) {
+    char numeric[NI_MAXHOST] = {0};
+    if (getnameinfo(candidate->ai_addr,
+                    static_cast<socklen_t>(candidate->ai_addrlen), numeric,
+                    sizeof(numeric), nullptr, 0, NI_NUMERICHOST) != 0) {
+      continue;
+    }
+    const std::string reason = ClassifyOutboundAddress(numeric, scope);
+    if (reason.empty()) {
+      allowed = true;
+      break;
+    }
+    blocked = reason;
+  }
+  freeaddrinfo(result);
+  if (!allowed) {
+    *error = blocked.empty() ? "dns_failed" : "blocked_address";
+  }
+  return allowed;
+}
+
+}  // namespace
+
 HttpOutcome ExecuteHttp(const HttpSpec& spec) {
   HttpOutcome outcome;
   const auto started = std::chrono::steady_clock::now();
@@ -232,8 +382,20 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
     return outcome;
   }
   const bool secure = parts.scheme == "https";
+  // timeout_ms bounds the whole exchange, not each recv.
+  const auto deadline = started + std::chrono::milliseconds(spec.timeout_ms);
+  const auto remaining_ms = [&]() -> long long {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               deadline - std::chrono::steady_clock::now())
+        .count();
+  };
+  const std::size_t body_limit =
+      spec.max_body_bytes == 0
+          ? kMaxBodyBytes
+          : std::min<std::size_t>(spec.max_body_bytes, kMaxBodyBytes);
   std::string error;
-  const RawSocket socket_handle = Connect(parts, spec.timeout_ms, &error);
+  const RawSocket socket_handle =
+      Connect(parts, spec.timeout_ms, spec.scope, &error);
   if (socket_handle == kInvalid) {
     outcome.error = error;
     return outcome;
@@ -265,15 +427,34 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
     }
     return SendAll(socket_handle, data);
   };
+  bool timed_out = false;
+  const auto read_some = [&](char* buffer, int size) -> int {
+    const long long left = remaining_ms();
+    if (left <= 0) {
+      timed_out = true;
+      return -2;
+    }
+    // The socket timeout is refreshed from the remaining budget so a server
+    // that trickles bytes still hits the wall-clock deadline.
+    SetTimeout(socket_handle,
+               static_cast<uint32_t>(std::min<long long>(left, 600000)));
+    const int received = ssl != nullptr ? SSL_read(ssl, buffer, size)
+                                        : recv(socket_handle, buffer, size, 0);
+    // The socket timeout is derived from the same budget, so a recv that
+    // returns empty after the deadline is a timeout, not a closed peer.
+    if (received <= 0 && remaining_ms() <= 0) {
+      timed_out = true;
+    }
+    return received;
+  };
   const auto recv_until = [&](const std::string& terminator,
                               std::string* buffer) {
-    if (ssl == nullptr) {
-      bool closed = false;
-      return RecvUntil(socket_handle, terminator, buffer, &closed);
-    }
     while (buffer->find(terminator) == std::string::npos) {
+      if (buffer->size() > kMaxHead) {
+        return false;
+      }
       char chunk[8192];
-      const int received = SSL_read(ssl, chunk, sizeof(chunk));
+      const int received = read_some(chunk, sizeof(chunk));
       if (received <= 0) {
         return false;
       }
@@ -282,15 +463,13 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
     return true;
   };
   const auto recv_exact = [&](std::size_t length, std::string* out) {
-    if (ssl == nullptr) {
-      return RecvExact(socket_handle, length, out);
-    }
     out->clear();
+    out->reserve(length);
     while (out->size() < length) {
       char chunk[8192];
       const std::size_t remaining = length - out->size();
-      const int received = SSL_read(
-          ssl, chunk, static_cast<int>(std::min(remaining, sizeof(chunk))));
+      const int received =
+          read_some(chunk, static_cast<int>(std::min(remaining, sizeof(chunk))));
       if (received <= 0) {
         return false;
       }
@@ -350,7 +529,7 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
       SSL_CTX_free(ssl_context);
     }
     CloseSocket(socket_handle);
-    outcome.error = "response_head_incomplete";
+    outcome.error = timed_out ? "timeout" : "response_head_incomplete";
     return outcome;
   }
   const std::size_t head_end = raw.find("\r\n\r\n") + 4;
@@ -373,13 +552,13 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
   if(spec.method=="HEAD"||response.status==204||response.status==304) {framing.kind=http1::BodyKind::kNone;body.clear();}
   if (framing.kind == aquascope::http1::BodyKind::kContentLength) {
     const std::size_t length = static_cast<std::size_t>(framing.length);
-    if (length > kMaxBody) {
+    if (length > body_limit) {
       outcome.error = "response_body_too_large";
     } else {
       std::string tail;
       if (body.size() < length) {
         if(recv_exact(length-body.size(),&tail))body.append(tail);
-        else outcome.error="response_body_incomplete";
+        else outcome.error = timed_out ? "timeout" : "response_body_incomplete";
       }
       body = body.substr(0, length);
     }
@@ -395,15 +574,13 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
         break;
       }
       char chunk[8192];
-      const int received = ssl != nullptr
-                               ? SSL_read(ssl, chunk, sizeof(chunk))
-                               : recv(socket_handle, chunk, sizeof(chunk), 0);
+      const int received = read_some(chunk, sizeof(chunk));
       if (received <= 0) {
-        outcome.error = "response_chunked_incomplete";
+        outcome.error = timed_out ? "timeout" : "response_chunked_incomplete";
         break;
       }
       body.append(chunk, static_cast<std::size_t>(received));
-      if (body.size() > kMaxBody) {
+      if (body.size() > body_limit) {
         outcome.error = "response_body_too_large";
         break;
       }
@@ -432,9 +609,10 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
 WsOutcome ExecuteWebSocket(const std::string& url,
                            const std::vector<std::string>& send_messages,
                            uint32_t timeout_ms, const std::string& ca_directory,
-                           const std::string& ca_pem) {
+                           const std::string& ca_pem, OutboundScope scope) {
   WsOutcome outcome; const auto parts=ParseUrl(url);
   if(!parts.valid || (parts.scheme!="ws" && parts.scheme!="wss")) {outcome.error="invalid_ws_url";return outcome;}
+  if(!HostAllowed(parts.host,parts.port,scope,&outcome.error)) return outcome;
   auto stream=net::Stream::Connect(parts.host,parts.port,&outcome.error,timeout_ms);
   if(!stream) return outcome;
   if(parts.scheme=="wss" && !stream->StartClientTls(parts.host,ca_pem,&outcome.error,false,ca_directory)) return outcome;
@@ -447,7 +625,7 @@ WsOutcome ExecuteWebSocket(const std::string& url,
   outcome.status=response.status;
   if(response.status!=101 || HeaderValue(response.headers,"Sec-WebSocket-Accept")!=expected.accept_key){outcome.error="ws_upgrade_rejected";return outcome;}
   auto send_frame=[&](unsigned opcode,const std::string& bytes){
-    if(bytes.size()>kMaxBody)return false;
+    if(bytes.size()>kMaxBodyBytes)return false;
     unsigned char mask[4]; if(RAND_bytes(mask,4)!=1)return false;
     std::string frame(1,static_cast<char>(0x80|opcode));
     if(bytes.size()<126)frame+=static_cast<char>(0x80|bytes.size());

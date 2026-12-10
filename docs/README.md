@@ -19,6 +19,7 @@
 ## 验证与阶段记录
 
 - [抓包链路代码验证](ohos-capture-chain-test.md)
+- [出站访问策略与 SSRF 防护](ohos-outbound-egress-policy.md)
 - [上游 h2 协商与 h2c CONNECT 边界](ohos-upstream-h2.md)
 - [性能基线与回归阈值](ohos-performance-baseline.md)
 - [自托管 Windows 门禁工作流](ohos-ci-gate.md)

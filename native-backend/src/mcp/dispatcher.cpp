@@ -279,6 +279,8 @@ McpCallResult SendRequest(const std::string& arguments, const McpContext& contex
   }
   tools::HttpSpec spec;
   spec.ca_directory=context.ca_directory;spec.ca_pem=context.ca_pem;
+  // An MCP client is untrusted input: it may only reach public addresses.
+  spec.scope = tools::OutboundScope::kPublicOnly;
   spec.method = Text(args, "method", "GET");
   spec.url = Text(args, "url");
   spec.body = Text(args, "body");

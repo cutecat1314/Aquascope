@@ -191,6 +191,9 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
             request.body = payload;
             request.timeout_ms = timeout;
             request.ca_directory = ca_directory_;
+            // The target is a user-configured webhook, which may live on the
+            // local network, but it still must not reach metadata endpoints.
+            request.scope = tools::OutboundScope::kLocalNetwork;
             request.headers.push_back({"Content-Type", "application/json"});
             ok = tools::ExecuteHttp(request).ok && ok;
           }
@@ -204,6 +207,11 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
     spec.timeout_ms = 1500;
     spec.ca_directory = ca_directory_;
     spec.ca_pem = upstream_ca_pem_;
+    // Rule scripts are shared artifacts: their fetch may not probe loopback,
+    // private ranges or cloud metadata, and its body is capped well below the
+    // generic client ceiling because it becomes a JS string.
+    spec.scope = tools::OutboundScope::kPublicOnly;
+    spec.max_body_bytes = 8u * 1024u * 1024u;
     auto result = tools::ExecuteHttp(spec);
     if (!result.ok) throw std::runtime_error(result.error);
     script::FetchResponse out;
