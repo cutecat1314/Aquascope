@@ -233,16 +233,19 @@ bool HpackDecoder::Decode(const std::string& block,
       headers->push_back(std::move(header));
       continue;
     }
-    if ((byte & 0x40) != 0 || (byte & 0x20) != 0) {
-      if ((byte & 0x20) != 0) {
-        uint64_t size = 0;
-        if (!DecodeInteger(block, &position, 5, &size, error)) {
-          return false;
-        }
-        max_table_size_ = static_cast<std::size_t>(size);
-        Evict();
-        continue;
+    if ((byte & 0xe0) == 0x20) {
+      // 001xxxxx: dynamic table size update. Only the top three bits identify
+      // this representation; 01xxxxxx (index >= 32 literal names) must not be
+      // mistaken for a size update.
+      uint64_t size = 0;
+      if (!DecodeInteger(block, &position, 5, &size, error)) {
+        return false;
       }
+      max_table_size_ = static_cast<std::size_t>(size);
+      Evict();
+      continue;
+    }
+    if ((byte & 0x40) != 0) {
       uint64_t index = 0;
       if (!DecodeInteger(block, &position, 6, &index, error)) {
         return false;

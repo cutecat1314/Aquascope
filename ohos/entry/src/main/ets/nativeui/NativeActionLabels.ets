@@ -12,7 +12,8 @@ export class NativeActionLabels {
       case 'refresh': return $r('app.string.native_refresh');
       case 'new': return $r('app.string.native_new');
       case 'save':
-      case 'save_global': return $r('app.string.native_save');
+      case 'save_global':
+      case 'save_protection': return $r('app.string.native_save');
       case 'delete':
       case 'remove': return $r('app.string.native_delete');
       case 'up': return $r('app.string.native_move_up');

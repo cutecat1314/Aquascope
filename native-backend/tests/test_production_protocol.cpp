@@ -205,6 +205,14 @@ int main() {
       Check(client->Exact(marker.size(), &relayed) && relayed == marker,
             "VPN CONNECT relays h2c prior knowledge byte for byte instead of "
             "parsing the preface as HTTP/1.1");
+      query::QueryPage page;
+      app.index().Query(0, 200, &page);
+      bool opaque = false;
+      for (const auto& row : page.items)
+        opaque = opaque || (row.method == "CONNECT" && row.protocol == "TCP tunnel" &&
+                            row.url == "tcp://" + authority);
+      Check(opaque,
+            "h2c CONNECT is labelled as an opaque tunnel, not HTTP/1.1");
     }
 
     {
@@ -345,6 +353,137 @@ int main() {
             "h2 client streams are forwarded with an HTTP/1.1 request line");
       Check(!SawRequestLine("GET /large HTTP/2"),
             "client HTTP/2 version does not leak into the upstream request line");
+    }
+
+    {
+      // Origin that only accepts HTTP/2. Before origin-leg negotiation the
+      // proxy wrote an HTTP/1.1 request line here and such origins answered
+      // 400; the request must now be framed as h2 after ALPN selects h2.
+      const std::string preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+      Origin h2_only([&](net::Stream& stream) {
+        std::string why, received;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(preface.size(), &received) || received != preface)
+          return;
+        http2::H2Connection server(true);
+        std::string settings;
+        if (!stream.Exact(9, &settings)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        bool request_done = false;
+        while (!request_done) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind == http2::H2EventKind::kHeaders &&
+                event.stream_id == 1 && event.end_stream)
+              request_done = true;
+          }
+        }
+        stream.Write(server.SendHeaders(1,
+                                        {{":status", "200"},
+                                         {"content-type", "text/plain"},
+                                         {"content-length", "70000"}},
+                                        false));
+        std::string body(70000, 'h');
+        std::size_t sent = 0;
+        while (sent < body.size()) {
+          if (server.SendWindow(1) == 0) {
+            if (!stream.Ready(5000)) return;
+            char bytes[16384];
+            const int n = stream.Read(bytes, sizeof(bytes));
+            if (n <= 0) return;
+            std::vector<http2::H2Event> events;
+            if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+            for (const auto& event : events) {
+              if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+                stream.Write(server.SendSettingsAck());
+            }
+            continue;
+          }
+          const auto count = std::min<std::size_t>(server.SendWindow(1),
+                                                   body.size() - sent);
+          if (!stream.Write(server.SendData(1, body.substr(sent, count),
+                                            sent + count == body.size())))
+            return;
+          sent += count;
+        }
+        for (int i = 0; i < 20; ++i) {
+          if (!stream.Ready(50)) break;
+          char drain[16384];
+          if (stream.Read(drain, sizeof(drain)) <= 0) break;
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_only.port(), pem);
+      client->Write("GET /h2-only HTTP/1.1\r\nHost: 127.0.0.1:" +
+                    std::to_string(h2_only.port()) +
+                    "\r\nConnection: close\r\n\r\n");
+      const std::string result = Response(*client);
+      Check(result == "200:" + std::string(70000, 'h'),
+            "origin leg negotiates ALPN h2 and crosses upstream flow control");
+    }
+
+    {
+      // A posted body must cross the h2 origin leg as DATA frames and the h2
+      // response must still be buffered like any other Exchange.
+      const std::string preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+      Origin h2_echo([&](net::Stream& stream) {
+        std::string why, received;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(preface.size(), &received) || received != preface)
+          return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &received)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        std::string echoed;
+        bool request_done = false;
+        while (!request_done) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.stream_id != 1) continue;
+            if (event.kind == http2::H2EventKind::kHeaders &&
+                event.end_stream)
+              request_done = true;
+            if (event.kind == http2::H2EventKind::kData) {
+              echoed += event.data;
+              if (!event.end_stream)
+                stream.Write(server.SendWindowUpdate(0,
+                                                     event.flow_control_bytes));
+              request_done = event.end_stream;
+            }
+          }
+        }
+        stream.Write(server.SendHeaders(
+            1, {{":status", "200"}, {"content-length",
+                                      std::to_string(echoed.size())}},
+            false));
+        stream.Write(server.SendData(1, echoed, true));
+        for (int i = 0; i < 20; ++i) {
+          if (!stream.Ready(50)) break;
+          char drain[16384];
+          if (stream.Read(drain, sizeof(drain)) <= 0) break;
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_echo.port(), pem);
+      const std::string posted(20000, 'p');
+      client->Write("POST /echo HTTP/1.1\r\nHost: 127.0.0.1:" +
+                    std::to_string(h2_echo.port()) +
+                    "\r\nContent-Length: " + std::to_string(posted.size()) +
+                    "\r\nConnection: close\r\n\r\n" + posted);
+      Check(Response(*client) == "200:" + posted,
+            "posted body crosses the negotiated h2 origin leg byte for byte");
     }
 
     {

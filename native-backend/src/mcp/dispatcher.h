@@ -33,6 +33,11 @@ struct McpContext {
   runtime::AppServices* app = nullptr;
   std::string ca_directory;
   std::string ca_pem;
+  // When true (the secure default), raw body/frame bytes are not exposed and
+  // NativeBackend redacts structured tool output. Direct dispatcher tests may
+  // inspect bytes with this set false, but production keeps it true unless the
+  // user explicitly disables MCP content redaction in the app.
+  bool redact_content = true;
   std::function<std::string()> proxy_status;
   std::function<McpCallResult(const std::string&, const std::string&)> runtime_action;
   std::function<McpCallResult(const std::string&, const std::string&)> invoke;

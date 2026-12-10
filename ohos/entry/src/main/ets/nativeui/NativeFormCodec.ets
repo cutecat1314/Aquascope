@@ -217,6 +217,7 @@ export class NativeFormCodec {
       case 'rule': return $r('app.string.native_form_rules');
       case 'token': return $r('app.string.native_form_token');
       case 'port': return $r('app.string.native_form_port');
+      case 'redactContent': return $r('app.string.native_mcp_redact_content');
       case 'name': return $r('app.string.native_form_name');
       case 'status': return $r('app.string.native_form_status');
       case 'reason': return $r('app.string.native_form_reason');

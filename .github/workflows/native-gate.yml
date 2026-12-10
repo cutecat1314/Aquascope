@@ -1,0 +1,141 @@
+name: Native gate
+
+# HarmonyOS 26.0.1 + DevEco + MSYS2 toolchains are not available on hosted
+# runners, so the full gate runs on a self-hosted Windows runner. This workflow
+# never reads or prints signing material; ohos/build-profile.json5 and .sign/**
+# must be provisioned on the runner outside the repository.
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      perf:
+        description: Run the optional host performance suite
+        type: boolean
+        default: false
+      perf_check:
+        description: Fail when the stored performance baseline regresses
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEVECO_SDK_HOME: ${{ vars.DEVECO_SDK_HOME }}
+  MSYS2_ROOT: C:\msys64
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  gate:
+    name: Native gate (self-hosted Windows)
+    runs-on: [self-hosted, windows, x64, aquascope]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Preflight toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $missing = @()
+          foreach ($name in @('python', 'node')) {
+            if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { $missing += $name }
+          }
+          if (-not $env:DEVECO_SDK_HOME -or -not (Test-Path -LiteralPath $env:DEVECO_SDK_HOME)) {
+            $missing += 'DEVECO_SDK_HOME (set the repository variable)'
+          }
+          foreach ($tool in @('perl', 'make', 'dash')) {
+            $path = Join-Path $env:MSYS2_ROOT "usr\bin\$tool.exe"
+            if (-not (Test-Path -LiteralPath $path)) { $missing += "MSYS2:usr/bin/$tool" }
+          }
+          foreach ($tool in @('cmake', 'ninja')) {
+            $path = Join-Path $env:MSYS2_ROOT "ucrt64\bin\$tool.exe"
+            if (-not (Test-Path -LiteralPath $path)) { $missing += "MSYS2:ucrt64/bin/$tool" }
+          }
+          # Provisioned on the runner, never committed; only existence is checked.
+          if (-not (Test-Path -LiteralPath 'ohos/build-profile.json5')) {
+            $missing += 'ohos/build-profile.json5 (runner-local)'
+          }
+          python --version
+          python -c "import sys; print('python minor:', sys.version_info.minor); print('note: CTest gzip bytes require the pinned 3.12 interpreter')"
+          node --version
+          if ($missing.Count -gt 0) {
+            Write-Error ("Missing prerequisites: " + ($missing -join ', '))
+            exit 1
+          }
+
+      - name: Run full gate
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build/ci | Out-Null
+          $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                         'tool/ci_native.ps1', '-SdkRoot', $env:DEVECO_SDK_HOME)
+          if ('${{ inputs.perf_check }}' -eq 'true') {
+            $arguments += '-PerfCheck'
+          } elseif ('${{ inputs.perf }}' -eq 'true') {
+            $arguments += '-Perf'
+          }
+          & powershell @arguments 2>&1 | Tee-Object -FilePath build/ci/gate.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect evidence
+        if: always()
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force build/ci | Out-Null
+          python tool/audit_coverage.py 2>&1 | Tee-Object -FilePath build/ci/audit.log
+          $lines = @()
+          Get-ChildItem -LiteralPath build/native-delivery -Recurse -Filter *.hap -ErrorAction SilentlyContinue |
+            Sort-Object FullName |
+            ForEach-Object {
+              $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
+              $lines += ("{0}  {1}  {2} bytes" -f $hash, $_.Name, $_.Length)
+            }
+          if ($lines.Count -eq 0) { $lines = @('no HAP artifact found') }
+          $lines | Set-Content -Path build/ci/hap-sha256.txt -Encoding utf8
+
+      - name: Summarize conclusions
+        if: always()
+        run: |
+          $log = if (Test-Path build/ci/gate.log) { Get-Content build/ci/gate.log -Raw } else { '' }
+          $audit = if (Test-Path build/ci/audit.log) { (Get-Content build/ci/audit.log -Raw).Trim() } else { 'audit log unavailable' }
+          $ctest = if ($log -match '(\d+% tests passed out of \d+)') { $Matches[1] } else { 'not available' }
+          $node = if ($log -match 'tests (\d+)\s*\r?\nℹ pass (\d+)') { "tests $($Matches[1]) / pass $($Matches[2])" } else { 'not available' }
+          $hap = if (Test-Path build/ci/hap-sha256.txt) { Get-Content build/ci/hap-sha256.txt -Raw } else { 'not available' }
+          $summary = @(
+            '### Native gate conclusions',
+            '',
+            '| area | evidence | status |',
+            '| --- | --- | --- |',
+            "| component tests | CTest: $ctest; Node: $node | separate from acceptance |",
+            '| build/package | Debug/Release HAP checksums in `build/ci/hap-sha256.txt` | build only |',
+            "| overall audit | $audit | device items stay unverified until real evidence |",
+            '',
+            'Acceptance is not implied by a green component or package check. The audit line above is authoritative.',
+            '',
+            '```',
+            $hap,
+            '```'
+          )
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $summary
+
+      - name: Upload gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-gate-evidence
+          path: build/ci/**
+          if-no-files-found: warn
+          retention-days: 30

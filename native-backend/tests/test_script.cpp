@@ -71,6 +71,16 @@ void TestFileSandbox() {
         "path traversal rejected");
   Check(!std::filesystem::exists(g_root + "/../escape.txt"),
         "traversal writes nothing outside sandbox");
+
+  const auto secret = host.Run(
+      "File('./ui_config.json').readAsStringSync();", "{}", nullptr);
+  Check(!secret.ok && secret.error.find("sandbox") != std::string::npos,
+        "script cannot read MCP token preferences through File");
+  const auto ca = host.Run(
+      "File('client_certificates/private.key').readAsStringSync();", "{}",
+      nullptr);
+  Check(!ca.ok && ca.error.find("sandbox") != std::string::npos,
+        "script cannot read client certificate keys through File");
 }
 
 void TestMd5() {

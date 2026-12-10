@@ -73,7 +73,8 @@ struct Index {
               if (this.error.length === 0) { LoadingProgress().width(32).height(32) }
               Text(this.error.length > 0 ? NativeUiErrors.resolve(this.error) : $r('app.string.native_initializing')).fontColor($r('app.color.native_text')).copyOption(CopyOptions.LocalDevice)
               if (this.error.length > 0) {
-                Button($r('app.string.native_refresh')).onClick(() => NativeUiStore.perform('setCapture', true))
+                Button($r('app.string.native_retry_initialize'))
+                  .onClick(() => NativeUiStore.retryStart())
               }
             }.padding(24).backgroundColor($r('app.color.native_surface')).borderRadius(12)
           }

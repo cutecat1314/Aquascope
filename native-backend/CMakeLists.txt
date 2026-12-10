@@ -41,6 +41,7 @@ add_library(aquascope_core STATIC
   src/capture/body_store.cpp
   src/query/capture_index.cpp
   src/export/exporter.cpp
+  src/export/redaction.cpp
   src/binding/async_job.cpp
   src/binding/event_bridge.cpp
   src/binding/environment_lifetime.cpp
@@ -271,6 +272,7 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/json_value.cpp)
   target_include_directories(aquascope_test_mcp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mcp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime
     ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
   add_test(NAME MCP.core COMMAND aquascope_test_mcp)
 
@@ -556,6 +558,7 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
   target_link_libraries(aquascope_test_perf PRIVATE aquascope_core)
   target_include_directories(aquascope_test_perf PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/net
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/http2
     ${CMAKE_CURRENT_SOURCE_DIR}/src/query
     ${CMAKE_CURRENT_SOURCE_DIR}/src/capture
     ${CMAKE_CURRENT_SOURCE_DIR}/src/binding

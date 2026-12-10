@@ -15,7 +15,7 @@
     },
     {
       "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "7bec334ade37c64392f044efd8b6b7d0d2d22bfb8e17904997384451519e6da7"
+      "sha256": "0d8e22fd55983207685b88d7872f570da05aefc62e5b673420316e9a930b2ebf"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -27,15 +27,25 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "43e31748e3445620d13f2ae186f94df7fbf7ed25962f919c3475e5bb0c4c6607"
+      "sha256": "6a3e52ee577f0bcd2e7442e46cb795265f1ddde9f44f9c512ab3de26be5e9814"
     }
   ],
-  "count": 87,
+  "count": 99,
   "errors": [
     {
       "code": "abi_retired",
       "source": "native-core",
       "retriable": false
+    },
+    {
+      "code": "action_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "body_store_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
     },
     {
       "code": "breakpoint_expired",
@@ -63,6 +73,11 @@
       "retriable": false
     },
     {
+      "code": "clear_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "client_certificate_expired",
       "retriable": false,
       "source": "compatibility-contract"
@@ -81,6 +96,11 @@
       "code": "config_write_failed",
       "source": "native-core",
       "retriable": false
+    },
+    {
+      "code": "context_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
     },
     {
       "code": "copy_limit",
@@ -143,6 +163,11 @@
       "source": "compatibility-contract"
     },
     {
+      "code": "favorite_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "feature_unavailable",
       "retriable": false,
       "source": "compatibility-contract"
@@ -155,6 +180,16 @@
     {
       "code": "history_expired",
       "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "history_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "index_unavailable",
+      "retriable": true,
       "source": "compatibility-contract"
     },
     {
@@ -338,6 +373,11 @@
       "source": "compatibility-contract"
     },
     {
+      "code": "replay_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "request_expired",
       "retriable": false,
       "source": "compatibility-contract"
@@ -348,12 +388,22 @@
       "retriable": false
     },
     {
+      "code": "route_unavailable",
+      "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "rule_changed",
       "retriable": false,
       "source": "compatibility-contract"
     },
     {
       "code": "rule_expired",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "rule_service_unavailable",
       "retriable": false,
       "source": "compatibility-contract"
     },
@@ -368,12 +418,22 @@
       "source": "compatibility-contract"
     },
     {
+      "code": "services_unavailable",
+      "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "session_expired",
       "retriable": false,
       "source": "compatibility-contract"
     },
     {
       "code": "settings_busy",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "spool_directory_unavailable",
       "retriable": false,
       "source": "compatibility-contract"
     },

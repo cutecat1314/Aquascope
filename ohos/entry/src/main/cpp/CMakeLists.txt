@@ -39,6 +39,7 @@ set(AQUASCOPE_CORE_SOURCES
     "${AQUASCOPE_NATIVE}/src/capture/materialize.cpp"
     "${AQUASCOPE_NATIVE}/src/query/capture_index.cpp"
     "${AQUASCOPE_NATIVE}/src/export/exporter.cpp"
+    "${AQUASCOPE_NATIVE}/src/export/redaction.cpp"
     "${AQUASCOPE_NATIVE}/src/tools/tools.cpp"
     "${AQUASCOPE_NATIVE}/src/runtime/router.cpp"
     "${AQUASCOPE_NATIVE}/src/runtime/app_services.cpp"

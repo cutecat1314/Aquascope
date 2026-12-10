@@ -44,6 +44,22 @@ void RedactHeaders(json::Value* message, const RedactionConfig& config) {
   }
 }
 
+void RedactUrlUserInfo(json::Value* message) {
+  if (message == nullptr || !message->IsObject()) return;
+  json::Value* url = message->Find("url");
+  if (url == nullptr || !url->IsString()) return;
+  std::string text = url->string_value;
+  const std::size_t scheme = text.find("://");
+  if (scheme == std::string::npos) return;
+  const std::size_t start = scheme + 3;
+  std::size_t end = text.find_first_of("/?#", start);
+  if (end == std::string::npos) end = text.size();
+  const std::size_t at = text.find('@', start);
+  if (at == std::string::npos || at >= end) return;
+  text.replace(start, at - start, "***");
+  url->string_value = std::move(text);
+}
+
 void RedactBodyField(json::Value* message, const char* field,
                      const RedactionConfig& config) {
   if (message == nullptr || !message->IsObject()) {
@@ -89,6 +105,7 @@ json::Value RedactHarEntry(const json::Value& entry,
   json::Value* request = copy.Find("request");
   if (request != nullptr) {
     RedactHeaders(request, config);
+    RedactUrlUserInfo(request);
     RedactBodyField(request, "postData", config);
   }
   json::Value* response = copy.Find("response");

@@ -7,6 +7,18 @@
 export class NativeUiErrors {
   private static lookup(code: string): Resource | undefined {
     switch (code) {
+      case 'action_unavailable': return $r('app.string.native_error_action_unavailable');
+      case 'body_store_unavailable': return $r('app.string.native_error_body_store_unavailable');
+      case 'clear_unavailable': return $r('app.string.native_error_clear_unavailable');
+      case 'context_unavailable': return $r('app.string.native_error_context_unavailable');
+      case 'favorite_unavailable': return $r('app.string.native_error_favorite_unavailable');
+      case 'history_unavailable': return $r('app.string.native_error_history_unavailable');
+      case 'index_unavailable': return $r('app.string.native_error_index_unavailable');
+      case 'replay_unavailable': return $r('app.string.native_error_replay_unavailable');
+      case 'route_unavailable': return $r('app.string.native_error_route_unavailable');
+      case 'rule_service_unavailable': return $r('app.string.native_error_rule_service_unavailable');
+      case 'services_unavailable': return $r('app.string.native_error_services_unavailable');
+      case 'spool_directory_unavailable': return $r('app.string.native_error_spool_directory_unavailable');
       case 'abi_retired': return $r('app.string.native_error_abi_retired');
       case 'breakpoint_expired': return $r('app.string.native_error_breakpoint_expired');
       case 'busy': return $r('app.string.native_error_busy');

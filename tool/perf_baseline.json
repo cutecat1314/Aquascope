@@ -1,0 +1,30 @@
+{
+  "suite": "p2",
+  "generatedAt": "2026-12-10T03:04:41Z",
+  "metrics": {
+    "P2-PERF-01": {
+      "add1000": 0.945,
+      "summary": 0.109,
+      "queryAll": 0.237
+    },
+    "P2-PERF-02": {
+      "connect200": 11.339,
+      "accept200": 0.015
+    },
+    "P2-PERF-03": {
+      "append1MiB": 8.737,
+      "flush1MiB": 2.045
+    },
+    "P2-PERF-04": {
+      "push300": 0.321,
+      "popLatencyAvg": 0.0
+    },
+    "P6-PERF-01": {
+      "wildcard200k": 1742.857,
+      "regex20k": 64.642
+    },
+    "P6-PERF-02": {
+      "encodeDecode2000": 29.819
+    }
+  }
+}

@@ -19,10 +19,15 @@
 ## 验证与阶段记录
 
 - [抓包链路代码验证](ohos-capture-chain-test.md)
+- [上游 h2 协商与 h2c CONNECT 边界](ohos-upstream-h2.md)
+- [性能基线与回归阈值](ohos-performance-baseline.md)
+- [自托管 Windows 门禁工作流](ohos-ci-gate.md)
+- [高级表单覆盖与本地化收尾](ohos-native-form-coverage.md)
 - [宿主隧道链路验证与构建门禁恢复](ohos-native-vpn-chain.md)
 - [设备验证](ohos-device-verification.md)
+- [设备验收矩阵与验收入口](ohos-device-acceptance-matrix.md)
 - [原生 UI 迁移](ohos-native-ui-migration.md)
-- [后端规范与门禁报告](../.codeartsdoer/specs/ohos_native_backend/)
+- [可跟踪的门禁与审计证据索引](ohos-tracked-verification-evidence.md)（原 `.codeartsdoer` 报告仅为本机证据，不随仓库分发）
 
 各报告只说明该阶段执行过的检查，历史计数和边界不会被后续文档覆盖。最新门禁以本次构建日志和功能审计为准，实机结果单独列出。
 

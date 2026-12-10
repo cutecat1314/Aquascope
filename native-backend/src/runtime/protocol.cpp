@@ -149,6 +149,137 @@ bool SendResponse(net::Stream& client, const interceptors::Exchange& e) {
   return client.Write(http1::SerializeResponseHead(head)) &&
          client.Write(e.response_body);
 }
+
+// Origin leg HTTP/2 for a single exchange. The caller has already negotiated
+// ALPN h2, so the request must not fall back to an HTTP/1.1 request line on
+// this connection (an h2-only origin answers that with 400). Interceptors,
+// capture and export still see one ordinary Exchange; only the wire framing
+// differs. Concurrency stays one stream per origin connection, matching the
+// existing per-request upstream model.
+bool UpstreamH2(net::Stream& upstream, const std::string& scheme,
+                const std::string& authority, const std::string& path,
+                const interceptors::Exchange& exchange,
+                http1::ResponseHead* response, std::string* body,
+                std::string* error) {
+  using namespace http2;
+  H2Connection connection(false);
+  if (!upstream.Write(std::string(kH2Preface))) {
+    *error = "upstream_h2_preface_failed";
+    return false;
+  }
+  if (!upstream.Write(SerializeSettings({}, false))) {
+    *error = "upstream_h2_settings_failed";
+    return false;
+  }
+  http1::RequestHead request;
+  request.method = exchange.method;
+  request.target = path;
+  request.headers = exchange.request_headers;
+  Remove(&request.headers, "Proxy-Connection");
+  Remove(&request.headers, "Proxy-Authorization");
+  Remove(&request.headers, "Transfer-Encoding");
+  Remove(&request.headers, "Expect");
+  const auto headers = FromH1Request(request, scheme, authority);
+  const bool request_done = exchange.request_body.empty();
+  if (!upstream.Write(connection.SendHeaders(1, headers, request_done))) {
+    *error = "upstream_h2_headers_failed";
+    return false;
+  }
+  bool headers_done = false;
+  bool done = false;
+  std::size_t sent = 0;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  auto flush_body = [&]() -> bool {
+    while (sent < exchange.request_body.size()) {
+      const uint32_t window = connection.SendWindow(1);
+      if (window == 0) break;
+      const auto count =
+          std::min<std::size_t>(window, exchange.request_body.size() - sent);
+      const std::string chunk = exchange.request_body.substr(sent, count);
+      sent += count;
+      if (!upstream.Write(connection.SendData(
+              1, chunk, sent == exchange.request_body.size()))) {
+        *error = "upstream_h2_write_failed";
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!flush_body()) return false;
+  while (!done) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      *error = "upstream_h2_timeout";
+      return false;
+    }
+    if (!upstream.Ready(50)) continue;
+    char data[16384];
+    const int n = upstream.Read(data, sizeof(data));
+    if (n == 0) {
+      *error = "upstream_h2_closed";
+      return false;
+    }
+    if (n < 0) continue;
+    std::vector<H2Event> events;
+    if (!connection.Receive(std::string(data, n), &events, error)) return false;
+    for (const auto& event : events) {
+      if (event.kind == H2EventKind::kSettings) {
+        if (!event.ack && !upstream.Write(connection.SendSettingsAck())) {
+          *error = "upstream_h2_ack_failed";
+          return false;
+        }
+      } else if (event.kind == H2EventKind::kPing) {
+        if (!event.ack) {
+          Frame frame;
+          frame.header.type = FrameType::kPing;
+          frame.header.flags = kFlagAck;
+          frame.payload = event.data;
+          if (!upstream.Write(SerializeFrame(frame))) {
+            *error = "upstream_h2_write_failed";
+            return false;
+          }
+        }
+      } else if (event.kind == H2EventKind::kHeaders && event.stream_id == 1) {
+        http1::ResponseHead head;
+        if (!FromH2Response(event.headers, &head, error)) return false;
+        if (head.status >= 100 && head.status < 200) continue;
+        *response = head;
+        headers_done = true;
+        if (event.end_stream) done = true;
+      } else if (event.kind == H2EventKind::kData && event.stream_id == 1) {
+        *body += event.data;
+        // Never grant credit for the final frame: the peer may already have
+        // closed after END_STREAM and an extra write would look like failure.
+        if (!event.data.empty() && !event.end_stream &&
+            (!upstream.Write(connection.SendWindowUpdate(
+                 0, event.flow_control_bytes)) ||
+             !upstream.Write(connection.SendWindowUpdate(
+                 1, event.flow_control_bytes)))) {
+          *error = "upstream_h2_window_failed";
+          return false;
+        }
+        if (event.end_stream) done = true;
+      } else if (event.kind == H2EventKind::kRstStream &&
+                 event.stream_id == 1) {
+        *error = "upstream_h2_reset";
+        return false;
+      } else if (event.kind == H2EventKind::kGoAway && !done) {
+        *error = "upstream_h2_goaway";
+        return false;
+      }
+    }
+    if (!flush_body()) return false;
+  }
+  if (!headers_done) {
+    *error = "upstream_h2_missing_headers";
+    return false;
+  }
+  if (exchange.method == "HEAD" || response->status == 204 ||
+      response->status == 304) {
+    body->clear();
+  }
+  return true;
+}
 }  // namespace
 ProtocolSession::ProtocolSession(interceptors::InterceptorChain* chain,
                                  ProtocolOptions options,
@@ -366,10 +497,33 @@ bool ProtocolSession::Exchange(
                            url.host, &certificate, &client_cert_error);
   if (url.scheme == "https" &&
       !upstream->StartClientTls(url.host, options_.upstream_ca_pem, error,
-                                false, options_.upstream_ca_directory,
+                                options_.http2, options_.upstream_ca_directory,
                                 matched ? &certificate : nullptr))
     return false;
   ++e->upstream_connections;
+  // ALPN decides the origin framing. An h2-only origin must never receive an
+  // HTTP/1.1 request line on the negotiated connection; origins that select
+  // http/1.1 keep the existing serialization below.
+  if (url.scheme == "https" && upstream->Protocol() == "h2") {
+    http1::ResponseHead response;
+    std::string body;
+    if (!UpstreamH2(*upstream, url.scheme, url.authority, url.path, *e,
+                    &response, &body, error))
+      return false;
+    e->status = response.status;
+    e->response_reason = response.reason;
+    e->response_headers = response.headers;
+    e->response_body = std::move(body);
+    chain->Run(interceptors::Hook::kOnResponse, e);
+    if (e->blocked_response) {
+      e->status = 403;
+      e->response_reason = "Blocked";
+      e->response_body.clear();
+    }
+    completed = true;
+    if (capture_.complete) capture_.complete(*e);
+    return !client || SendResponse(*client, *e);
+  }
   request.method = e->method;
   request.target = url.path;
   // The upstream leg is always HTTP/1.1, whatever the client spoke. Keeping a
@@ -480,6 +634,7 @@ bool ProtocolSession::Tunnel(net::Stream& client, const std::string& host,
   interceptors::Exchange e;
   e.request_id = capture_.next_id ? capture_.next_id() : 1;
   e.method = "CONNECT";
+  e.protocol = tls_upstream ? "TLS tunnel" : "TCP tunnel";
   e.url =
       (tls_upstream ? "tls://" : "tcp://") + host + ":" + std::to_string(port);
   e.status = 200;

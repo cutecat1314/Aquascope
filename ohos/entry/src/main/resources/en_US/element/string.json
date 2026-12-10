@@ -1925,6 +1925,70 @@
       "value": "Copy token"
     },
     {
+      "name": "native_mcp_redact_content",
+      "value": "Protect captured content"
+    },
+    {
+      "name": "native_mcp_redact_hint",
+      "value": "When on, MCP masks sensitive fields and denies raw body/stream reads. Turn off only for an authorized debugging session."
+    },
+    {
+      "name": "native_mcp_loopback_hint",
+      "value": "Listens on 127.0.0.1 only. Keep the token secret; active and destructive tools require confirm:true."
+    },
+    {
+      "name": "native_error_action_unavailable",
+      "value": "This action is unavailable in the current runtime. Return and reopen the tool, then retry."
+    },
+    {
+      "name": "native_error_body_store_unavailable",
+      "value": "Captured body storage is unavailable. Check available storage and restart the session."
+    },
+    {
+      "name": "native_error_clear_unavailable",
+      "value": "The capture session cannot be cleared because the native service is unavailable."
+    },
+    {
+      "name": "native_error_context_unavailable",
+      "value": "The UI context is unavailable. Return to the previous page and reopen it."
+    },
+    {
+      "name": "native_error_favorite_unavailable",
+      "value": "Favorites are unavailable. Return and reopen the page, then retry."
+    },
+    {
+      "name": "native_error_history_unavailable",
+      "value": "History storage is unavailable. Reopen History or restart the app."
+    },
+    {
+      "name": "native_error_index_unavailable",
+      "value": "The capture index is unavailable. Refresh or restart capture."
+    },
+    {
+      "name": "native_error_replay_unavailable",
+      "value": "Replay storage is unavailable. Reopen Replay or restart the app."
+    },
+    {
+      "name": "native_error_route_unavailable",
+      "value": "The requested route is unavailable. Return to the previous page and retry."
+    },
+    {
+      "name": "native_error_rule_service_unavailable",
+      "value": "Rule service is unavailable. Reopen the rule editor or restart the app."
+    },
+    {
+      "name": "native_error_services_unavailable",
+      "value": "System services are not ready. Wait a moment and retry; restart the app if it persists."
+    },
+    {
+      "name": "native_error_spool_directory_unavailable",
+      "value": "Body storage cannot be initialized. Check available disk space and app storage permissions."
+    },
+    {
+      "name": "native_retry_initialize",
+      "value": "Retry initialization"
+    },
+    {
       "name": "native_ws_session",
       "value": "Session messages"
     },

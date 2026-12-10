@@ -1,5 +1,6 @@
 #include "surface.h"
 #include "json_value.h"
+#include "json_helpers.h"
 
 #include <cstdio>
 #include <string>
@@ -136,6 +137,37 @@ void TestRedaction() {
         "mcp redaction hides nested token");
   Check(redacted.find("headers") != std::string::npos,
         "mcp redaction keeps structure");
+  Check(redacted.find("***") != std::string::npos,
+        "mcp redaction uses replacement");
+  auto parsed = aquascope::runtime::Parse(redacted);
+  const auto* headers = parsed.Find("headers");
+  Check(headers != nullptr && headers->IsArray() &&
+            headers->array[0].Find("value")->string_value == "***",
+        "mcp header pair value is redacted without stringifying object");
+  Check(parsed.Find("nested")->Find("cookie")->string_value == "***" &&
+            parsed.Find("items")->array[0].Find("token")->string_value == "***",
+        "mcp recursive redaction preserves nested JSON types");
+  const std::string typed = aquascope::mcp::RedactJsonPayload(
+      "{\"total\":2,\"ok\":true,\"items\":[1,\"two\"],\"url\":\"https://user:pass@example.test/path\"}",
+      {"authorization"});
+  auto typed_doc = aquascope::runtime::Parse(typed);
+  Check(typed_doc.Find("total")->AsInt(0) == 2 &&
+            typed_doc.Find("ok")->AsBool(false) &&
+            typed_doc.Find("items")->array[0].AsInt(0) == 1,
+        "mcp redaction preserves numbers booleans and arrays");
+  Check(typed_doc.Find("url")->string_value.find("user:pass") ==
+            std::string::npos &&
+            typed_doc.Find("url")->string_value.find("***@example.test") !=
+                std::string::npos,
+        "mcp URL userinfo is redacted");
+  const std::string query = aquascope::mcp::RedactJsonPayload(
+      "{\"url\":\"https://example.test/?access_token=query-secret&keep=1\","
+      "\"operations\":[{\"key\":\"Cookie\",\"value\":\"session-secret\"}]}",
+      {"cookie", "token"});
+  Check(query.find("query-secret") == std::string::npos &&
+            query.find("session-secret") == std::string::npos &&
+            query.find("keep=1") != std::string::npos,
+        "mcp query tokens and operation key/value headers are redacted");
   const std::string invalid = aquascope::mcp::RedactJsonPayload(
       "not json", {"authorization"});
   Check(invalid == "not json", "mcp redaction keeps invalid payload");

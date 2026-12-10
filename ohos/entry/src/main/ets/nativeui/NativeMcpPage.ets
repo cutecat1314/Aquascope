@@ -99,6 +99,24 @@ export struct NativeMcpPage {
         }
         ListItem() {
           Column({ space: 6 }) {
+            Row({ space: 12 }) {
+              Text($r('app.string.native_mcp_redact_content')).fontSize(14).fontColor($r('app.color.native_text'))
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.field('redactContent') !== 'false' })
+                .enabled(!this.busy)
+                .onChange((on: boolean) => {
+                  this.setField('redactContent', on ? 'true' : 'false');
+                  this.run('save_protection');
+                })
+            }.width('100%')
+            Text($r('app.string.native_mcp_redact_hint')).fontSize(12).fontColor($r('app.color.native_muted'))
+              .width('100%').maxLines(5)
+            Text($r('app.string.native_mcp_loopback_hint')).fontSize(12).fontColor($r('app.color.native_muted'))
+              .width('100%').maxLines(5)
+          }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
+        }
+        ListItem() {
+          Column({ space: 6 }) {
             Text($r('app.string.native_form_token')).fontSize(12).fontColor($r('app.color.native_muted')).width('100%')
             TextInput({ text: this.field('token') }).type(InputType.Password).fontSize(14).height(44).width('100%')
               .enabled(!this.busy).onChange((next: string) => this.setField('token', next))

@@ -506,7 +506,14 @@ std::string NativeBackend::Editor(const std::string& payload) {
       preferences_.Set("nativeMcp", value);
       settings = preferences_.Find("nativeMcp");
     }
-    if (action == "start" || action == "run" || action == "save") {
+    if (action == "save_protection") {
+      auto value = *settings;
+      const bool redact = text("redactContent", "true") == "true";
+      value.Set("redactContent", Value::Bool(redact));
+      preferences_.Set("nativeMcp", value);
+      SavePreferences();
+      settings = preferences_.Find("nativeMcp");
+    } else if (action == "start" || action == "run" || action == "save") {
       if (mcp_.running()) {
         lock.unlock();
         mcp_.Stop();
@@ -523,6 +530,13 @@ std::string NativeBackend::Editor(const std::string& payload) {
       if (port < 0 || port > 65535)
         throw std::runtime_error("invalid_mcp_port");
       value.Set("port", Value::Integer(port));
+      value.Set("token", Value::String(text("token", Text(value, "token"))));
+      if (const auto* submitted = fields.Find("redactContent"))
+        value.Set("redactContent",
+                  Value::Bool(submitted->AsString("true") == "true"));
+      else if (!value.Find("redactContent"))
+        value.Set("redactContent",
+                  Value::Bool(Boolean(preferences_, "mcpRedactEnabled", true)));
       value.Set("enabled", Value::Bool(true));
       preferences_.Set("nativeMcp", value);
       if (!StartMcp()) throw std::runtime_error("mcp_bind_failed");
@@ -551,11 +565,17 @@ std::string NativeBackend::Editor(const std::string& payload) {
       throw std::runtime_error("unknown_mcp_action");
     Field(&state, "port", std::to_string(Number(*settings, "port", 9127)));
     Field(&state, "token", Text(*settings, "token"), "secret");
+    Field(&state, "redactContent",
+          Boolean(*settings, "redactContent",
+                  Boolean(preferences_, "mcpRedactEnabled", true))
+              ? "true"
+              : "false",
+          "bool");
     state.Set("connected", Value::Bool(mcp_.running()));
     output = mcp_.running()
                  ? "http://127.0.0.1:" + std::to_string(mcp_.port()) + "/mcp"
                  : "stopped";
-    Actions(&state, {"get", "start", "stop", "rotate"});
+    Actions(&state, {"get", "start", "stop", "rotate", "save_protection"});
   } else if (feature == "javascript") {
     if (action == "run") {
       auto result = tools::RunScriptConsole(text("source"), root_);

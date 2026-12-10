@@ -381,6 +381,35 @@ int main(int argc, char** argv) {
                     Text(*tool.Find("inputSchema"), "type") == "object";
       Check(schemas && Text(listed, "id") == "schema",
             "all 43 MCP tools expose input schemas and preserve string ids");
+      const auto unconfirmed = app.CallMcp("send_request",
+          R"({"method":"GET","url":"http://127.0.0.1:1/should-not-send"})");
+      Check(!unconfirmed.ok && unconfirmed.error == "confirmation_required",
+            "production MCP active request requires explicit confirmation");
+      query::RecordSummary protected_summary;
+      protected_summary.record_id = 917263;
+      protected_summary.url = "https://confirmation.invalid/";
+      app.index().Add(protected_summary);
+      const auto unconfirmed_clear = app.CallMcp("clear_session", "{}");
+      Check(!unconfirmed_clear.ok &&
+                unconfirmed_clear.error == "confirmation_required" &&
+                app.index().Find(protected_summary.record_id,
+                                 &protected_summary) ==
+                    query::QueryStatus::kOk,
+            "unconfirmed clear_session does not clear captured records");
+      protected_summary.url = "https://user:pass@confirmation.invalid/";
+      app.index().UpdateIdentity(protected_summary.record_id, "GET",
+                                 protected_summary.url, "HTTP/1.1");
+      const auto protected_detail = app.CallMcp(
+          "get_flow_detail", R"({"recordId":917263})");
+      Check(protected_detail.ok &&
+                protected_detail.result_json.find("user:pass") ==
+                    std::string::npos,
+            "production MCP redacts URL userinfo");
+      const auto protected_body = app.CallMcp(
+          "get_flow_body", R"({"recordId":917263})");
+      Check(!protected_body.ok &&
+                protected_body.error == "raw_content_redacted",
+            "production MCP denies raw body by default");
       auto called = Parse(Rpc(app.mcp_port(), rpc, token).substr(4));
       auto result = called.Find("result");
       Check(Number(called, "id") == 1 && result && result->Find("content") &&
@@ -402,7 +431,7 @@ int main(int argc, char** argv) {
       Check(app.Handle("bindPlatform", "true").ok,
             "native platform controller binds");
       auto operation = std::async(std::launch::async, [&] {
-        return app.CallMcp("set_system_proxy", R"({"enabled":true})");
+        return app.CallMcp("set_system_proxy", R"({"enabled":true,"confirm":true})");
       });
       uint64_t command = 0;
       for (int n = 0; n < 200 && !command; ++n) {
@@ -458,6 +487,9 @@ int main(int argc, char** argv) {
       Check(Get(reopened.port(), "http://reopened.invalid/body") ==
                 "200:fresh-after-restart",
             "new response forwarded after backend restart");
+      Value raw_access = Value::Object();
+      raw_access.Set("redactContent", Value::String("false"));
+      Editor(reopened, "mcp", "save_protection", raw_access);
       query::QueryPage page;
       reopened.index().Query(0, 200, &page);
       bool fresh = false;

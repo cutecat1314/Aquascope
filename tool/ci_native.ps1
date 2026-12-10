@@ -1,6 +1,8 @@
 param(
   [string]$SdkRoot = $env:DEVECO_SDK_HOME,
-  [switch]$HostOnly
+  [switch]$HostOnly,
+  [switch]$Perf,
+  [switch]$PerfCheck
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -54,3 +56,21 @@ if (-not $HostOnly) {
 }
 Write-Output 'Native build and regression checks completed. Evaluating functional completeness.'
 Invoke-Checked python @('tool/audit_coverage.py')
+
+# Performance stays an independent, non-blocking stage unless -PerfCheck is
+# explicit. The first baseline is recorded, never silently retuned.
+if ($Perf -or $PerfCheck) {
+  $perf = @('tool/bench_native.py', '--suite', 'p2', '--iterations', '3',
+            '--out', 'build/perf/ci/host-p2.json')
+  if ($PerfCheck) { $perf += '--check' }
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & python @perf } finally { $ErrorActionPreference = $previous }
+  $perfCode = $LASTEXITCODE
+  if ($PerfCheck -and $perfCode -ne 0) {
+    throw 'Performance baseline check failed'
+  }
+  if (-not $PerfCheck -and $perfCode -ne 0) {
+    Write-Warning 'Performance benchmark failed (non-blocking; rerun with -PerfCheck to gate)'
+  }
+}

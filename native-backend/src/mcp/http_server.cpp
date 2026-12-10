@@ -120,6 +120,11 @@ bool McpHttpServer::Start(const std::string& host, uint16_t port,
   if (running_.load()) {
     return false;
   }
+  if (host != "127.0.0.1") {
+    state_ = ServerState::kFailed;
+    if (error != nullptr) *error = "mcp_loopback_required";
+    return false;
+  }
   state_ = ServerState::kStarting;
   const intptr_t listener = CreateListener(host, port, error);
   if (listener < 0) {

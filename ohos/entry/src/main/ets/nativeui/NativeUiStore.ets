@@ -78,6 +78,7 @@ export class NativeUiStore {
   private static navigating: boolean = false;
   private static uiContext: UIContext | null = null;
   private static timer: number = -1;
+  private static supportRoot: string = '';
 
   static initialize(): void {
     AppStorage.setOrCreate<boolean>('nativeUiReady', false);
@@ -113,15 +114,26 @@ export class NativeUiStore {
 
   static start(supportRoot: string): void {
     NativeUiStore.stopTimer();
+    NativeUiStore.supportRoot = supportRoot;
     NativeUiStore.initialize();
     NativeUiStore.rows.clear();
     NativeUiStore.stack = [];
     NativeUiStore.platformCommand = 0; NativeUiStore.platformBusy = false;
     NativeUiStore.capturePending = false;
-    NativeCore.initialize(supportRoot);
+    if (!NativeCore.initialize(supportRoot)) {
+      const failure = NativeCore.invoke('getSnapshot', '').error;
+      AppStorage.set<string>('nativeUiError', failure.length > 0 ? failure : 'native_not_ready');
+      AppStorage.set<boolean>('nativeUiReady', false);
+      return;
+    }
     if (NativeUiStore.platform !== null) NativeCore.invoke('bindPlatform', 'true');
     NativeUiStore.refresh();
     NativeUiStore.timer = setInterval(() => NativeUiStore.refresh(), 500);
+  }
+
+  /** Retry native initialization after a transient file/service failure. */
+  static retryStart(): void {
+    if (NativeUiStore.supportRoot.length > 0) NativeUiStore.start(NativeUiStore.supportRoot);
   }
 
   static stop(): void {

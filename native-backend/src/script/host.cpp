@@ -8,6 +8,7 @@ extern "C" {
 #include "quickjs.h"
 }
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -43,6 +44,26 @@ bool ResolvePath(HostState* state, const std::string& path, std::string* out) {
       (path.size() > 1 && path[1] == ':') ||
       path.find("..") != std::string::npos) {
     return false;
+  }
+  std::string lowered = path;
+  for (char& ch : lowered) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (ch == '\\') ch = '/';
+  }
+  while (lowered.rfind("./", 0) == 0) lowered.erase(0, 2);
+  // Rules may execute on captured traffic. Never let a script read or modify
+  // the runtime's own credentials/configuration through the convenience File
+  // API, even though those files are under the support root.
+  static const char* kDeniedPrefixes[] = {
+      "ca.key", "ca.pem", "ui_config.json", "mcp-audit.jsonl",
+      "client_certificates/", ".aquascope/", ".native-transactions/",
+      ".native-ownership"};
+  for (const char* denied : kDeniedPrefixes) {
+    const std::string prefix(denied);
+    if (lowered == prefix ||
+        (lowered.rfind(prefix, 0) == 0 && prefix.back() == '/')) {
+      return false;
+    }
   }
   *out = state->root + "/" + path;
   return true;

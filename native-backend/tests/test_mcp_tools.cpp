@@ -128,6 +128,17 @@ void TestDispatch() {
       "get_flow_body",
       "{\"recordId\":1,\"direction\":\"response\",\"offset\":0,\"length\":8}",
       context);
+  Check(!result.ok && result.error == "raw_content_redacted",
+        "mcp raw body denied while content protection is enabled");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_messages", "{\"recordId\":1,\"start\":0,\"count\":10}", context);
+  Check(!result.ok && result.error == "raw_content_redacted",
+        "mcp raw stream frames denied while content protection is enabled");
+  context.redact_content = false;
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body",
+      "{\"recordId\":1,\"direction\":\"response\",\"offset\":0,\"length\":8}",
+      context);
   Check(result.ok && result.result_json.find("cmVzcG9uc2U=") !=
                          std::string::npos,
         "mcp get_flow_body base64");

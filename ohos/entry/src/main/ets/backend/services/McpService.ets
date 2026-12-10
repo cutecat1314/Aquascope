@@ -11,6 +11,7 @@ export interface McpAuthResult {
 export interface McpToolInfo {
   name: string;
   destructive: boolean;
+  confirmationRequired: boolean;
 }
 
 export interface McpRequest {
@@ -59,50 +60,60 @@ interface McpServiceSnapshot {
   token: string;
 }
 
+const CONFIRMATION_REQUIRED = new Set<string>([
+  'clear_session', 'enable_ssl_proxying', 'remove_block', 'remove_breakpoint',
+  'remove_host', 'remove_map_rule', 'remove_rewrite_rule', 'remove_script',
+  'replay_flow', 'send_request', 'set_system_proxy', 'toggle_recording',
+]);
+
+function tool(name: string, destructive: boolean): McpToolInfo {
+  return { name, destructive, confirmationRequired: CONFIRMATION_REQUIRED.has(name) };
+}
+
 const TOOLS: McpToolInfo[] = [
-  { name: 'add_favorite', destructive: false },
-  { name: 'add_host', destructive: false },
-  { name: 'clear_session', destructive: true },
-  { name: 'create_block', destructive: false },
-  { name: 'create_breakpoint', destructive: false },
-  { name: 'create_map_local', destructive: false },
-  { name: 'create_redirect', destructive: false },
-  { name: 'create_rewrite', destructive: false },
-  { name: 'create_script', destructive: false },
-  { name: 'enable_ssl_proxying', destructive: true },
-  { name: 'export_flow_curl', destructive: false },
-  { name: 'generate_code', destructive: false },
-  { name: 'get_certificate_status', destructive: false },
-  { name: 'get_flow_body', destructive: false },
-  { name: 'get_flow_detail', destructive: false },
-  { name: 'get_flow_messages', destructive: false },
-  { name: 'get_proxy_status', destructive: false },
-  { name: 'get_rewrite_detail', destructive: false },
-  { name: 'get_script_detail', destructive: false },
-  { name: 'get_script_template', destructive: false },
-  { name: 'get_ssl_proxying_list', destructive: false },
-  { name: 'list_flows', destructive: false },
-  { name: 'list_histories', destructive: false },
-  { name: 'list_hosts', destructive: false },
-  { name: 'list_rules', destructive: false },
-  { name: 'remove_block', destructive: true },
-  { name: 'remove_breakpoint', destructive: true },
-  { name: 'remove_host', destructive: true },
-  { name: 'remove_map_rule', destructive: true },
-  { name: 'remove_rewrite_rule', destructive: true },
-  { name: 'remove_script', destructive: true },
-  { name: 'replay_flow', destructive: false },
-  { name: 'search_flows', destructive: false },
-  { name: 'send_request', destructive: false },
-  { name: 'set_hosts_enabled', destructive: false },
-  { name: 'set_system_proxy', destructive: true },
-  { name: 'toggle_recording', destructive: true },
-  { name: 'update_block', destructive: false },
-  { name: 'update_breakpoint', destructive: false },
-  { name: 'update_map_local', destructive: false },
-  { name: 'update_redirect', destructive: false },
-  { name: 'update_rewrite', destructive: false },
-  { name: 'update_script', destructive: false },
+  tool('add_favorite', false),
+  tool('add_host', false),
+  tool('clear_session', true),
+  tool('create_block', false),
+  tool('create_breakpoint', false),
+  tool('create_map_local', false),
+  tool('create_redirect', false),
+  tool('create_rewrite', false),
+  tool('create_script', false),
+  tool('enable_ssl_proxying', true),
+  tool('export_flow_curl', false),
+  tool('generate_code', false),
+  tool('get_certificate_status', false),
+  tool('get_flow_body', false),
+  tool('get_flow_detail', false),
+  tool('get_flow_messages', false),
+  tool('get_proxy_status', false),
+  tool('get_rewrite_detail', false),
+  tool('get_script_detail', false),
+  tool('get_script_template', false),
+  tool('get_ssl_proxying_list', false),
+  tool('list_flows', false),
+  tool('list_histories', false),
+  tool('list_hosts', false),
+  tool('list_rules', false),
+  tool('remove_block', true),
+  tool('remove_breakpoint', true),
+  tool('remove_host', true),
+  tool('remove_map_rule', true),
+  tool('remove_rewrite_rule', true),
+  tool('remove_script', true),
+  tool('replay_flow', false),
+  tool('search_flows', false),
+  tool('send_request', false),
+  tool('set_hosts_enabled', false),
+  tool('set_system_proxy', true),
+  tool('toggle_recording', true),
+  tool('update_block', false),
+  tool('update_breakpoint', false),
+  tool('update_map_local', false),
+  tool('update_redirect', false),
+  tool('update_rewrite', false),
+  tool('update_script', false),
 ];
 
 export class McpService {

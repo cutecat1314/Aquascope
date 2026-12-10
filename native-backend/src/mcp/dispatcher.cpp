@@ -165,6 +165,10 @@ McpCallResult GetFlowDetail(const std::string& arguments, McpContext& context) {
 
 McpCallResult GetFlowBody(const std::string& arguments, McpContext& context) {
   McpCallResult result;
+  if (context.redact_content) {
+    result.error = "raw_content_redacted";
+    return result;
+  }
   if (context.index == nullptr || context.bodies == nullptr) {
     result.error = "body_store_unavailable";
     return result;
@@ -199,6 +203,10 @@ McpCallResult GetFlowBody(const std::string& arguments, McpContext& context) {
 McpCallResult GetFlowMessages(const std::string& arguments,
                               McpContext& context) {
   McpCallResult result;
+  if (context.redact_content) {
+    result.error = "raw_content_redacted";
+    return result;
+  }
   if (context.index == nullptr) {
     result.error = "index_unavailable";
     return result;
@@ -291,7 +299,10 @@ McpCallResult SendRequest(const std::string& arguments, const McpContext& contex
   }
   json::Value root = json::Value::Object();
   root.Set("status", json::Value::Integer(outcome.status));
-  root.Set("body", json::Value::String(outcome.body));
+  if (!context.redact_content)
+    root.Set("body", json::Value::String(outcome.body));
+  else
+    root.Set("bodyRedacted", json::Value::Bool(true));
   root.Set("elapsedMs", json::Value::Integer(outcome.elapsed_ms));
   result.ok = true;
   result.result_json = json::Serialize(root);
@@ -314,7 +325,10 @@ McpCallResult ReplayFlow(const std::string& arguments, McpContext& context) {
   }
   json::Value root = json::Value::Object();
   root.Set("status", json::Value::Integer(outcome.status));
-  root.Set("body", json::Value::String(outcome.body));
+  if (!context.redact_content)
+    root.Set("body", json::Value::String(outcome.body));
+  else
+    root.Set("bodyRedacted", json::Value::Bool(true));
   result.ok = true;
   result.result_json = json::Serialize(root);
   return result;

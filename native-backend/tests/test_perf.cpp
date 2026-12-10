@@ -4,12 +4,15 @@
 #include "event_bridge.h"
 #include "json_value.h"
 #include "listener.h"
+#include "upstream.h"
+#include "connection.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <regex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -270,10 +273,99 @@ aquascope::json::Value RunEventBenchmark() {
   return result;
 }
 
+aquascope::json::Value RunRuleBenchmark() {
+  std::vector<std::string> patterns;
+  patterns.reserve(1000);
+  for (int rule = 0; rule < 1000; ++rule)
+    patterns.push_back("api" + std::to_string(rule) + ".bench*.test");
+  std::vector<std::string> hosts;
+  hosts.reserve(200);
+  for (int host = 0; host < 200; ++host)
+    hosts.push_back("api" + std::to_string(host) + ".bench.test");
+
+  const auto wildcard_start = std::chrono::steady_clock::now();
+  int wildcard_matches = 0;
+  for (const auto& host : hosts)
+    for (const auto& pattern : patterns)
+      if (aquascope::net::HostPatternMatches(pattern, host)) ++wildcard_matches;
+  const double wildcard_ms = MsSince(wildcard_start);
+
+  const std::regex pattern(
+      "^https://api[0-9]+\\.bench\\.test/v[0-9]+/items\\?page=[0-9]+$");
+  const auto regex_start = std::chrono::steady_clock::now();
+  int regex_matches = 0;
+  for (int round = 0; round < 10; ++round) {
+    for (int index = 0; index < 2000; ++index) {
+      const std::string url = "https://api" + std::to_string(index % 200) +
+                              ".bench.test/v1/items?page=" +
+                              std::to_string(index);
+      if (std::regex_match(url, pattern)) ++regex_matches;
+    }
+  }
+  const double regex_ms = MsSince(regex_start);
+
+  aquascope::json::Value result = aquascope::json::Value::Object();
+  result.Set("id", aquascope::json::Value::String("P6-PERF-01"));
+  result.Set("wildcardChecks", aquascope::json::Value::Integer(200000));
+  result.Set("regexChecks", aquascope::json::Value::Integer(20000));
+  result.Set("wildcardMatches",
+             aquascope::json::Value::Integer(wildcard_matches));
+  result.Set("regexMatches", aquascope::json::Value::Integer(regex_matches));
+  aquascope::json::Value metrics = aquascope::json::Value::Array();
+  metrics.Push(Metric("wildcard200k", wildcard_ms, "ms"));
+  metrics.Push(Metric("regex20k", regex_ms, "ms"));
+  result.Set("metrics", metrics);
+  result.Set("ok", aquascope::json::Value::Bool(
+                      wildcard_matches > 0 && regex_matches > 0 &&
+                      wildcard_ms < 5000 && regex_ms < 5000));
+  return result;
+}
+
+aquascope::json::Value RunH2Benchmark() {
+  aquascope::http2::H2Connection client(false);
+  aquascope::http2::H2Connection server(true);
+  std::vector<aquascope::http2::H2Event> events;
+  std::string error;
+  std::size_t wire_bytes = 0;
+  std::size_t decoded = 0;
+  const auto start = std::chrono::steady_clock::now();
+  bool ok = true;
+  for (int index = 0; index < 2000 && ok; ++index) {
+    const std::string block = client.SendHeaders(
+        static_cast<uint32_t>(index * 2 + 1),
+        {{":method", "GET"},
+         {":path", "/bench/" + std::to_string(index)},
+         {":scheme", "https"},
+         {":authority", "bench.test"},
+         {"accept", "*/*"}},
+        true);
+    wire_bytes += block.size();
+    events.clear();
+    if (!server.Receive(block, &events, &error)) {
+      ok = false;
+      break;
+    }
+    decoded += events.size();
+  }
+  const double headers_ms = MsSince(start);
+  aquascope::json::Value result = aquascope::json::Value::Object();
+  result.Set("id", aquascope::json::Value::String("P6-PERF-02"));
+  result.Set("streams", aquascope::json::Value::Integer(2000));
+  result.Set("wireBytes",
+             aquascope::json::Value::Integer(static_cast<int64_t>(wire_bytes)));
+  result.Set("decoded",
+             aquascope::json::Value::Integer(static_cast<int64_t>(decoded)));
+  aquascope::json::Value metrics = aquascope::json::Value::Array();
+  metrics.Push(Metric("encodeDecode2000", headers_ms, "ms"));
+  result.Set("metrics", metrics);
+  result.Set("ok", aquascope::json::Value::Bool(
+                      ok && decoded == 2000 && headers_ms < 5000));
+  return result;
+}
+
 }  // namespace
 
-int main(int argc, char** argv) {
-  const char* output = "build/P2-perf.json";
+int main(int argc, char** argv) {  const char* output = "build/P2-perf.json";
   for (int index = 1; index + 1 < argc; ++index) {
     if (std::strcmp(argv[index], "--json") == 0) {
       output = argv[index + 1];
@@ -296,6 +388,8 @@ int main(int argc, char** argv) {
   suite.Push(RunConnectionBenchmark());
   suite.Push(RunBodyBenchmark());
   suite.Push(RunEventBenchmark());
+  suite.Push(RunRuleBenchmark());
+  suite.Push(RunH2Benchmark());
   report.Set("results", suite);
 
   const std::string serialized = aquascope::json::Serialize(report);

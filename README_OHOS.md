@@ -67,4 +67,4 @@ python tool/storage_inventory.py
 
 ## 当前边界
 
-生产实现与主机测试共用源集。此前四项原生接线与 P6 报告保留在 `.codeartsdoer/specs/ohos_native_backend/reports/P6-integration.md`，后续页面和文件链路验证见文档索引。测试数量会随实现更新，当前结果以最新完整门禁日志及功能审计为准；P7 设备矩阵单独记录，不以编译结果代替。
+生产实现与主机测试共用源集。此前四项原生接线与 P6 完整报告仅保留在原始工作区的 `.codeartsdoer/specs/ohos_native_backend/reports/P6-integration.md`，该目录被 Git 忽略、不随仓库分发；可复核的仓库内入口和证据边界见[门禁与审计证据索引](docs/ohos-tracked-verification-evidence.md)。后续页面和文件链路验证见文档索引。测试数量会随实现更新，当前结果以最新完整门禁日志及功能审计为准；P7 设备矩阵单独记录，不以编译结果代替。

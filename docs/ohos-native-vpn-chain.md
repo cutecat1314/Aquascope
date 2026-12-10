@@ -71,7 +71,7 @@ P7 的“浏览器完整路径与正文一致性”原本只有实机一项证�
 - `native-backend/tools/proxy_host.cpp`、`native-backend/CMakeLists.txt`：生产后端宿主进程与构建目标（仅 `BUILD_TESTING`）。
 - `test/ohos_native_vpn_chain_test.cjs`、`test/README.md`：端到端链路用例与说明。
 - `tool/ci_native.ps1`：把新用例纳入门禁。
-- `.codeartsdoer/specs/ohos_native_backend/tasks.md`、`requirements-trace.md`：登记 `P7-CHAIN-01`。
+- 原始工作区 `.codeartsdoer/specs/ohos_native_backend/tasks.md`、`requirements-trace.md`：曾登记 `P7-CHAIN-01`。这两个文件是被 Git 忽略的本机证据，不随仓库分发；可跟踪的验证入口见[门禁与审计证据索引](ohos-tracked-verification-evidence.md)。
 
 ## 复现命令
 

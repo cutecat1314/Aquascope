@@ -1925,6 +1925,70 @@
       "value": "复制令牌"
     },
     {
+      "name": "native_mcp_redact_content",
+      "value": "保护抓包内容"
+    },
+    {
+      "name": "native_mcp_redact_hint",
+      "value": "开启时，MCP 会遮蔽敏感字段并拒绝读取原始正文/流帧。仅在获得授权的调试会话中临时关闭。"
+    },
+    {
+      "name": "native_mcp_loopback_hint",
+      "value": "服务仅监听 127.0.0.1。请妥善保管令牌；主动请求和破坏性工具必须传入 confirm:true。"
+    },
+    {
+      "name": "native_error_action_unavailable",
+      "value": "当前运行时不支持此操作。请返回并重新打开工具后重试。"
+    },
+    {
+      "name": "native_error_body_store_unavailable",
+      "value": "抓包正文存储不可用。请检查可用存储空间并重新开始会话。"
+    },
+    {
+      "name": "native_error_clear_unavailable",
+      "value": "原生服务不可用，暂时无法清空抓包会话。"
+    },
+    {
+      "name": "native_error_context_unavailable",
+      "value": "界面上下文不可用。请返回上一页后重新打开。"
+    },
+    {
+      "name": "native_error_favorite_unavailable",
+      "value": "收藏服务不可用。请返回并重新打开页面后重试。"
+    },
+    {
+      "name": "native_error_history_unavailable",
+      "value": "历史记录存储不可用。请重新打开历史页或重启应用。"
+    },
+    {
+      "name": "native_error_index_unavailable",
+      "value": "抓包索引不可用。请刷新或重新开始抓包。"
+    },
+    {
+      "name": "native_error_replay_unavailable",
+      "value": "重放记录不可用。请重新打开重放页或重启应用。"
+    },
+    {
+      "name": "native_error_route_unavailable",
+      "value": "目标页面路由不可用。请返回上一页后重试。"
+    },
+    {
+      "name": "native_error_rule_service_unavailable",
+      "value": "规则服务不可用。请重新打开规则编辑器或重启应用。"
+    },
+    {
+      "name": "native_error_services_unavailable",
+      "value": "系统服务尚未就绪。请稍候重试；若持续失败，请重启应用。"
+    },
+    {
+      "name": "native_error_spool_directory_unavailable",
+      "value": "正文存储目录无法初始化。请检查可用磁盘空间和应用存储权限。"
+    },
+    {
+      "name": "native_retry_initialize",
+      "value": "重试初始化"
+    },
+    {
       "name": "native_ws_session",
       "value": "会话消息"
     },

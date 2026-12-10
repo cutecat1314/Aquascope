@@ -734,13 +734,41 @@ void NativeBackend::SyncMcpRules() {
 }
 mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
                                           const std::string& arguments) {
+  json::Value parsed_arguments;
+  if (!json::Parse(arguments.empty() ? "{}" : arguments, &parsed_arguments).ok)
+    parsed_arguments = json::Value::Object();
+  const bool needs_confirmation = mcp::ToolRequiresConfirmation(name);
+  if (needs_confirmation &&
+      !Boolean(parsed_arguments, "confirm", false)) {
+    mcp::McpCallResult confirmation;
+    confirmation.ok = false;
+    confirmation.error = "confirmation_required";
+    return confirmation;
+  }
+  const auto* mcp_preferences = preferences_.Find("nativeMcp");
+  mcp_context_.redact_content =
+      mcp_preferences != nullptr
+          ? Boolean(*mcp_preferences, "redactContent",
+                    Boolean(preferences_, "mcpRedactEnabled", true))
+          : Boolean(preferences_, "mcpRedactEnabled", true);
+  auto protect_result = [this](mcp::McpCallResult result) {
+    if (result.ok && mcp_context_.redact_content) {
+      static const std::vector<std::string> kSensitiveKeys = {
+          "authorization", "cookie", "set-cookie", "proxy-authorization",
+          "x-api-key", "api-key", "apikey", "token", "access_token",
+          "refresh_token", "secret", "password", "private_key"};
+      result.result_json =
+          mcp::RedactJsonPayload(result.result_json, kSensitiveKeys);
+    }
+    return result;
+  };
   if (name == "toggle_recording" || name == "set_system_proxy" ||
       name == "send_request" || name == "replay_flow" ||
       name == "get_proxy_status" || name == "list_flows" ||
       name == "search_flows" || name == "get_flow_detail" ||
       name == "get_flow_body" || name == "get_flow_messages" ||
       name == "generate_code")
-    return mcp::DispatchTool(name, arguments, mcp_context_);
+    return protect_result(mcp::DispatchTool(name, arguments, mcp_context_));
   std::lock_guard<std::recursive_mutex> lock(control_);
   if (closed_.load()) {
     mcp::McpCallResult result;
@@ -781,7 +809,7 @@ mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
       result.error = error;
     }
   }
-  return result;
+  return protect_result(result);
 }
 void NativeBackend::SavePreferences() {
   if (closed_.load()) throw std::runtime_error("runtime_closed");
@@ -807,7 +835,11 @@ bool NativeBackend::StartMcp() {
   auth.required = true;
   auth.token = Text(*settings, "token");
   std::string error;
-  return mcp_.Start("0.0.0.0",
+  // The MCP API exposes captured bodies and mutation tools. Ignore legacy
+  // preferences that requested all interfaces: only the device loopback is a
+  // supported trust boundary. Remote access requires an explicit, separately
+  // hardened tunnel rather than binding to every Wi-Fi/VPN interface.
+  return mcp_.Start("127.0.0.1",
                     static_cast<uint16_t>(Number(*settings, "port", 9127)),
                     auth, &mcp_context_, &error);
 }

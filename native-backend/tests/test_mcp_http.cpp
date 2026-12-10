@@ -54,6 +54,9 @@ void TestServer() {
   auth.token = "0123456789abcdef0123456789abcdef01234567";
   aquascope::mcp::McpHttpServer server;
   std::string error;
+  Check(!server.Start("0.0.0.0", 0, auth, &context, &error) &&
+            error == "mcp_loopback_required",
+        "mcp server refuses non-loopback bind");
   Check(server.Start("127.0.0.1", 0, auth, &context, &error),
         "mcp http server starts");
   Check(server.port() != 0, "mcp http bound port");

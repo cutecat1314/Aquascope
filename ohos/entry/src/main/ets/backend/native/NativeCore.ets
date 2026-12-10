@@ -63,14 +63,15 @@ export class NativeCore {
   }
 
   static shutdown(): void {
-    if (!NativeCore.ready) {
-      return;
-    }
-    try {
-      core.shutdown();
-    } catch (error) {
+    if (NativeCore.ready) {
+      try {
+        core.shutdown();
+      } catch (error) {
+      }
     }
     NativeCore.ready = false;
+    // Clear a failed initialization diagnostic too, otherwise the next retry
+    // can observe the previous failure before initialize() updates it.
     NativeCore.initializationError = '';
   }
 }

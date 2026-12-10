@@ -1,85 +1,90 @@
 ﻿# Aquascope MCP Skill
 
-Aquascope's MCP service exposes captured traffic to AI assistants (Claude Code, Cursor, Codex, Gemini CLI, etc.), so agents can analyze flows, create/edit debugging rules, and replay requests. This skill teaches agents how to use those tools correctly.
+Aquascope's MCP service exposes captured traffic and debugging-rule operations to AI assistants. This skill describes the **current HarmonyOS native backend** (`native-backend/src/mcp/`, `native-backend/src/runtime/native_backend.cpp` and `native-backend/src/runtime/editor.cpp`). Do not assume behavior from older desktop releases.
 
 ## Connection
 
-- **HTTP** (the user-facing transport): the desktop app listens on `http://127.0.0.1:9127/mcp` (loopback, no auth). Register it with e.g. `claude mcp add aquascope_desktop -s user --transport http "http://127.0.0.1:9127/mcp"`. If port 9127 is already in use the app picks a random free port — use the URL shown in the settings panel rather than hand-copying. No extra bridge process is started, so launching the AI client does not launch Aquascope.
+- **HTTP endpoint**: while MCP is running, the MCP feature displays `http://127.0.0.1:<port>/mcp`. The default configurable port is **9127**. A port value of `0` asks the operating system for an ephemeral port; the displayed running port is then authoritative.
+- **Bind address and authentication boundary**: `NativeBackend::StartMcp()` and `McpHttpServer::Start()` now permit only `127.0.0.1`; legacy `mcpBindAddress`/`0.0.0.0` preferences cannot expand the bind address. Bearer authentication with the persisted `nativeMcp.token` remains mandatory. A remote AI client must use a separately hardened, authenticated loopback forward/tunnel; do not expose the port through a general LAN proxy.
+- **Port conflicts**: a fixed port conflict causes `mcp_bind_failed`; the backend does **not** automatically try another fixed port. Use the port shown in the app or choose another free port. If port `0` was configured, restarting can obtain a different ephemeral port.
+- Configure/start/stop MCP in the app's MCP feature. The token can be viewed or rotated there. Clients must send `Authorization: Bearer <token>`; failed authentication is rate-limited after repeated failures. No extra bridge process is started.
 
-Prerequisites: desktop Aquascope is running and the MCP service is enabled. By default tools read the **live capture buffer** (already-captured traffic — ask the user to trigger the request first), but they can also read **saved history sessions** (the History tab): call `list_histories`, then pass `history_id`. The proxy itself does not need to be capturing to analyze a saved session.
+Example client registration (supply the token through your client's secret/environment mechanism; never paste it into a shared file):
+
+```sh
+claude mcp add aquascope_native -s user --transport http \
+  --header "Authorization: Bearer $AQUASCOPE_MCP_TOKEN" \
+  "http://127.0.0.1:9127/mcp"
+```
+
+The loopback URL above works only when the AI client can reach the device's loopback namespace (for example, client and proxy runtime on the same host or an explicitly forwarded port). For a remote client, use the actual reachable address only after reviewing the bind/auth boundary above.
+
+Prerequisites: Aquascope is running and MCP is enabled. Flow tools read the current in-memory capture index. `list_histories` lists persisted history archives, but the current MCP flow tools **do not accept `history_id`/`historyId` and do not read a selected archive**. Ask the user to trigger the request again if it is absent from the current index.
 
 ## Tool surface
 
-The service always exposes the full tool set (like Proxyman — there is no read-only mode):
+The service currently exposes **43 tools** and no separate read-only role. Tool metadata includes `destructive` and `confirmationRequired`. Production calls to remove/disable rules or hosts, change recording/system-proxy/SSL state, clear the session, send a new request, or replay a flow must include **`"confirm":true`** in their arguments; otherwise they fail with `confirmation_required`. This is an explicit tool-call gate, **not a human approval dialog**: the assistant must still obtain the user's authorization before setting `confirm:true`. Rule create/update operations do not require this flag.
 
-- **Read-only tools**: `get_proxy_status`, `list_histories`, `list_flows`, `search_flows`, `get_flow_detail`, `get_flow_body`, `get_flow_messages`, `get_ssl_proxying_list`, `export_flow_curl`.
-- **Write tools**: rule writes (breakpoint / block / map-local / rewrite / script), host filter, replay, system proxy, favorites, clear session, code generation.
+- **Read/query**: `get_proxy_status`, `list_rules`, `get_rewrite_detail`, `get_script_detail`, `get_script_template`, `list_hosts`, `list_flows`, `search_flows`, `get_flow_detail`, `get_flow_body`, `get_flow_messages`, `list_histories`, `get_ssl_proxying_list`, `get_certificate_status`, `export_flow_curl`, `generate_code`.
+- **Rules and state writes**: breakpoint/block/map-local/rewrite/script create/update/remove, host filters, replay/send request, favorites, `toggle_recording`, `set_system_proxy`, `enable_ssl_proxying`, and `clear_session`.
 
-Confirm reachability with `get_proxy_status` first; then get the rule index from `list_rules` (every `remove_*` / `update_*` tool takes `index`).
+Call `get_proxy_status` first for reachability. Rule indices are zero-based within each category's `rules` array; get them from `list_rules` before `update_*` or `remove_*`.
 
-## Recommended workflow
+## Recommended workflow and current limits
 
-1. **Overview**: `list_flows(limit: 20)` for the latest traffic; for aggregates (host/method/status) pull a batch once and count locally — don't call `get_flow_detail` per flow.
-   - **Saved history**: to analyze an earlier session, call `list_histories` to get its `id`, then pass `history_id` to `list_flows` / `search_flows` / `get_flow_detail` / `get_flow_body` / `export_flow_curl` / `replay_flow` / `generate_code`. The same flow `id` is used; `history_id` only selects the session. WebSocket frames are not saved in history (`get_flow_messages` returns `available:false`).
-2. **Locate**:
-   - Filter by URL/host/method/status: `list_flows(host:, method:, keyword:, status_from:, status_to:)` (`keyword` matches the full URL; `host` is a substring).
-   - **Search inside bodies**: `search_flows(keyword: "error 500")` — only searches bodies; binary and >2MB bodies are skipped.
-3. **Drill in**: `get_flow_detail(id:)` for headers (redacted by default) + a truncated body preview; page large bodies with `get_flow_body(id:, side:, offset:, limit:)`; WebSocket frames via `get_flow_messages`.
-4. **Reproduce / change**:
-   - Get the index with `list_rules`; `update_*` only changes the fields you pass, `remove_*` deletes, `create_*` adds.
-   - Debug a single request: `replay_flow(id:)` to replay; `send_request(curl:)` to fire a new one.
-   - Export code: `export_flow_curl(id:)` / `generate_code(id:, language:)` (curl/fetch/python).
-5. **Clean up**: disable or delete temporary rules you created, so they don't affect real traffic.
+1. **List current flows**: `list_flows` currently ignores filtering/paging arguments in its dispatcher and returns up to **200** newest summaries plus `total`. It does not accept a `history_id`.
+   - `list_histories` supports `offset` and `limit` (default 50) and returns archive `name`, `path`, `requestLength`, `fileSize`, `createTime` and index `generation`. This is metadata only; there is no MCP operation to open one of those archives by history id.
+2. **Locate**: `search_flows` searches **URLs only** among the same current-index batch of up to 200 records. Use `query` (not `keyword`), `offset`, `limit` and optional `nowMs`. It does not search request/response bodies, headers, or saved history archives. `list_flows` likewise does not implement the older host/method/status filter arguments.
+3. **Drill in**: `get_flow_detail` requires numeric `recordId` and currently returns the flow summary (method, URL, status, byte counts, timestamps and body ids), not a full header/body detail view. With the default **Protect captured content** enabled, `get_flow_body` and `get_flow_messages` fail with `raw_content_redacted`; `send_request` and `replay_flow` return status plus `bodyRedacted:true` instead of response bodies. If the user explicitly disables that protection in the MCP page:
+   - `get_flow_body` accepts `recordId`, `direction` (`request` or `response`, default `response`), `offset` and `length`;
+   - default page length is 4096 bytes and maximum is 65536;
+   - result is **base64-encoded raw stored bytes**, even for binary content, so the caller must not log or persist it carelessly.
+   - `get_flow_messages` reads in-memory stream frames with `recordId`, `start` and `count` (default 50). Frames may become unavailable after the record is released or the runtime restarts; this is not a saved-history reader.
+4. **Reproduce/change**:
+   - `replay_flow` takes `replayId` from the replay manager, **not** a capture `recordId` and requires `confirm:true`. `send_request` also requires `confirm:true`; it accepts `method`, `url`, `body` and a `headers` array of `{name,value}` and returns status, elapsed milliseconds and either body text (protection off) or `bodyRedacted:true`.
+   - `export_flow_curl` and `generate_code` accept numeric `id`, but the current implementations include only method and URL; they do not reconstruct the captured headers/body. `generate_code` supports `curl`, `fetch` and `python`.
+5. **Clean up**: disable or delete only the temporary rules you created. Record their indices and previous enabled state first; deleting an earlier index shifts subsequent indices.
 
-## Rewrite rules — the most used feature
+## Rewrite rules
 
-Rewrite (重写) is Aquascope's primary debugging rule type. MCP exposes it through generic tools plus the redirect helpers:
+Rewrite is exposed through generic tools plus redirect helpers:
 
-- **List / detail**: `list_rules` → `rewrites` category for indices; `get_rewrite_detail(index)` returns the full rule (type, url, enabled, method) and its operations.
-- **Create**: `create_rewrite(url, type?, name?, method?, enabled?, operations)` — `type` ∈ `requestUpdate` / `responseUpdate` / `requestReplace` / `responseReplace` (omit to infer from the ops). `operations` is a list; each op has `op` plus fields:
-  - header / body edits: `addHeader`, `updateHeader`, `removeHeader`, `updateBody` → fields `key`, `value`, `use_regex`
-  - query params (request only): `addQueryParam`, `updateQueryParam`, `removeQueryParam` → `key`, `value`, `use_regex`
-  - full replace: `replaceRequestLine` (`method`, `path`, `query`); `replaceRequestHeader` / `replaceResponseHeader` (`headers`); `replaceRequestBody` / `replaceResponseBody` (`body`, `body_type`); `replaceResponseStatus` (`status_code`)
-- **Update**: `update_rewrite(index, url?, name?, method?, enabled?, operations?)` — passing `operations` replaces the whole list.
-- **Redirect** (map remote): `create_redirect(url, target_url)` / `update_redirect(index, ...)`.
-- **Remove / toggle**: `remove_rewrite_rule(index)` deletes a rule; `remove_rewrite_rule(enabled: false)` disables rewriting globally.
+- `list_rules` returns `rewrites` as `{enabled, rules:[...]}`. Each summary contains its index. `get_rewrite_detail(index)` returns `url`, `type`, `enabled`, optional `method`, and the stored `operations` array (persisted internally as `items`).
+- `create_rewrite(url, type?, name?, method?, enabled?, operations)` passes the operation objects into the rule. The interceptor accepts an operation type in either `type` or `op`, and operation fields either directly or under `values`; see `native-backend/src/interceptors/rewrite.cpp`.
+- The backend does **not** infer a missing rule `type` from operations. Supply `requestUpdate`, `responseUpdate`, `requestReplace`, `responseReplace`, or `redirect` as supported by the app schema.
+- `update_rewrite(index, ...)` currently updates only `url`, `name`, `method`, `enabled` and `target_url`. It does **not** replace `type` or the whole operations array, despite older documentation claiming that passing `operations` replaces all operations. To replace operations, remove the old rule and create the replacement, after confirming with the user.
+- `create_redirect(url, target_url)` creates a rewrite containing a redirect operation. `update_redirect(index, target_url)` updates matching redirect operations only.
+- `remove_rewrite_rule(index)` deletes one rule; `remove_rewrite_rule(enabled:false)` disables the rewrite category globally when `index` is absent.
 
-Type constraints: one rule = one type. `requestUpdate` may combine header + body + query ops; `responseUpdate` only header/body ops; `requestReplace` / `responseReplace` only their replace ops. Don't mix request and response ops in one rule — create two rules.
-
-Common patterns:
-- "Make X point to Y" → `create_redirect` / `update_redirect` with a `target_url`.
-- "Inject a debug header / edit a body value" → `create_rewrite` with `addHeader` / `updateBody`, verify with `replay_flow`.
+Operation families include header edits, body replacement, URL/query edits, request-line replacement and response-status replacement. Request-side and response-side operations must match the selected rule type. Preserve the application's wildcard semantics (`*` expansion and escaped `?`) when constructing URLs; do not replace them with arbitrary regular-expression escaping unless the specific operation explicitly uses regex mode.
 
 ## Scripts
 
-Aquascope lets you run JavaScript on matching request/response:
-
-- Read a script before editing it: `get_script_detail(index)` returns name, urls, enabled, remoteUrl and the full JS body; `list_rules` → `scripts` gives the indices.
-- Create: `create_script(urls, name?, script?, remote_url?, enabled?)` — omit `script` to use the starter template; `get_script_template` returns it.
-- Update: `update_script(index, urls?, script?, name?, enabled?, remote_url?)` — only the fields you pass change.
-- Remove / toggle: `remove_script(index)` or `remove_script(enabled: false)`.
-
-Remote scripts (`remote_url`) are fetched from a URL at runtime; `get_script_detail` returns the fetched/cached body.
+- `get_script_detail(index)` returns `name`, `urls`, `enabled`, `remoteUrl` and the stored `script` text. It does **not** fetch a remote URL or prove that the displayed script is the latest remote content.
+- `list_rules` → `scripts` provides indices and summaries.
+- `create_script(urls, name?, script?, remote_url?, enabled?)` accepts `urls` as either an array or comma-separated string. If `script` is omitted, the current backend stores an empty string rather than inserting the starter template; call `get_script_template` first if needed.
+- `update_script(index, urls?, script?, name?, enabled?, remote_url?)` updates only supplied fields. `remove_script(index)` deletes one rule; `remove_script(enabled:false)` disables the script category.
+- `remote_url` (serialized as `remoteUrl`) is persisted and returned by `get_script_detail`, but the current native rule engine does **not** fetch, cache or refresh it. Execution uses local `script` text or `scriptPath`; do not describe `remote_url` as a working update mechanism.
+- The script `File` API is restricted to relative paths under the support root and denies runtime preferences, CA/client-certificate key locations and transaction/MCP-audit files. `fetch` remains available and uses the shared HTTP client, so this is not a complete egress/SSRF sandbox. QuickJS has memory, stack and execution-time limits; captured history/body files and network access still require least-privilege handling.
 
 ## Host filter
 
-Control which hosts are captured:
+- `list_hosts` returns whitelist/blacklist patterns and enabled state.
+- `add_host(list, pattern)` and `remove_host(list, pattern)` use `list: "whitelist" | "blacklist"`; `set_hosts_enabled(list, enabled)` toggles one list.
+- Patterns use the application's wildcard matching, for example `*.example.com`. Duplicate additions return `host_exists`.
 
-- `list_hosts` — patterns + enabled state for whitelist/blacklist.
-- `add_host(list: whitelist|blacklist, pattern)` / `remove_host(list, pattern)` — `*` is a wildcard, e.g. `*.example.com`.
-- `set_hosts_enabled(list, enabled)`.
+## Privacy & security — current implementation
 
-Semantics: when the whitelist is enabled, only whitelisted hosts are captured; when the blacklist is enabled, blacklisted hosts are skipped.
+- **Structured MCP output**: while content protection is enabled (the default), the native production path recursively masks keys ending in `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`/`api-key`, `token`, `secret`, `password` and `private_key`, including `{name,value}` header pairs. URL userinfo in any JSON string is also masked. JSON numbers, booleans, arrays and nested objects retain their types.
+- **Raw content**: body/frame reads are denied by default and active-request/replay bodies are omitted. This does not prove that arbitrary secrets inside URLs, rule values, scripts or tool errors can always be recognized. With protection disabled, the authorized MCP client can read raw stored bytes again.
+- **HAR/history headers**: the real `WriteHarRecord` path applies a default Authorization/Cookie/Set-Cookie/Proxy-Authorization/X-Api-Key policy. It does not classify or replace arbitrary secrets inside base64 bodies, and other export formats or direct body-file copies are not automatically scrubbed.
+- History, favorites, body stores and raw MQTT/WebSocket records can retain credentials or private content at rest. Treat every captured value as sensitive. Do not ask users to disable protections or paste production secrets into shared logs. Prefer summaries and avoid reading body pages unless the user explicitly authorizes it.
+- `clear_session` is destructive and requires `{"confirm":true}`. Confirm with the user before calling it. It clears the current capture index/session through `AppServices::Clear`; it does **not** delete saved history archives or body files as a general-purpose history eraser.
+- MCP audit records contain timestamp, tool name, success and destructive flag; they do not intentionally contain arguments, but tool errors from downstream storage should still be treated as potentially sensitive during future hardening.
 
-## Privacy & security
+## Known boundaries
 
-- Redaction is on by default for `Authorization` / `Cookie` / `Set-Cookie`. Do **not** talk users into disabling redaction to grab production secrets — if a value is truly needed, have the user confirm it in the Aquascope UI.
-- Binary bodies return only `mimeType/size/sha256`, never inline content.
-- `clear_session` is destructive — confirm with the user before calling.
-
-## Boundaries
-
-- MCP operates only on rules Aquascope supports: breakpoints, blocks, map-local, rewrites/redirects, JS scripts. Don't invent anything.
-- The **live** capture buffer keeps the most recent 1000 flows; older ones are dropped. If `get_flow_detail` on the live buffer returns `Flow not found`, either ask the user to re-trigger the request or look in `list_histories` — captured sessions are persisted and do not expire that way.
-- `history_id` is a stable id (the session's filename timestamp), not a list index. The in-memory history cache is a small LRU: evicted sessions are re-read from disk automatically, so a flow "not found" from history only happens if the session file itself was deleted.
-- Tool results are JSON text — `jsonDecode` before reading fields.
+- The live capture index has **no 1000-flow cap** in `query::CaptureIndex`: `order_` and `records_` grow until explicit clear or process/runtime teardown. Query windows are capped at 200 for summaries and 32 by default for ordinary index pages, but that is not an eviction limit. Unbounded live memory is a known risk.
+- There is no history-id flow selection or small history-session LRU in the current MCP path. `list_histories` reloads `histories.json`; history archives remain on disk, but their contents are not exposed through `list_flows`/`get_flow_detail`/`get_flow_body` by `history_id`.
+- h2c prior-knowledge traffic through CONNECT is transparently relayed and may appear only as one opaque CONNECT record; TLS HTTP/2 has per-stream parsing. This is a protocol boundary, not a request to invent per-stream h2c results.
+- Tool results are JSON text inside MCP content; decode the response envelope and the nested `text` value before reading fields.

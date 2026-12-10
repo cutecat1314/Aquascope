@@ -24,10 +24,7 @@
 .buildlog/
 .history
 .svn/
-.swiftpm/
 .mimocode/
-migrate_working_dir/
-Podfile.lock
 # IntelliJ related
 *.iml
 *.ipr
@@ -35,41 +32,22 @@ Podfile.lock
 .idea/
 docs/appstore/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.packages
-.pub-cache/
-.pub/
-/build/
+# VS Code local workspace state. Remove this line only if the team explicitly
+# decides to share launch/task configuration.
 .vscode/
-.fvm/
 
-# Symbolication related
-app.*.symbols
+# Host and release build output. **/build/ covers module builds; /build/ also
+# anchors the shared host/CI/device evidence directory at the repository root.
+/build/
 
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-l10n_errors.txt
-pubspec.lock
-# Release artifacts live in dist/ on purpose: the publish workflow uploads them.
+# Release artifacts live in dist/ on purpose: the publish workflow checks out
+# and verifies the staged release assets from the tagged commit.
 /dist/*
 !/dist/unsigned/
+
 .claude/
 # Local agent/IDE state (not project source)
 /.workbuddy-ai/
+/.workbuddy/
 /.codeartsdoer/
+/.trae/

@@ -78,6 +78,39 @@ test('native initialization fails closed and shutdown disables dispatch', async 
   assert.equal(f.core.invoke('getSnapshot', '').error, 'native_not_initialized');
   assert.equal(f.calls.filter(call => call[0] === 'shutdown').length, 1);
 });
+test('failed native startup stops polling and retryStart recovers without duplicating state', async () => {
+  const f = setup();
+  f.core.shutdown();
+  let ready = false;
+  f.native.initialize = (root) => {
+    f.calls.push(['initialize-attempt', root]);
+    return JSON.stringify(ready ? { ok: true } : { ok: false, error: 'spool_directory_unavailable' });
+  };
+  const intervals = [];
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  global.setInterval = (callback, delay) => { intervals.push({ callback, delay, cleared: false }); return intervals.length; };
+  global.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; };
+  try {
+    f.ui.start('/sandbox-retry');
+    assert.equal(f.storage.get('nativeUiReady'), false);
+    assert.equal(f.storage.get('nativeUiError'), 'spool_directory_unavailable');
+    assert.equal(intervals.length, 0, 'failed initialization must not poll');
+    ready = true;
+    f.ui.retryStart();
+    assert.equal(f.core.available(), true);
+    assert.equal(intervals.length, 1, 'successful retry starts exactly one polling timer');
+    assert.equal(intervals[0].cleared, false);
+    f.ui.retryStart();
+    assert.equal(intervals[0].cleared, true, 'restart clears the previous timer');
+    assert.equal(intervals.length, 2);
+    f.ui.stop();
+  } finally {
+    global.setInterval = originalSetInterval;
+    global.clearInterval = originalClearInterval;
+  }
+});
+
 test('native commands preserve the typed payload contract', async () => {
   const f = setup(); f.core.initialize('/sandbox');
   for (const value of [true, false]) await f.ui.invoke('setCapture', value);

@@ -1,5 +1,6 @@
 #include "surface.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <random>
@@ -77,11 +78,13 @@ std::string ToolListBody(const json::Value& id) {
     json::Value item = json::Value::Object();
     item.Set("name", json::Value::String(tool.name));
     item.Set("description", json::Value::String(tool.name));
+    item.Set("confirmationRequired",
+             json::Value::Bool(ToolRequiresConfirmation(tool.name)));
     auto schema=json::Value::Object();schema.Set("type",json::Value::String("object"));
     auto properties=json::Value::Object();
     for(const auto* name:{"url","method","body","name","type","replacement","pattern","query","target_url","script","token","file","language","direction","list","remoteUrl"}){auto field=json::Value::Object();field.Set("type",json::Value::String("string"));properties.Set(name,field);}
     for(const auto* name:{"id","recordId","index","limit","length","offset","start","count","nowMs","status_code","replayId"}){auto field=json::Value::Object();field.Set("type",json::Value::String("integer"));properties.Set(name,field);}
-    for(const auto* name:{"enabled","interceptRequest","interceptResponse","use_regex"}){auto field=json::Value::Object();field.Set("type",json::Value::String("boolean"));properties.Set(name,field);}
+    for(const auto* name:{"enabled","interceptRequest","interceptResponse","use_regex","confirm"}){auto field=json::Value::Object();field.Set("type",json::Value::String("boolean"));properties.Set(name,field);}
     for(const auto* name:{"headers","operations","urls","patterns"})properties.Set(name,json::Value::Object());
     schema.Set("properties",properties);schema.Set("additionalProperties",json::Value::Bool(true));item.Set("inputSchema",schema);
     tools.Push(item);
@@ -110,52 +113,108 @@ std::string ToolCallBody(const json::Value& id, const std::string& name) {
   return json::Serialize(response);
 }
 
-std::string RedactValue(const json::Value& value,
-                        const std::vector<std::string>& sensitive) {
-  const auto is_sensitive = [&sensitive](const std::string& name) {
-    std::string lowered = name;
-    for (char& ch : lowered) {
-      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+std::string LowerKey(const std::string& name) {
+  std::string lowered = name;
+  for (char& ch : lowered) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  return lowered;
+}
+
+bool IsSensitiveKey(const std::string& name,
+                    const std::vector<std::string>& sensitive) {
+  std::string lowered;
+  for (char ch : LowerKey(name)) {
+    if (ch != '_' && ch != '-') lowered.push_back(ch);
+  }
+  for (const auto& key : sensitive) {
+    std::string candidate;
+    for (char ch : LowerKey(key)) {
+      if (ch != '_' && ch != '-') candidate.push_back(ch);
     }
-    for (const auto& key : sensitive) {
-      if (key == lowered) {
-        return true;
+    if (!candidate.empty() && lowered.size() >= candidate.size() &&
+        lowered.compare(lowered.size() - candidate.size(), candidate.size(),
+                        candidate) == 0)
+      return true;
+  }
+  return false;
+}
+
+std::string RedactUrlUserInfo(const std::string& text) {
+  std::string output = text;
+  static const std::vector<std::string> kQueryKeys = {
+      "access_token", "refresh_token", "token", "api_key", "apikey",
+      "password", "secret", "signature"};
+  for (const auto& key : kQueryKeys) {
+    std::size_t position = 0;
+    while ((position = output.find(key + "=", position)) !=
+           std::string::npos) {
+      const bool boundary =
+          position == 0 || output[position - 1] == '?' ||
+          output[position - 1] == '&';
+      const std::size_t value_start = position + key.size() + 1;
+      std::size_t value_end = output.find_first_of("&#\"' ", value_start);
+      if (boundary && value_end != std::string::npos) {
+        output.replace(value_start, value_end - value_start, "***");
+        position = value_start + 3;
+      } else if (boundary) {
+        output.replace(value_start, std::string::npos, "***");
+        break;
+      } else {
+        position = value_start;
       }
     }
-    return false;
-  };
+  }
+  std::size_t search_from = 0;
+  while (true) {
+    const std::size_t scheme = output.find("://", search_from);
+    if (scheme == std::string::npos) break;
+    const std::size_t authority_start = scheme + 3;
+    std::size_t authority_end = output.find_first_of("/?#", authority_start);
+    if (authority_end == std::string::npos) authority_end = output.size();
+    const std::size_t at = output.find('@', authority_start);
+    if (at == std::string::npos || at >= authority_end) {
+      search_from = authority_start;
+      continue;
+    }
+    output.replace(authority_start, at - authority_start, "***");
+    search_from = authority_start + 4;
+  }
+  return output;
+}
+
+json::Value RedactValue(const json::Value& value,
+                        const std::vector<std::string>& sensitive) {
   if (value.IsObject()) {
     const json::Value* name = value.Find("name");
+    if (name == nullptr || !name->IsString()) name = value.Find("key");
     const json::Value* field_value = value.Find("value");
     if (name != nullptr && name->IsString() && field_value != nullptr &&
-        field_value->IsString() && is_sensitive(name->string_value)) {
+        IsSensitiveKey(name->string_value, sensitive)) {
       json::Value copy = value;
       copy.Set("value", json::Value::String("***"));
-      return json::Serialize(copy);
+      return copy;
     }
     json::Value object = json::Value::Object();
     for (const auto& entry : value.object) {
-      object.Set(entry.first,
-                 is_sensitive(entry.first)
-                     ? json::Value::String("***")
-                     : json::Value::String(RedactValue(entry.second, sensitive)));
+      if (IsSensitiveKey(entry.first, sensitive)) {
+        object.Set(entry.first, json::Value::String("***"));
+      } else if (entry.second.IsString()) {
+        object.Set(entry.first,
+                   json::Value::String(
+                       RedactUrlUserInfo(entry.second.string_value)));
+      } else {
+        object.Set(entry.first, RedactValue(entry.second, sensitive));
+      }
     }
-    return json::Serialize(object);
+    return object;
   }
   if (value.IsArray()) {
     json::Value array = json::Value::Array();
-    for (const auto& item : value.array) {
-      json::Value parsed;
-      const std::string text = RedactValue(item, sensitive);
-      if (json::Parse(text, &parsed).ok) {
-        array.Push(parsed);
-      } else {
-        array.Push(json::Value::String(text));
-      }
-    }
-    return json::Serialize(array);
+    for (const auto& item : value.array) array.Push(RedactValue(item, sensitive));
+    return array;
   }
-  return json::Serialize(value);
+  return value;
 }
 
 }  // namespace
@@ -169,6 +228,15 @@ const McpToolInfo* FindTool(const std::string& name) {
     }
   }
   return nullptr;
+}
+
+bool ToolRequiresConfirmation(const std::string& name) {
+  static const std::vector<std::string> confirmed = {
+      "clear_session", "enable_ssl_proxying", "remove_block",
+      "remove_breakpoint", "remove_host", "remove_map_rule",
+      "remove_rewrite_rule", "remove_script", "replay_flow",
+      "send_request", "set_system_proxy", "toggle_recording"};
+  return std::find(confirmed.begin(), confirmed.end(), name) != confirmed.end();
 }
 
 AuthResult AuthLimiter::Authenticate(const std::string& authorization_header,
@@ -311,7 +379,7 @@ std::string RedactJsonPayload(const std::string& json,
   if (!json::Parse(json, &document).ok) {
     return json;
   }
-  return RedactValue(document, sensitive_keys);
+  return json::Serialize(RedactValue(document, sensitive_keys));
 }
 
 const char* ServerStateString(ServerState state) {

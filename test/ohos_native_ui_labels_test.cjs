@@ -71,6 +71,25 @@ test('the ArkUI label tables never fall back to a raw backend identifier', () =>
   assert.doesNotMatch(labels, /default: return id;/, 'the form field titles must not render raw field identifiers');
 });
 
+test('every schema field has a localized title and no raw JSON form kind', () => {
+  const schema = read(path.join(ets, 'NativeFormSchemas.ets'));
+  const labels = read(path.join(ets, 'NativeFormLabels.ets'));
+  const helperIds = new Set();
+  for (const match of schema.matchAll(/\b(?:f|n|l)\(\s*'([A-Za-z0-9_$]+)'/g)) {
+    helperIds.add(match[1]);
+  }
+  for (const match of schema.matchAll(/NativeFormSchemas\.(?:field|number|list)\(\s*'([A-Za-z0-9_$]+)'/g)) {
+    helperIds.add(match[1]);
+  }
+  const labelled = new Set([...labels.matchAll(/case '([A-Za-z0-9_$]+)':/g)].map((match) => match[1]));
+  const missing = [...helperIds].filter((id) => !labelled.has(id)).sort();
+  assert.deepEqual(missing, [], 'schema fields without a localized title: ' + missing.join(', '));
+  assert.doesNotMatch(schema, /'json'/, 'structured forms must not regress to a raw JSON editor');
+  const codeFields = [...schema.matchAll(/\bf\(\s*'([^']+)'\s*,\s*'code'/g)].map((match) => match[1]).sort();
+  assert.deepEqual(codeFields, ['script'],
+    'only user-authored script fields may use the code editor');
+});
+
 test('base, zh_CN and en_US resources expose the same keys', () => {
   const base = localeKeys('base');
   const zh = localeKeys('zh_CN');
@@ -100,6 +119,27 @@ test('every contract error code resolves to a localized message', () => {
   const mapped = casesOf('NativeUiErrors.ets', '');
   const missing = contract.errors.map((entry) => entry.code).filter((code) => !mapped.has(code)).sort();
   assert.deepEqual(missing, [], 'contract error codes without a message: ' + missing.join(', '));
+});
+
+test('newly classified runtime service errors have recoverable localized guidance', () => {
+  const expected = ['services_unavailable', 'context_unavailable', 'route_unavailable',
+    'index_unavailable', 'body_store_unavailable', 'history_unavailable',
+    'replay_unavailable', 'rule_service_unavailable', 'favorite_unavailable',
+    'clear_unavailable', 'spool_directory_unavailable', 'action_unavailable'];
+  const errors = JSON.parse(read(path.join(root, 'contracts/errors.json')));
+  const codes = new Set(errors.errors.map((entry) => entry.code));
+  const source = read(path.join(ets, 'NativeUiErrors.ets'));
+  for (const code of expected) {
+    assert.ok(codes.has(code), `missing stable error contract: ${code}`);
+    assert.match(source, new RegExp(`case '${code}':`), `missing UI mapping: ${code}`);
+  }
+  const { fixture } = require('./support/native_runtime.cjs');
+  const f = fixture();
+  const { NativeUiErrors } = f.load('nativeui/NativeUiErrors', path.dirname(ets));
+  assert.equal(NativeUiErrors.message('services_unavailable').id,
+    'app.string.native_error_services_unavailable');
+  assert.equal(NativeUiErrors.message('action_unavailable:send_request').id,
+    'app.string.native_error_action_unavailable');
 });
 
 test('every mapped error code exists in base, zh_CN and en_US resources', () => {

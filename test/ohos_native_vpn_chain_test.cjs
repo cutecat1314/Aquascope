@@ -466,8 +466,9 @@ test('HTTPS with ALPN h2 is decrypted and captured per stream', async () => {
     cert: fs.readFileSync(hello.originCert),
     key: fs.readFileSync(hello.originKey),
   });
-  // The proxy terminates the client h2 leg and speaks HTTP/1.1 upstream, so an
-  // allowHTTP1 origin has to answer on both surfaces.
+  // The proxy terminates the client h2 leg and negotiates ALPN h2 upstream, so
+  // this origin must answer on the h2 surface; allowHTTP1 keeps the handler
+  // usable for a downgraded client.
   const bodyFor = path => {
     const body = Buffer.from(`观澜 h2 流 ${path}\n`, 'utf8');
     served.set(path, body);
@@ -481,14 +482,6 @@ test('HTTPS with ALPN h2 is decrypted and captured per stream', async () => {
       'content-length': body.length,
     });
     stream.end(body);
-  });
-  origin.on('request', (request, response) => {
-    const body = bodyFor(request.url);
-    response.writeHead(200, {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Content-Length': body.length,
-    });
-    response.end(body);
   });
   await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
   try {

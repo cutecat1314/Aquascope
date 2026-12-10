@@ -169,6 +169,30 @@ void TestHpack() {
             node_headers[1].name == ":path" &&
             node_headers[1].value == "/zz?index=0",
         "node hpack literal decodes without a doubled leading slash");
+
+  // 0x61 is 01xxxxxx (literal with incremental indexing) with name index 33
+  // ("date"). It used to be misread as 001xxxxx dynamic table size update with
+  // value 1, which evicted the table and rejected the following dynamic index.
+  // Node responses include "date" as the fourth header, so this broke every
+  // upstream h2 exchange.
+  const std::string date_block =
+      "\x3f\xe1\x1f\x61\x02\x61\x62\xbe";  // table=4096, date: ab, index 62
+  HpackDecoder date_decoder;
+  std::string date_error;
+  std::vector<HpackHeader> date_headers;
+  Check(date_decoder.Decode(date_block, &date_headers, &date_error) &&
+            date_headers.size() == 2 && date_headers[0].name == "date" &&
+            date_headers[0].value == "ab" && date_headers[1].name == "date" &&
+            date_headers[1].value == "ab",
+        "literal name index 33 is not parsed as a dynamic table size update");
+
+  HpackDecoder empty_decoder;
+  std::string empty_error;
+  std::vector<HpackHeader> empty_headers;
+  Check(empty_decoder.Decode(std::string(1, '\x20'), &empty_headers,
+                             &empty_error) &&
+            empty_headers.empty(),
+        "dynamic table size update to zero stays a size update");
 }
 
 void TestConnection() {

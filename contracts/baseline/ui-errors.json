@@ -3,6 +3,54 @@
   "description": "Stable compatibility error names; independent of previous runtime source files",
   "errors": [
     {
+      "code": "action_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "body_store_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "clear_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "context_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "favorite_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "history_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "index_unavailable",
+      "retriable": true
+    },
+    {
+      "code": "replay_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "route_unavailable",
+      "retriable": true
+    },
+    {
+      "code": "rule_service_unavailable",
+      "retriable": false
+    },
+    {
+      "code": "services_unavailable",
+      "retriable": true
+    },
+    {
+      "code": "spool_directory_unavailable",
+      "retriable": false
+    },
+    {
       "code": "abi_retired",
       "retriable": false
     },

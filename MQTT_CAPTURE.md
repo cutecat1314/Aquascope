@@ -20,8 +20,11 @@ as text or hex. These are display records, not HTTP requests sent through
 interceptors; MQTT packets do not always have a one-to-one request/response
 relationship. The existing history/export system may include the raw packet
 bytes, which can contain credentials or private content.
-The connection row uses Aquascope's existing socket-to-process lookup, so an
-identified Android app gets its normal icon in MQTT captures too.
+The current HarmonyOS native backend does **not** implement socket-to-process
+identification or per-app icons for MQTT connections (no corresponding process
+metadata is populated in the capture record). MQTT rows therefore do not claim
+an owning application icon. Adding HarmonyOS process/bundle attribution would
+require a separate platform integration and device verification.
 
 This change does not alter certificate validation in client apps. The client
 must accept Aquascope's generated certificate before its decrypted MQTT bytes
@@ -30,13 +33,27 @@ outside this TLS path.
 
 ## Verification
 
-```sh
-flutter test test/mqtt_packet_test.dart
-flutter build apk --debug
-python3 tool/mqtt_proxy_smoke.py --proxy-host PHONE_IP --bind-host MAC_IP
+Use the current native/HarmonyOS entry points:
+
+```powershell
+# Full native and HAP acceptance gate (not -HostOnly).
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1
+
+# Host-side protocol coverage only: STREAMS.core (MQTT parser/framing) and
+# PRODUCTION.protocol (MQTT bytes relayed through a CONNECT tunnel).
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_ohos_native.ps1 -Mode Host
 ```
 
-The manual smoke test runs temporary local TLS servers, then checks MQTT
+For a separately authorized running instance, the manual smoke tool is still:
+
+```sh
+python3 tool/mqtt_proxy_smoke.py --proxy-host DEVICE_IP --bind-host HOST_IP --proxy-port 9099
+```
+
+The smoke test runs temporary local TLS servers, then checks MQTT
 CONNECT/CONNACK, PINGREQ/PINGRESP, SUBSCRIBE/SUBACK, incoming PUBLISH, and an
 ordinary HTTPS request through the same Aquascope instance. The proxy must be
-running and reachable from the computer on its configured port (default 9099).
+running and reachable from the computer on its configured port (default 9099),
+and the host must trust neither the test certificate nor expose the proxy to an
+untrusted network. This external smoke test is not part of the host CTest count
+and does not replace on-device VPN/certificate verification.

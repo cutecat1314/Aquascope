@@ -103,6 +103,18 @@ void TestHarExport() {
     index.Add(summary);
   };
   add(1,200,12,34);add(2,404,3,4);
+  auto sensitive = Summary(3, 200, 0, 0);
+  sensitive.url = "https://export-user:export-pass@example.test/private";
+  store.Create(3, 0, 0, &sensitive.request_body_id);
+  store.Create(3, 1, 0, &sensitive.response_body_id);
+  sensitive.request_headers = {
+      {"Authorization", "Bearer synthetic-secret"},
+      {"X-Api-Key", "synthetic-api-key"},
+      {"X-Keep", "visible"}};
+  sensitive.response_headers = {
+      {"Set-Cookie", "session=synthetic-secret"},
+      {"Content-Type", "text/plain"}};
+  index.Add(sensitive);
 
   const std::string target = g_root + "/records.har";
   const auto report =
@@ -128,7 +140,15 @@ void TestHarExport() {
     }
     start = end + 1;
   }
-  Check(lines.size() == 2, "har export writes one entry per record");
+  Check(lines.size() == 3, "har export writes one entry per record");
+  Check(content.find("synthetic-secret") == std::string::npos &&
+            content.find("synthetic-api-key") == std::string::npos &&
+            content.find("export-user:export-pass") == std::string::npos,
+        "real HAR export redacts authorization cookie API key and URL userinfo");
+  Check(content.find("X-Keep") != std::string::npos &&
+            content.find("visible") != std::string::npos &&
+            content.find("Content-Type") != std::string::npos,
+        "HAR redaction preserves non-sensitive headers");
 
   bool saw_first = false;
   bool saw_second = false;
