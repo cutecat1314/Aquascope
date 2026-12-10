@@ -24,6 +24,7 @@
 | 8 错误路径 | ArkTS 错误码映射、`NativeUiStore`、`NativeCore`、三语资源、`contracts/baseline/ui-errors.json` | 初始化失败停止轮询、可重试、12 个错误码本地化与契约一致；正常/失败/取消用例通过 |
 | 9 表单本地化 | `docs/ohos-native-form-coverage.md`、`test/ohos_native_ui_labels_test.cjs` | 42 功能均有承载界面；无原始 JSON 表单；schema 字段标题全覆盖，新测试通过 |
 | 10 出站安全（第二轮） | `native-backend/src/tools/http_client.{h,cpp}`、`runtime/native_backend.cpp`、`mcp/dispatcher.cpp`、`remote/remote.cpp`、`runtime/editor.cpp`、`tools/replay.cpp`、`docs/ohos-outbound-egress-policy.md` | 地址分类 + 双档策略 + 总时长 + 正文上限；`ADV.http` 27 条分类断言与 6 组运行时用例通过；`send_request` 拒 loopback，`replay_flow` 保持可用 |
+| 11 依赖可复现（第二轮） | `tool/deps_inventory.py`、`docs/native-dependencies.md`、`third_party/README.md`、`third_party/quickjs-c-bridge/AQUASCOPE-SOURCE.md`、`tool/ci_native.ps1` | 依赖表、固定值与许可证记录入库；`--check` 纳入门禁；清空 `build/native-host` 后重新配置并跑完 63 项测试通过 |
 
 ## 审查发现
 
@@ -35,6 +36,7 @@
 5. **已知边界（验收）**：11 项设备项仍 `unverified`；`hdc list targets` 为空，本轮未操作设备/VPN。
 6. **已知边界（性能）**：端到端转发吞吐、解压、历史加载、HAR 导出未建立基准；主机数据不代表设备。
 7. **已知边界（CI）**：自托管工作流未实际运行；runner 需本机提供 `ohos/build-profile.json5` 与 SDK。
+8. **已知边界（可复现构建）**：首次 OHOS 构建仍需联网取 OpenSSL 3.0.15 归档（已固定 SHA-256）；SDK 26.0.1.120 由外部安装、未做版本断言；宿主 zlib/brotli/OpenSSL 随 MSYS2 漂移（宿主 brotli 1.2.1 对 vendored 1.1.0）；产物字节级复现未断言。详见 `docs/native-dependencies.md`。
 
 ## 需要用户决策
 

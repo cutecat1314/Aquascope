@@ -1,39 +1,41 @@
 # HarmonyOS native dependencies
 
-`code_forge/` is vendored from the existing 10.11.0 dependency. The local changes
-relax its Dart SDK metadata to the installed OHOS toolchain and include `ohos`
-in the editor's mobile input, suggestions, and touch behavior. Its Rust API and
-generated bridge are unchanged. Keep `flutter_rust_bridge` pinned to 2.12.0.
-The crate's `Cargo.lock` pins the native dependency graph.
+Three dependencies are vendored in-tree so an offline clone still builds. Each
+one has a provenance record next to its sources; `tool/deps_inventory.py --check`
+fails if a record, pin or license file goes missing.
 
-`flutter_js/` comes from the existing published 0.8.7 dependency, preserving its
-MIT license and existing platform implementations. Only two Dart branches are
-changed: select QuickJS on OHOS and load `libfastdev_quickjs_runtime.so` on OHOS.
-The app's request/response scripting and JS toolbox use the same public factory.
+## `brotli/`
 
-`quickjs-c-bridge/` is the author's [native bridge source](https://github.com/abner/quickjs-c-bridge/tree/7204d9bf1afbe0550d51d7decdcce398b2c22e1a)
-at revision `7204d9bf1afbe0550d51d7decdcce398b2c22e1a`, including QuickJS
-2021-03-27. Preserve the copyright/license headers in the QuickJS sources.
-The standalone bridge repository contains no top-level license file; this
-provenance record does not add or change its licensing terms.
-Local patches:
+Brotli v1.1.0 from <https://github.com/google/brotli/tree/v1.1.0>. Only
+`c/common` and `c/dec` are compiled; the upstream MIT `LICENSE` is retained.
+The source archive SHA-256 is recorded in `brotli/AQUASCOPE-SOURCE.md`.
 
-- Explicit pointer-to-integer cast in stack address retrieval for modern Clang.
-- Return integer zero from `JS_GetClassID` for non-object values.
-- Export `jsSetMemoryLimit`, required by flutter_js 0.8.7's Dart FFI declarations.
+## `zstd/`
 
-The unmodified upstream `cxx/libfastdev_quickjs_runtime.cpp` SHA-256 is
-`677af49b8e59ab71c2ffb3f8b27e9c375a57c2460c88f05310c3e43906f317f9`.
+Zstandard `common`, `compress` and `decompress` sources at base revision
+`d7ee3207cc0db53f78fc6a69babc80747b1b7658` (reported version 1.5.7) with the
+upstream backport `3f8f9b3f89244638f10bca664c120fd28cb14efe`. The BSD `LICENSE`
+is retained and `zstd/UPSTREAM_ZSTD.md` records the revisions.
 
-`zstd/` contains the `common`, `compress`, and `decompress` native sources and
-headers from the existing `zstandard_native` 1.5.6 dependency. Its
-[upstream revision and backport](zstd/UPSTREAM_ZSTD.md) and BSD license are
-preserved. Dart uses that package's existing bounded streaming codec, not a new
-unbounded decompression implementation.
+## `quickjs-c-bridge/`
 
-`ohos/entry/src/main/cpp/CMakeLists.txt` compiles QuickJS and zstd directly with
-the OHOS NDK. `ohos/build-native.ps1` builds the editor crate for
-`aarch64-unknown-linux-ohos` using the NDK Clang wrapper, following the
-[Rust target documentation](https://doc.rust-lang.org/stable/rustc/platform-support/openharmony.html).
-No Android `.so` files are reused. The HAP contract test checks the actual
-packaged ARM64 libraries, their FFI entrypoints, and runtime dependencies.
+The author's native bridge at revision
+`7204d9bf1afbe0550d51d7decdcce398b2c22e1a`, bundling QuickJS `2021-03-27`.
+`quickjs-c-bridge/AQUASCOPE-SOURCE.md` records the revision, the local patches
+and the QuickJS MIT headers that serve as license material — the bridge
+repository has no top-level license file and none is invented here.
+
+## Not vendored
+
+- **OpenSSL 3.0.15** for OHOS: `tool/build_openssl_ohos.ps1` downloads the
+  archive from codeload, verifies a pinned SHA-256 and builds static
+  `libssl.a`/`libcrypto.a` for `aarch64-linux-ohos`. Host builds use the MSYS2
+  OpenSSL through `find_package`.
+- **zlib, zstd, brotli on the host**: taken from MSYS2, required by
+  `native-backend/production_sources.cmake`. They are build-host libraries, not
+  shipped artifacts, so they are recorded rather than pinned.
+- **DevEco SDK native 26.0.1.120** (API 26): provides the OHOS clang 15.0.4
+  toolchain and the sysroot `libz.so`.
+
+See `docs/native-dependencies.md` for the full table, versions and refresh
+instructions.

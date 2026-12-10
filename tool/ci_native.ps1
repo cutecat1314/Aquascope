@@ -25,6 +25,9 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Invoke-Checked python @('tool/contract_extract.py', '--check')
 Invoke-Checked python @('tool/storage_inventory.py', '--check')
 Invoke-Checked python @('tool/check_native_only.py')
+# Vendored dependencies must keep their provenance, pins and license material,
+# and the build files must not grow an unpinned network fetch.
+Invoke-Checked python @('tool/deps_inventory.py', '--check')
 & "$PSScriptRoot/build_ohos_native.ps1" -Mode Host
 if ($LASTEXITCODE -ne 0) { throw 'Native host build/tests failed' }
 # Every top-level ArkTS test is part of the gate. Discovering them instead of

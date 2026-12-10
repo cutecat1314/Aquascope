@@ -4,6 +4,7 @@
 
 - [鸿蒙构建与完整门禁](../README_OHOS.md)
 - [代码结构与修改入口](project-structure.md)
+- [原生依赖与可复现构建清单](native-dependencies.md)
 - [测试入口](../test/README.md)
 - [工程约束](../AGENTS.md)
 
