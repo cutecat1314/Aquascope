@@ -2,6 +2,8 @@
 # Local native build/tooling caches and signing material
 /.hvigor/
 /.deveco-tmp/
+/ohos/.deveco-tmp/
+/ohos/dfx-reports/
 /.sign/
 **/.sign/
 /.sign.bak_*/

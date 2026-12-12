@@ -354,10 +354,7 @@ export struct NativeAdvancedPage {
                 }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
                   .accessibilityText(`${header.name}: ${header.value}`)
               }
-            }, (header: NativeHttpHeader, index: number) => `${index}:${header.name}:${header.value}`, {
-              // API 26: release the preload area while the response list is invisible or memory is low.
-              memoryOptimizationStrategy: LazyForEachMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION
-            })
+            }, (header: NativeHttpHeader, index: number) => `${index}:${header.name}:${header.value}`)
           } else {
             ListItem() {
               Text(this.httpResult.body).fontSize(13).fontFamily(NativeUiTheme.MONO).fontColor($r('app.color.native_text'))

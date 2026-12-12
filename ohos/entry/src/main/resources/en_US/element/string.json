@@ -1773,6 +1773,18 @@
       "value": "Copy version"
     },
     {
+      "name": "native_about_repository",
+      "value": "Project repository"
+    },
+    {
+      "name": "native_about_issues",
+      "value": "Issue feedback"
+    },
+    {
+      "name": "native_about_open_error",
+      "value": "Could not open the link. Please retry."
+    },
+    {
       "name": "native_history_count",
       "value": "%d requests"
     },
@@ -2007,6 +2019,30 @@
     {
       "name": "native_favorites_empty",
       "value": "No favorite yet"
+    },
+    {
+      "name": "native_history_empty_title",
+      "value": "No history archives yet"
+    },
+    {
+      "name": "native_favorites_empty_hint",
+      "value": "Open a request in All records to save it as a favorite."
+    },
+    {
+      "name": "native_paused_empty_hint",
+      "value": "Enable breakpoint rules. Intercepted requests and responses will wait here for your decision."
+    },
+    {
+      "name": "native_replay_empty_hint",
+      "value": "Create a request here, or choose Replay from a captured request's details."
+    },
+    {
+      "name": "native_tool_search_empty_hint",
+      "value": "Try a tool name, protocol or feature keyword."
+    },
+    {
+      "name": "native_request_open_hint",
+      "value": "Open request details. Touch and hold for more actions."
     },
     {
       "name": "native_document_save_hint",
@@ -2411,6 +2447,10 @@
     {
       "name": "native_error_unknown_native_feature",
       "value": "Unknown feature"
+    },
+    {
+      "name": "native_error_vpn_authorization_denied",
+      "value": "VPN authorization was denied. Allow the VPN connection to start capture."
     },
     {
       "name": "native_error_vpn_start_failed",

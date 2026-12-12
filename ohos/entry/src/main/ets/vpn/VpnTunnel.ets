@@ -11,6 +11,11 @@ import { VpnHost } from './VpnHost';
 const LOG_DOMAIN: number = 0x0701;
 const LOG_TAG: string = 'VpnTunnel';
 
+/** API 22+ capability; invocation is feature-detected before touching the method. */
+interface ProcessProtectedVpnConnection {
+  protectProcessNet?: () => Promise<void>;
+}
+
 export class VpnTunnelParams {
   startToken: number = 0;
   proxyHost: string = '127.0.0.1';
@@ -131,11 +136,12 @@ export class VpnTunnel {
   // they enter the tunnel this process just created, DNS and UDP relays loop
   // back into themselves and every hostname lookup fails.
   private static async excludeOwnTraffic(conn: vpnExtension.VpnConnection): Promise<void> {
-    if (typeof conn.protectProcessNet !== 'function') {
+    const protectedConnection: ProcessProtectedVpnConnection = conn as ProcessProtectedVpnConnection;
+    if (typeof protectedConnection.protectProcessNet !== 'function') {
       return;
     }
     try {
-      await conn.protectProcessNet();
+      await protectedConnection.protectProcessNet();
       hilog.info(LOG_DOMAIN, LOG_TAG, 'own traffic excluded from the tunnel');
     } catch (e) {
       const err = e as BusinessError;
@@ -180,6 +186,11 @@ export class VpnTunnel {
       this.tunFd = -1;
       VpnTunnel.safeDestroy(this.context);
     }
+  }
+
+  /** Exposed to focused platform tests; production start still owns tunnel creation. */
+  buildVpnConfigForTest(): vpnExtension.VpnConfig {
+    return this.buildVpnConfig();
   }
 
   private buildVpnConfig(): vpnExtension.VpnConfig {
@@ -314,7 +325,13 @@ export class VpnTunnel {
   private handlePacket(data: Uint8Array): void {
     if (data.length > 0 && (data[0] >>> 4) === 6) {
       // IPv6 默认路由已被本 VPN 接管但不做转发；回送 ICMPv6 不可达
-      // 促使应用回退到可捕获的 IPv4 通道。
+      // 促使应用回退到可捕获的 IPv4 通道。畸形扩展头只计数并丢弃，
+      // 不生成 ICMP 应答；分片不重组，也不会进入 TCP/UDP 解析。
+      if (ICMPPacketFactory.v6ChainStatus(data) !== 0 ||
+          ICMPPacketFactory.isV6Fragment(data)) {
+        this.v6PacketCount += 1;
+        return;
+      }
       this.v6PacketCount += 1;
       if (this.v6PacketCount <= 3 || this.v6PacketCount % 100 === 0) {
         hilog.info(LOG_DOMAIN, LOG_TAG, 'ipv6 packet intercepted #%{public}d len %{public}d',

@@ -119,6 +119,7 @@ export class NativeUiErrors {
       case 'unknown_settings_action': return $r('app.string.native_error_unknown_settings_action');
       case 'unknown_tool_operation': return $r('app.string.native_error_unknown_tool_operation');
       case 'unsupported_preview_encoding': return $r('app.string.native_error_unsupported_preview_encoding');
+      case 'vpn_authorization_denied': return $r('app.string.native_error_vpn_authorization_denied');
       case 'vpn_start_failed': return $r('app.string.native_error_vpn_start_failed');
       case 'vpn_stop_failed': return $r('app.string.native_error_vpn_stop_failed');
       case 'websocket_not_connected': return $r('app.string.native_error_websocket_not_connected');

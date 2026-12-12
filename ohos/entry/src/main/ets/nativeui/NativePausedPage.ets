@@ -3,7 +3,8 @@ import { NativeAdvancedCodec, NativeEditorField, NativeEditorItem, NativeEditorQ
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeFormCodec } from './NativeFormCodec';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
-import { NativeCardModifier, NativeRowCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeEmptyState } from './NativeEmptyState';
 import { NativeUiErrors } from './NativeUiErrors';
 
 const BODY_KINDS: string[] = ['original', 'text', 'base64', 'file'];
@@ -21,7 +22,6 @@ export struct NativePausedPage {
   @State editing: boolean = false;
   private active: boolean = false;
   private card: NativeCardModifier = new NativeCardModifier();
-  private rowCard: NativeRowCardModifier = new NativeRowCardModifier();
 
   aboutToAppear(): void { this.active = true; this.run('get'); }
   aboutToDisappear(): void { this.active = false; }
@@ -138,10 +138,11 @@ export struct NativePausedPage {
         }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 }).scrollBar(BarState.Off)
       } else {
         List({ space: NativeUiTheme.LIST_SPACE }) {
-          if (this.data.items.length === 0) {
+          if (this.data.items.length === 0 && !this.busy) {
             ListItem() {
-              Text($r('app.string.native_paused_empty')).fontSize(14).fontColor($r('app.color.native_muted'))
-                .padding(32).width('100%').textAlign(TextAlign.Center)
+              NativeEmptyState({ title: $r('app.string.native_paused_empty'), hint: $r('app.string.native_paused_empty_hint'),
+                actionLabel: $r('app.string.native_rule_breakpoint'), disabled: this.busy, symbol: $r('sys.symbol.pause_circle'),
+                onAction: () => NativeUiStore.openFeature('breakpoint') })
             }
           }
           ForEach(this.data.items, (item: NativeEditorItem) => {

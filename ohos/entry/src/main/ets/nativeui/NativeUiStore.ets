@@ -6,6 +6,7 @@ import { NativeEditorQuery } from './NativeAdvancedModels';
 import { NativeFormCodec } from './NativeFormCodec';
 import { NativeCore, NativeDispatchResult } from '../backend/native/NativeCore';
 import { NativeUiPorts, NativeCaptureConfig, NativePlatformCommand, NativePlatformReceipt } from '../platform/NativeUiPorts';
+import { NativeTrafficFormat } from './NativeTrafficFormat';
 
 export class NativeRawRequest {
   id: string = '';
@@ -15,6 +16,7 @@ export class NativeRawRequest {
   url: string = '';
   status: number = 0;
   reason: string = '';
+  protocol: string = '';
   time: string = '';
   type: string = '';
   bytes: number = 0;
@@ -24,10 +26,24 @@ export class NativeRawRequest {
 
 @Observed
 export class NativeTrafficItem extends NativeRawRequest {
+  private searchIndexCache: string = '';
+  private searchIndexReady: boolean = false;
+  private metadataCache: string = '';
+  private metadataReady: boolean = false;
+
   constructor(raw: NativeRawRequest) {
     super();
     this.id = raw.id;
     this.update(raw);
+  }
+
+  /** Avoid observable row writes when a 500 ms snapshot only changed totals. */
+  sameSummary(raw: NativeRawRequest): boolean {
+    return this.id === raw.id && this.method === raw.method && this.host === raw.host &&
+      this.path === raw.path && this.url === raw.url && this.status === raw.status &&
+      this.reason === raw.reason && this.protocol === (raw.protocol ?? '') &&
+      this.time === raw.time && this.type === raw.type && this.bytes === raw.bytes &&
+      this.duration === raw.duration && this.color === (raw.color ?? '');
   }
 
   update(raw: NativeRawRequest): void {
@@ -37,10 +53,33 @@ export class NativeTrafficItem extends NativeRawRequest {
     this.url = raw.url;
     this.status = raw.status;
     this.reason = raw.reason;
+    this.protocol = raw.protocol ?? '';
     this.time = raw.time;
     this.type = raw.type;
     this.bytes = raw.bytes;
     this.duration = raw.duration; this.color = raw.color ?? '';
+    this.searchIndexReady = false;
+    this.metadataReady = false;
+  }
+
+  /** Flatten and lowercase once per changed row, not once per search keystroke. */
+  searchIndex(): string {
+    if (!this.searchIndexReady) {
+      this.searchIndexCache =
+        `${this.method} ${this.host} ${this.path} ${this.url} ${this.status} ${this.reason} ${this.type} ${this.protocol}`.toLowerCase();
+      this.searchIndexReady = true;
+    }
+    return this.searchIndexCache;
+  }
+
+  metadataText(): string {
+    if (!this.metadataReady) {
+      const size: string = this.bytes >= 1024 ? `${(this.bytes / 1024).toFixed(1)} KB` : `${this.bytes} B`;
+      this.metadataCache = [NativeTrafficFormat.time(this.time), this.protocol || this.type, size, this.duration]
+        .filter((part: string) => part.length > 0).join(' · ');
+      this.metadataReady = true;
+    }
+    return this.metadataCache;
   }
 }
 
@@ -78,6 +117,7 @@ export class NativeUiStore {
   private static navigating: boolean = false;
   private static uiContext: UIContext | null = null;
   private static timer: number = -1;
+  private static foreground: boolean = true;
   private static supportRoot: string = '';
 
   static initialize(): void {
@@ -128,7 +168,25 @@ export class NativeUiStore {
     }
     if (NativeUiStore.platform !== null) NativeCore.invoke('bindPlatform', 'true');
     NativeUiStore.refresh();
-    NativeUiStore.timer = setInterval(() => NativeUiStore.refresh(), 500);
+    NativeUiStore.startPolling();
+  }
+
+  static onForeground(): void {
+    const changed: boolean = !NativeUiStore.foreground;
+    NativeUiStore.foreground = true;
+    if (!NativeCore.available()) return;
+    if (changed) {
+      NativeUiStore.stopTimer();
+      NativeUiStore.refresh();
+    }
+    NativeUiStore.startPolling();
+  }
+
+  static onBackground(): void {
+    const changed: boolean = NativeUiStore.foreground;
+    NativeUiStore.foreground = false;
+    if (changed) NativeUiStore.stopTimer();
+    NativeUiStore.startPolling();
   }
 
   /** Retry native initialization after a transient file/service failure. */
@@ -152,6 +210,14 @@ export class NativeUiStore {
     NativeUiStore.stop();
   }
 
+  private static startPolling(): void {
+    if (!NativeCore.available() || NativeUiStore.timer >= 0) return;
+    // getSnapshot also drains MCP platform commands, so background polling
+    // must slow down rather than stop and leave native requests unanswered.
+    const interval: number = NativeUiStore.foreground ? 500 : 2000;
+    NativeUiStore.timer = setInterval(() => NativeUiStore.refresh(), interval);
+  }
+
   private static stopTimer(): void {
     if (NativeUiStore.timer >= 0) {
       clearInterval(NativeUiStore.timer);
@@ -169,8 +235,8 @@ export class NativeUiStore {
     }
     if (result.output.length === 0) return;
     try {
-      NativeUiStore.apply(result.output);
-      const state = JSON.parse(result.output) as NativeSnapshot;
+      const state: NativeSnapshot = NativeUiStore.parseSnapshot(result.output);
+      NativeUiStore.applySnapshot(state);
       if (state.platformCommand !== undefined && state.platformCommand.id > NativeUiStore.platformCommand &&
         !NativeUiStore.platformBusy && NativeUiStore.platform !== null) {
         const command = state.platformCommand;
@@ -188,8 +254,15 @@ export class NativeUiStore {
   }
 
   static apply(payload: string): void {
+    NativeUiStore.applySnapshot(NativeUiStore.parseSnapshot(payload));
+  }
+
+  private static parseSnapshot(payload: string): NativeSnapshot {
     if (typeof payload !== 'string' || payload.length > 4 * 1024 * 1024) throw new Error('Invalid UI payload');
-    const state = JSON.parse(payload) as NativeSnapshot;
+    return JSON.parse(payload) as NativeSnapshot;
+  }
+
+  private static applySnapshot(state: NativeSnapshot): void {
     if (state.version !== 1 || !Array.isArray(state.items) || state.items.length > 200 ||
       typeof state.ready !== 'boolean' || typeof state.fallback !== 'boolean' ||
       typeof state.running !== 'boolean' || typeof state.busy !== 'boolean' ||
@@ -203,6 +276,7 @@ export class NativeUiStore {
         typeof row.path !== 'string' || row.path.length > 8192 || typeof row.url !== 'string' || row.url.length > 8192 ||
         typeof row.time !== 'string' || row.time.length > 64 || typeof row.type !== 'string' || row.type.length > 128 ||
         typeof row.duration !== 'string' || row.duration.length > 128 ||
+        (row.protocol !== undefined && (typeof row.protocol !== 'string' || row.protocol.length > 128)) ||
         (row.color !== undefined && (typeof row.color !== 'string' || (row.color.length > 0 && !/^#[0-9a-fA-F]{8}$/.test(row.color)))) ||
         typeof row.reason !== 'string' || row.reason.length > 8192 ||
         !Number.isFinite(row.bytes) || row.bytes < 0 || !Number.isInteger(row.status) || row.status < -999 || row.status > 999) {
@@ -223,15 +297,29 @@ export class NativeUiStore {
     }
     const items: NativeTrafficItem[] = [];
     const next: Map<string, NativeTrafficItem> = new Map();
+    const previousItems: NativeTrafficItem[] = AppStorage.get<NativeTrafficItem[]>('nativeUiItems') ?? [];
+    let itemsChanged: boolean = previousItems.length !== state.items.length;
     for (const row of state.items) {
       let item = NativeUiStore.rows.get(row.id);
-      if (item === undefined) item = new NativeTrafficItem(row);
-      else item.update(row);
+      if (item === undefined) {
+        item = new NativeTrafficItem(row);
+        itemsChanged = true;
+      } else if (!item.sameSummary(row)) {
+        item.update(row);
+        itemsChanged = true;
+      }
       next.set(row.id, item);
       items.push(item);
     }
+    if (!itemsChanged) {
+      for (let index: number = 0; index < items.length; index++) {
+        if (previousItems[index]?.id !== items[index].id) { itemsChanged = true; break; }
+      }
+    }
     NativeUiStore.rows = next;
-    AppStorage.set<NativeTrafficItem[]>('nativeUiItems', items);
+    // Unchanged rows must not trigger filtering and a full LazyForEach reload
+    // on every 500 ms snapshot while a request is streaming or idle.
+    if (itemsChanged) AppStorage.set<NativeTrafficItem[]>('nativeUiItems', items);
     AppStorage.set<boolean>('nativeUiRunning', state.running);
     AppStorage.set<boolean>('nativeUiBusy', state.busy || NativeUiStore.capturePending);
     AppStorage.set<boolean>('nativeUiConfirmClear', state.confirmClear);
@@ -266,9 +354,9 @@ export class NativeUiStore {
     const saved: string = AppStorage.get<string>('nativeUiConfiguredAccent') ?? '#FF4A6CF7';
     const dark: boolean = AppStorage.get<boolean>('nativeUiDarkSurface') ?? false;
     const accent: string = NativeUiPalette.accent(saved, dark);
-    // The filled start/stop button must stay visible on a dark page, so it uses
-    // the adapted accent there; the saved preference itself is never rewritten.
-    const action: string = dark ? accent : saved;
+    // Filled actions use the same contrast-checked display accent in both
+    // themes; the saved preference itself is never rewritten.
+    const action: string = accent;
     AppStorage.set<string>('nativeUiAccent', accent);
     AppStorage.set<string>('nativeUiTint', '#1A' + accent.substring(3));
     AppStorage.set<string>('nativeUiAction', action);
@@ -393,6 +481,7 @@ export class NativeUiStore {
       }
     }
     if (platform !== null && method === 'copyText') return await platform.copyText(payload);
+    if (platform !== null && method === 'openUrl' && platform.openUrl !== undefined) return await platform.openUrl(payload);
     if (platform !== null && method === 'copyUrl') {
       const query = new NativeDetailQuery(); query.id = payload;
       const result = await NativeCore.invokeAsync('getDetail', JSON.stringify(query));

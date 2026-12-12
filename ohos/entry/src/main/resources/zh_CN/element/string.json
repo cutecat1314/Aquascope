@@ -1773,6 +1773,18 @@
       "value": "复制版本"
     },
     {
+      "name": "native_about_repository",
+      "value": "项目仓库"
+    },
+    {
+      "name": "native_about_issues",
+      "value": "问题反馈"
+    },
+    {
+      "name": "native_about_open_error",
+      "value": "无法打开链接，请重试"
+    },
+    {
       "name": "native_history_count",
       "value": "%d 条请求"
     },
@@ -2007,6 +2019,30 @@
     {
       "name": "native_favorites_empty",
       "value": "暂无收藏"
+    },
+    {
+      "name": "native_history_empty_title",
+      "value": "还没有历史归档"
+    },
+    {
+      "name": "native_favorites_empty_hint",
+      "value": "在“全部记录”中打开请求，可将它加入收藏。"
+    },
+    {
+      "name": "native_paused_empty_hint",
+      "value": "启用断点规则后，被拦截的请求和响应会在这里等待处理。"
+    },
+    {
+      "name": "native_replay_empty_hint",
+      "value": "在这里新建请求，或从抓包详情选择“重放”。"
+    },
+    {
+      "name": "native_tool_search_empty_hint",
+      "value": "尝试工具名称、协议或功能关键词。"
+    },
+    {
+      "name": "native_request_open_hint",
+      "value": "打开请求详情；长按可查看更多操作。"
     },
     {
       "name": "native_document_save_hint",
@@ -2411,6 +2447,10 @@
     {
       "name": "native_error_unknown_native_feature",
       "value": "未知功能"
+    },
+    {
+      "name": "native_error_vpn_authorization_denied",
+      "value": "VPN 授权被拒绝，请允许 VPN 连接后再启动抓包。"
     },
     {
       "name": "native_error_vpn_start_failed",

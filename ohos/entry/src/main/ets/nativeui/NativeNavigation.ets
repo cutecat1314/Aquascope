@@ -1,4 +1,5 @@
 import { NativeUiStore } from './NativeUiStore';
+import { NativeUiTheme } from './NativeUiTheme';
 
 @Component
 export struct NativeNavigation {
@@ -11,11 +12,11 @@ export struct NativeNavigation {
     Column({ space: 4 }) {
       Image(icon).width(24).height(24)
         .fillColor(this.selected === id ? this.accent : $r('app.color.native_muted'))
-      Text(title).fontSize(12).maxLines(1)
+      Text(title).fontSize(NativeUiTheme.MICRO).maxLines(1)
         .fontWeight(this.selected === id ? FontWeight.Medium : FontWeight.Normal)
         .fontColor(this.selected === id ? this.accent : $r('app.color.native_muted'))
     }.layoutWeight(1).constraintSize({ minHeight: 56 }).justifyContent(FlexAlign.Center)
-      .accessibilityText(title).accessibilityLevel('yes')
+      .accessibilityText(title).accessibilitySelected(this.selected === id).accessibilityLevel('yes')
       .onClick(() => {
         if (this.selected === id) return;
         NativeUiStore.switchTab(id);

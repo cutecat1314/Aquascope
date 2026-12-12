@@ -54,7 +54,7 @@ export struct NativeRequestActionsCard {
 
   @Builder
   action(label: ResourceStr, run: () => void) {
-    Button(label).fontSize(13).constraintSize({ minHeight: 40 }).borderRadius(20)
+    Button(label).fontSize(13).constraintSize({ minHeight: 44 }).borderRadius(22)
       .padding({ left: 14, right: 14 })
       .backgroundColor($r('app.color.native_track'))
       .fontColor($r('app.color.native_text'))

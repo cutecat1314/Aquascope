@@ -9,6 +9,10 @@ export class NativeUiTheme {
   static readonly CARD_PADDING: number = 16;
   static readonly LIST_SPACE: number = 12;
   static readonly TOUCH_MIN: number = 44;
+  static readonly RADIUS_SMALL: number = 10;
+  static readonly RADIUS_PILL: number = 22;
+  static readonly ICON_TILE: number = 36;
+  static readonly EMPTY_PADDING: number = 32;
   static readonly TITLE_LARGE: number = 24;
   static readonly TITLE: number = 20;
   static readonly BODY: number = 15;
@@ -17,11 +21,16 @@ export class NativeUiTheme {
   /**
    * System font scale is clamped to this window before any screen lays out, so
    * dense traffic rows, toolbars and fixed height chrome stay readable instead
-   * of overflowing. Index clamps the API 26 @Env font scale and publishes it to
-   * the whole UI subtree through WithEnv.
+   * of overflowing. EntryAbility applies this through ApplicationContext;
+   * the HarmonyOS 6.0 / API 20 floor needs no API 26 local-environment API.
    */
   static readonly FONT_SCALE_MIN: number = 0.9;
   static readonly FONT_SCALE_MAX: number = 1.3;
+
+  static clampFontScale(value?: number): number {
+    const scale: number = value !== undefined && value > 0 ? value : 1;
+    return Math.min(NativeUiTheme.FONT_SCALE_MAX, Math.max(NativeUiTheme.FONT_SCALE_MIN, scale));
+  }
   /** Rows kept in memory beyond the viewport for the lazy traffic list. */
   static readonly LIST_CACHE: number = 8;
   /** Newest WebSocket frames rendered by the session list; older ones stay in the native session. */

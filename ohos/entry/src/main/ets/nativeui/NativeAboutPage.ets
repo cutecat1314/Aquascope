@@ -52,6 +52,27 @@ export struct NativeAboutPage {
       if (this.active) this.license = NativeAboutInfo.readableLicense(text);
     } catch (_) { if (this.active && this.reading) this.error = $r('app.string.native_about_license_error'); }
   }
+  private async openLink(url: string): Promise<void> {
+    this.error = ''; this.notice = '';
+    try {
+      const opened = await NativeUiStore.invoke('openUrl', url);
+      if (this.active && opened !== true) this.error = $r('app.string.native_about_open_error');
+    } catch (_) {
+      if (this.active) this.error = $r('app.string.native_about_open_error');
+    }
+  }
+  @Builder
+  external(title: Resource, url: string) {
+    Row({ space: 12 }) {
+      Column({ space: 5 }) {
+        Text(title).fontSize(15).fontColor($r('app.color.native_text'))
+        Text(url).fontSize(12).fontColor($r('app.color.native_muted')).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.native_muted')])
+    }.attributeModifier(this.rowCard).constraintSize({ minHeight: 66 })
+      .accessibilityText(title).onClick(() => this.openLink(url))
+  }
   @Builder
   link(title: Resource, subtitle: ResourceStr) {
     Row({ space: 12 }) {
@@ -99,6 +120,8 @@ export struct NativeAboutPage {
             }.attributeModifier(this.rowCard)
           }
           ListItem() { this.link($r('app.string.native_about_license'), 'Apache License 2.0') }
+          ListItem() { this.external($r('app.string.native_about_repository'), 'https://github.com/cutecat1314/Aquascope') }
+          ListItem() { this.external($r('app.string.native_about_issues'), 'https://github.com/cutecat1314/Aquascope/issues') }
         }.layoutWeight(1).width('100%').padding({ left: 16, right: 16 }).scrollBar(BarState.Off)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.native_background'))

@@ -1,8 +1,9 @@
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { fileIo } from '@kit.CoreFileKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { VpnStateStore } from '../vpn/VpnState';
+import { VpnAuthorization } from '../vpn/VpnAuthorization';
 import { OhosServices } from '../platform/OhosServices';
 import { OhosBackground } from '../platform/OhosBackground';
 import { NativeUiStore } from '../nativeui/NativeUiStore';
@@ -37,7 +38,9 @@ export default class EntryAbility extends UIAbility {
   private background: OhosBackground | null = null;
   private vpnOperation: Promise<void> = Promise.resolve();
   private vpnRequest: number = 0;
+  private readonly vpnAuthorization: VpnAuthorization = new VpnAuthorization();
   private vpnStateTimer: number = -1;
+  private appliedFontScale: number = 0;
   private runtime: CoreRuntime = new CoreRuntime();
   private vpnStateListener: () => void = (): void => {
     AppStorage.setOrCreate<boolean>('vpnRunning', VpnStateStore.running);
@@ -50,6 +53,7 @@ export default class EntryAbility extends UIAbility {
   };
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.clampApplicationFont(this.context.config.fontSizeScale);
     VpnStateStore.initialize(this.context.filesDir);
     this.services = new OhosServices(this.context);
     if (!this.runtime.ready()) {
@@ -61,6 +65,22 @@ export default class EntryAbility extends UIAbility {
     this.vpnStateTimer = setInterval(() => VpnStateStore.refresh(), 500);
     AppStorage.setOrCreate<EntryAbility>('nativeAbility', this);
    
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    this.clampApplicationFont(newConfig.fontSizeScale);
+  }
+
+  /** Clamp the whole application; this API is available well below the API 20 floor. */
+  private clampApplicationFont(systemScale?: number): void {
+    const scale: number = NativeUiTheme.clampFontScale(systemScale);
+    if (scale === this.appliedFontScale) return;
+    try {
+      this.context.getApplicationContext().setFontSizeScale(scale);
+      this.appliedFontScale = scale;
+    } catch (_) {
+      // Preserve system scaling if an OEM image rejects the override.
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -83,10 +103,12 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     VpnStateStore.refresh();
+    NativeUiStore.onForeground();
   }
 
   onBackground(): void {
     VpnStateStore.refresh();
+    NativeUiStore.onBackground();
   }
 
   onDestroy(): void {
@@ -98,6 +120,7 @@ export default class EntryAbility extends UIAbility {
       this.vpnStateTimer = -1;
     }
     VpnStateStore.removeListener(this.vpnStateListener);
+    this.vpnAuthorization.stop();
     this.vpnRequest++;
     VpnStateStore.cancelStart();
     const want: Want = this.buildVpnWant('');
@@ -160,6 +183,7 @@ export default class EntryAbility extends UIAbility {
     const paramsJson: string = this.buildVpnParamsJson(params, token);
     const want: Want = this.buildVpnWant(paramsJson);
     const request: number = ++this.vpnRequest;
+    this.vpnAuthorization.stop();
     return new Promise<boolean>((resolve, reject) => {
       this.vpnOperation = this.vpnOperation.then(async (): Promise<void> => {
         if (request !== this.vpnRequest) {
@@ -182,17 +206,35 @@ export default class EntryAbility extends UIAbility {
           return;
         }
         this.persistVpnParams(paramsJson);
-        await vpnExtension.startVpnExtensionAbility(want);
+        await this.vpnAuthorization.start(token, (): void => {
+          if (request !== this.vpnRequest || token !== VpnStateStore.token || !VpnStateStore.starting) return;
+          VpnStateStore.stopped(token, 'vpn_authorization_denied');
+        });
+        // The lazy module load yields once; stop/restart may have happened meanwhile.
+        if (request !== this.vpnRequest || token !== VpnStateStore.token) {
+          resolve(false);
+          return;
+        }
+        if (VpnStateStore.starting) {
+          await vpnExtension.startVpnExtensionAbility(want);
+        }
         const deadline: number = Date.now() + 30000;
         while (request === this.vpnRequest && token === VpnStateStore.token &&
                VpnStateStore.starting) {
           VpnStateStore.refresh();
+          // A terminal status published by the extension wins at the deadline.
+          if (!VpnStateStore.starting) break;
           if (Date.now() >= deadline) {
-            VpnStateStore.cancelStart();
+            // Keep the original token: stopped() must publish this error, while
+            // cancelStart() would advance the token and discard the update.
             throw new Error('Timed out waiting for the VPN tunnel');
           }
           await new Promise<void>((done: () => void) => { setTimeout(done, 50); });
         }
+        // Detaching the callback is safe: the observer itself stays alive for
+        // the process lifetime because its NAPI finalizer can block the UI
+        // thread inside the system network manager (THREAD_BLOCK_6S).
+        if (request === this.vpnRequest) this.vpnAuthorization.stop();
         if (request !== this.vpnRequest || token !== VpnStateStore.token) {
           resolve(false);
         } else if (VpnStateStore.error.length > 0) {
@@ -202,6 +244,7 @@ export default class EntryAbility extends UIAbility {
         }
       }).catch(async (error: Error): Promise<void> => {
         if (request === this.vpnRequest) {
+          this.vpnAuthorization.stop();
           await vpnExtension.stopVpnExtensionAbility(want).catch(() => {});
           await this.background?.stop().catch(() => {});
         }
@@ -214,6 +257,7 @@ export default class EntryAbility extends UIAbility {
 
   async stopVpn(): Promise<boolean> {
     this.vpnRequest += 1;
+    this.vpnAuthorization.stop();
     VpnStateStore.cancelStart();
     const want: Want = this.buildVpnWant('');
     this.vpnOperation = this.vpnOperation.then(async (): Promise<void> => {
@@ -230,6 +274,7 @@ export default class EntryAbility extends UIAbility {
 
   private stopForBackgroundCancellation(): void {
     const request: number = ++this.vpnRequest;
+    this.vpnAuthorization.stop();
     VpnStateStore.cancelStart();
     const token: number = VpnStateStore.token;
     const want: Want = this.buildVpnWant('');

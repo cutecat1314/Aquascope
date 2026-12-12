@@ -1,6 +1,7 @@
 import { NativeFormCodec, NativeFormSpec } from './NativeFormCodec';
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeFormLabels } from './NativeFormLabels';
+import { NativeUiTheme } from './NativeUiTheme';
 
 @Observed
 class NativeFormValue {
@@ -34,23 +35,25 @@ struct NativeDocumentRow {
         Row({ space: 6 }) {
           Text(this.row.spec.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text')).layoutWeight(1)
           if (this.row.spec.kind === 'collection' || this.row.spec.kind === 'pairs') {
-            Button($r('app.string.native_forms_add')).fontSize(13).constraintSize({ minHeight: 36 }).borderRadius(18)
+            Button($r('app.string.native_forms_add')).fontSize(NativeUiTheme.CAPTION)
+              .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).borderRadius(NativeUiTheme.RADIUS_PILL)
               .backgroundColor($r('app.color.native_track')).fontColor($r('app.color.native_text'))
               .enabled(!this.disabled).onClick(() => this.onAction('add'))
           } else if (this.row.spec.kind === 'entry') {
             if (Number.isInteger(this.row.spec.index)) {
               Button({ type: ButtonType.Circle }) {
                 SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(18).fontColor([$r('app.color.native_text')])
-              }.width(40).height(40).backgroundColor(Color.Transparent)
+              }.width(NativeUiTheme.TOUCH_MIN).height(NativeUiTheme.TOUCH_MIN).backgroundColor(Color.Transparent)
                 .accessibilityText($r('app.string.native_move_up'))
                 .enabled(!this.disabled).onClick(() => this.onAction('up'))
               Button({ type: ButtonType.Circle }) {
                 SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([$r('app.color.native_text')])
-              }.width(40).height(40).backgroundColor(Color.Transparent)
+              }.width(NativeUiTheme.TOUCH_MIN).height(NativeUiTheme.TOUCH_MIN).backgroundColor(Color.Transparent)
                 .accessibilityText($r('app.string.native_move_down'))
                 .enabled(!this.disabled).onClick(() => this.onAction('down'))
             }
-            Button($r('app.string.native_delete')).fontSize(13).constraintSize({ minHeight: 36 }).borderRadius(18)
+            Button($r('app.string.native_delete')).fontSize(NativeUiTheme.CAPTION)
+              .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).borderRadius(NativeUiTheme.RADIUS_PILL)
               .backgroundColor($r('app.color.native_track')).fontColor($r('app.color.native_text'))
               .enabled(!this.disabled).onClick(() => this.onAction('delete'))
           }

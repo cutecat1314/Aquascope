@@ -1,8 +1,8 @@
 import { NativeTrafficItem, NativeUiStore } from './NativeUiStore';
-import { NativeTrafficFormat } from './NativeTrafficFormat';
 import { NativeCardModifier, NativeRowCardModifier, NativeUiTheme } from './NativeUiTheme';
 import { NativeRequestActionsCard } from './NativeRequestActions';
 import { NativeUiErrors } from './NativeUiErrors';
+import { NativeSegmentButton } from './NativeSegmentButton';
 
 class NativeDomain {
   host: string;
@@ -56,9 +56,10 @@ struct NativeTrafficRow {
     return $r('app.color.native_muted');
   }
 
-  private metadata(): string {
-    const size: string = this.request.bytes >= 1024 ? `${(this.request.bytes / 1024).toFixed(1)} KB` : `${this.request.bytes} B`;
-    return [NativeTrafficFormat.time(this.request.time), this.request.type, size, this.request.duration].filter((part: string) => part.length > 0).join(' · ');
+  private accessibleSummary(): string {
+    const status: string = this.request.status < 0 ? (this.request.reason || String(this.request.status)) :
+      this.request.status === 0 ? '—' : String(this.request.status);
+    return `${this.request.method} ${this.request.host}${this.request.path} ${status} ${this.request.metadataText()}`;
   }
 
   @Builder
@@ -89,9 +90,11 @@ struct NativeTrafficRow {
       if (this.request.status < 0 && this.request.reason.length > 0) {
         Text(this.request.reason).fontSize(12).fontColor($r('app.color.native_error')).maxLines(2).width('100%')
       }
-      Text(this.metadata()).fontSize(12).fontColor($r('app.color.native_muted')).maxLines(2).width('100%')
+      Text(this.request.metadataText()).fontSize(12).fontColor($r('app.color.native_muted')).maxLines(2).width('100%')
     }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
-      .accessibilityText(`${this.request.method} ${this.request.host}${this.request.path}`)
+      .accessibilityText(this.accessibleSummary())
+      .accessibilityDescription($r('app.string.native_request_open_hint'))
+      .accessibilityLevel('yes')
       .onClick(() => { if (this.selectMode) this.onSelect(this.request.id); else NativeUiStore.openDetails(this.request.id); })
       .bindContextMenu(this.rowMenu, ResponseType.LongPress)
   }
@@ -121,6 +124,7 @@ export struct NativeCaptureHome {
   @State grouped: boolean = false;
   @State @Watch('syncRows') domain: string = '';
   @State rowCount: number = 0;
+  @State domainRows: NativeDomain[] = [];
   private rowCard: NativeRowCardModifier = new NativeRowCardModifier();
   private source: NativeTrafficSource = new NativeTrafficSource();
 
@@ -130,6 +134,7 @@ export struct NativeCaptureHome {
   private syncRows(): void {
     const rows: NativeTrafficItem[] = this.requests();
     this.rowCount = rows.length;
+    this.domainRows = this.domains(rows);
     this.source.replace(rows);
   }
 
@@ -138,29 +143,28 @@ export struct NativeCaptureHome {
 
   private requests(): NativeTrafficItem[] {
     const keyword: string = this.query.trim().toLowerCase();
+    const terms: string[] = keyword.split(/\s+/).filter((term: string): boolean => term.length > 0);
     return this.items.filter((item: NativeTrafficItem) =>
       (this.domain.length === 0 || item.host === this.domain) &&
-      (keyword.length === 0 || this.matchesSearch(item, keyword)));
+      (keyword.length === 0 || this.matchesSearch(item, keyword, terms)));
   }
 
   /** Domain mode matches host only; keyword mode matches the flattened request text. */
-  private matchesSearch(item: NativeTrafficItem, keyword: string): boolean {
+  private matchesSearch(item: NativeTrafficItem, keyword: string, terms: string[]): boolean {
     if (this.searchMode === 'domain') {
       const host: string = item.host.toLowerCase();
       return this.matchMode === 'exact' ? host === keyword : host.includes(keyword);
     }
-    const haystack: string =
-      `${item.method} ${item.host} ${item.path} ${item.url} ${item.status} ${item.reason} ${item.type}`.toLowerCase();
+    const haystack: string = item.searchIndex();
     if (this.matchMode === 'exact') {
       return haystack.includes(keyword);
     }
-    const terms: string[] = keyword.split(/\s+/).filter((term: string): boolean => term.length > 0);
     return terms.every((term: string): boolean => haystack.includes(term));
   }
 
-  private domains(): NativeDomain[] {
+  private domains(rows: NativeTrafficItem[]): NativeDomain[] {
     const domains: Map<string, NativeDomain> = new Map();
-    for (const item of this.requests()) {
+    for (const item of rows) {
       let group = domains.get(item.host);
       if (group === undefined) { group = new NativeDomain(item.host); domains.set(item.host, group); }
       group.count++;
@@ -179,6 +183,28 @@ export struct NativeCaptureHome {
     });
   }
 
+  @Builder
+  emptyState(title: ResourceStr, hint: ResourceStr, filterEmpty: boolean) {
+    Column({ space: 10 }) {
+      SymbolGlyph(filterEmpty ? $r('sys.symbol.magnifyingglass') : $r('sys.symbol.waveform'))
+        .fontSize(34).fontColor([$r('app.color.native_muted')]).margin({ bottom: 4 })
+      Text(title).fontSize(NativeUiTheme.TITLE).fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.native_text')).textAlign(TextAlign.Center)
+      Text(hint).fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
+        .textAlign(TextAlign.Center).maxLines(4)
+      if (filterEmpty) {
+        Button($r('app.string.native_filter_reset')).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
+          .fontSize(NativeUiTheme.CAPTION).fontColor(this.accent).backgroundColor(this.tint)
+          .onClick(() => { this.query = ''; this.domain = ''; })
+      } else if (!this.running && !this.actionsMode()) {
+        Button($r('app.string.native_start')).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
+          .fontSize(NativeUiTheme.CAPTION).fontColor(this.onAction).backgroundColor(this.actionColor)
+          .enabled(!this.busy).onClick(() => NativeUiStore.perform('setCapture', true))
+      }
+    }.layoutWeight(1).justifyContent(FlexAlign.Center)
+      .padding(NativeUiTheme.EMPTY_PADDING).width('100%')
+  }
+
   build() {
     Column() {
       Row() {
@@ -195,21 +221,25 @@ export struct NativeCaptureHome {
       }.width('100%').padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 16, bottom: 12 })
       Row() {
         Row({ space: 6 }) {
-          Circle().width(8).height(8)
-            .fill(this.running ? $r('app.color.native_success') : $r('app.color.native_muted'))
+          Row().width(8).height(8).borderRadius(4)
+            .backgroundColor(this.running ? $r('app.color.native_success') : $r('app.color.native_muted'))
           Text(this.running ? $r('app.string.native_running') : $r('app.string.native_stopped'))
-            .fontSize(12).fontColor(this.running ? $r('app.color.native_success') : $r('app.color.native_muted'))
+            .fontSize(NativeUiTheme.MICRO).fontColor(this.running ? $r('app.color.native_success') : $r('app.color.native_muted'))
         }.padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .borderRadius(13).backgroundColor($r('app.color.native_track'))
+        .borderRadius(NativeUiTheme.RADIUS_PILL).backgroundColor($r('app.color.native_track'))
+        .accessibilityText(this.running ? $r('app.string.native_running') : $r('app.string.native_stopped'))
         if (this.pausedCount > 0) {
-          Button($r('app.string.native_paused_count', this.pausedCount)).fontSize(12).constraintSize({ minHeight: 32 }).borderRadius(16)
+          Button($r('app.string.native_paused_count', this.pausedCount)).fontSize(NativeUiTheme.MICRO)
+            .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).borderRadius(NativeUiTheme.RADIUS_PILL)
             .backgroundColor($r('app.color.native_track'))
             .fontColor($r('app.color.native_text'))
             .onClick(() => NativeUiStore.openFeature('paused'))
         }
         Blank()
         if (this.busy) { LoadingProgress().width(18).height(18) }
-        Text($r('app.string.native_proxy_endpoint', this.port)).fontSize(12).fontColor($r('app.color.native_muted'))
+        Text($r('app.string.native_proxy_endpoint', this.port)).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textAlign(TextAlign.End).constraintSize({ maxWidth: 150 })
       }.width('100%').padding({ left: 18, right: 18, bottom: 12 })
       Row({ space: 8 }) {
         Search({
@@ -217,56 +247,34 @@ export struct NativeCaptureHome {
           placeholder: this.searchMode === 'domain' ?
             $r('app.string.native_search_domain_hint') : $r('app.string.native_search_keyword_hint')
         })
-          .layoutWeight(1).constraintSize({ minHeight: 42 }).onChange((value: string) => this.query = value)
-        Button($r('app.string.native_clear')).fontSize(13).constraintSize({ minHeight: 44 }).enabled(this.items.length > 0 && !this.busy)
-          .borderRadius(22).padding({ left: 16, right: 16 })
+          .layoutWeight(1).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).onChange((value: string) => this.query = value)
+        Button($r('app.string.native_clear')).fontSize(NativeUiTheme.CAPTION)
+          .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).enabled(this.items.length > 0 && !this.busy)
+          .borderRadius(NativeUiTheme.RADIUS_PILL).padding({ left: 16, right: 16 })
           .fontColor(this.accent).backgroundColor($r('app.color.native_track'))
           .onClick(() => this.clear())
       }.padding({ left: 16, right: 16, bottom: 10 }).width('100%')
       Row({ space: 8 }) {
         Row() {
-          Button($r('app.string.native_search_mode_domain')).layoutWeight(1).constraintSize({ minHeight: 32 }).fontSize(13)
-            .borderRadius(10)
-            .fontColor(this.searchMode === 'domain' ? this.accent : $r('app.color.native_muted'))
-            .fontWeight(this.searchMode === 'domain' ? FontWeight.Medium : FontWeight.Normal)
-            .backgroundColor(this.searchMode === 'domain' ? $r('app.color.native_surface') : Color.Transparent)
-            .onClick(() => this.searchMode = 'domain')
-          Button($r('app.string.native_search_mode_keyword')).layoutWeight(1).constraintSize({ minHeight: 32 }).fontSize(13)
-            .borderRadius(10)
-            .fontColor(this.searchMode === 'keyword' ? this.accent : $r('app.color.native_muted'))
-            .fontWeight(this.searchMode === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
-            .backgroundColor(this.searchMode === 'keyword' ? $r('app.color.native_surface') : Color.Transparent)
-            .onClick(() => this.searchMode = 'keyword')
-        }.padding(3).borderRadius(13).backgroundColor($r('app.color.native_track')).layoutWeight(1)
+          NativeSegmentButton({ label: $r('app.string.native_search_mode_domain'),
+            selected: this.searchMode === 'domain', onChoose: () => this.searchMode = 'domain' })
+          NativeSegmentButton({ label: $r('app.string.native_search_mode_keyword'),
+            selected: this.searchMode === 'keyword', onChoose: () => this.searchMode = 'keyword' })
+        }.padding(3).borderRadius(NativeUiTheme.RADIUS_SMALL + 3)
+          .backgroundColor($r('app.color.native_track')).layoutWeight(1)
         Row() {
-          Button($r('app.string.native_search_match_exact')).constraintSize({ minHeight: 32 }).fontSize(13)
-            .padding({ left: 14, right: 14 }).borderRadius(10)
-            .fontColor(this.matchMode === 'exact' ? this.accent : $r('app.color.native_muted'))
-            .fontWeight(this.matchMode === 'exact' ? FontWeight.Medium : FontWeight.Normal)
-            .backgroundColor(this.matchMode === 'exact' ? $r('app.color.native_surface') : Color.Transparent)
-            .onClick(() => this.matchMode = 'exact')
-          Button($r('app.string.native_search_match_fuzzy')).constraintSize({ minHeight: 32 }).fontSize(13)
-            .padding({ left: 14, right: 14 }).borderRadius(10)
-            .fontColor(this.matchMode === 'fuzzy' ? this.accent : $r('app.color.native_muted'))
-            .fontWeight(this.matchMode === 'fuzzy' ? FontWeight.Medium : FontWeight.Normal)
-            .backgroundColor(this.matchMode === 'fuzzy' ? $r('app.color.native_surface') : Color.Transparent)
-            .onClick(() => this.matchMode = 'fuzzy')
-        }.padding(3).borderRadius(13).backgroundColor($r('app.color.native_track'))
-      }.padding({ left: 16, right: 16, bottom: 10 }).width('100%')
+          NativeSegmentButton({ label: $r('app.string.native_search_match_exact'), expanded: false,
+            selected: this.matchMode === 'exact', onChoose: () => this.matchMode = 'exact' })
+          NativeSegmentButton({ label: $r('app.string.native_search_match_fuzzy'), expanded: false,
+            selected: this.matchMode === 'fuzzy', onChoose: () => this.matchMode = 'fuzzy' })
+        }.padding(3).borderRadius(NativeUiTheme.RADIUS_SMALL + 3).backgroundColor($r('app.color.native_track'))
+      }.padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, bottom: 10 }).width('100%')
       Row() {
-        Button($r('app.string.native_recent')).layoutWeight(1).constraintSize({ minHeight: 36 }).fontSize(13)
-          .borderRadius(10)
-          .fontColor(!this.grouped ? this.accent : $r('app.color.native_muted'))
-          .fontWeight(!this.grouped ? FontWeight.Medium : FontWeight.Normal)
-          .backgroundColor(!this.grouped ? $r('app.color.native_surface') : Color.Transparent)
-          .onClick(() => this.grouped = false)
-        Button($r('app.string.native_domains')).layoutWeight(1).constraintSize({ minHeight: 36 }).fontSize(13)
-          .borderRadius(10)
-          .fontColor(this.grouped ? this.accent : $r('app.color.native_muted'))
-          .fontWeight(this.grouped ? FontWeight.Medium : FontWeight.Normal)
-          .backgroundColor(this.grouped ? $r('app.color.native_surface') : Color.Transparent)
-          .onClick(() => { this.domain = ''; this.grouped = true; })
-      }.padding(3).borderRadius(13).backgroundColor($r('app.color.native_track'))
+        NativeSegmentButton({ label: $r('app.string.native_recent'),
+          selected: !this.grouped, onChoose: () => this.grouped = false })
+        NativeSegmentButton({ label: $r('app.string.native_domains'), selected: this.grouped,
+          onChoose: () => { this.domain = ''; this.grouped = true; } })
+      }.padding(3).borderRadius(NativeUiTheme.RADIUS_SMALL + 3).backgroundColor($r('app.color.native_track'))
         .margin({ bottom: 10 }).width('calc(100% - 32vp)')
       if (this.domain.length > 0) {
         Button() {
@@ -285,21 +293,17 @@ export struct NativeCaptureHome {
           .padding({ left: 16, right: 16, bottom: 8 }).width('100%')
       }
       if (this.rowCount === 0) {
-        Column({ space: 10 }) {
-          Text(this.query.trim().length > 0 || this.domain.length > 0 ? $r('app.string.native_no_matches') : $r('app.string.native_waiting'))
-            .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
-          Text(this.query.trim().length > 0 || this.domain.length > 0 ? $r('app.string.native_search_empty_hint') :
-            this.running ? $r('app.string.native_capture_running_hint') : $r('app.string.native_capture_ready_hint'))
-            .fontSize(13).fontColor($r('app.color.native_muted')).textAlign(TextAlign.Center)
-          if (this.query.trim().length > 0 || this.domain.length > 0) {
-            Button($r('app.string.native_filter_reset')).constraintSize({ minHeight: 40 }).fontSize(13)
-              .fontColor(this.accent).backgroundColor(this.tint).onClick(() => { this.query = ''; this.domain = ''; })
-          }
-        }.layoutWeight(1).justifyContent(FlexAlign.Center).padding(32).width('100%')
+        this.emptyState(
+          this.query.trim().length > 0 || this.domain.length > 0 ?
+            $r('app.string.native_no_matches') : $r('app.string.native_waiting'),
+          this.query.trim().length > 0 || this.domain.length > 0 ?
+            $r('app.string.native_search_empty_hint') :
+            this.running ? $r('app.string.native_capture_running_hint') : $r('app.string.native_capture_ready_hint'),
+          this.query.trim().length > 0 || this.domain.length > 0)
       } else {
         List({ space: NativeUiTheme.LIST_SPACE }) {
           if (this.grouped) {
-            ForEach(this.domains(), (group: NativeDomain) => {
+            ForEach(this.domainRows, (group: NativeDomain) => {
               ListItem() {
                 Row({ space: 12 }) {
                   Text(group.host).fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1).maxLines(1)
@@ -316,10 +320,7 @@ export struct NativeCaptureHome {
                 NativeTrafficRow({ request: item, selectMode: this.actionsMode(),
                   onSelect: (id: string): void => NativeUiStore.seedRequest(id) })
               }
-            }, (item: NativeTrafficItem) => item.id, {
-              // API 26: release the preload area while the list is invisible or memory is low.
-              memoryOptimizationStrategy: LazyForEachMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION
-            })
+            }, (item: NativeTrafficItem) => item.id)
           }
         }.layoutWeight(1).width('100%').cachedCount(NativeUiTheme.LIST_CACHE)
           .padding({ left: 16, right: 16 }).scrollBar(BarState.Off)
@@ -327,10 +328,6 @@ export struct NativeCaptureHome {
       Row() {
         Text($r('app.string.native_count', this.items.length, this.total)).fontSize(12)
           .fontColor($r('app.color.native_muted')).layoutWeight(1)
-        if (!this.actionsMode()) {
-          Button($r('app.string.native_full_search')).fontSize(13).constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12 })
-            .backgroundColor(Color.Transparent).fontColor(this.accent).onClick(() => NativeUiStore.openFeature('records'))
-        }
       }.width('100%').padding({ left: 18, right: 12, top: 2, bottom: 4 })
       Row() {
         Button(this.running ? $r('app.string.native_stop') : $r('app.string.native_start'))

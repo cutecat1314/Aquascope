@@ -2,6 +2,7 @@ import { NativeHistoryArchive, NativeHistoryBody, NativeHistoryCodec, NativeHist
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
 import { NativeUiStore } from './NativeUiStore';
 import { NativeCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeEmptyState } from './NativeEmptyState';
 
 @Component
 export struct NativeHistoryPage {
@@ -121,10 +122,22 @@ export struct NativeHistoryPage {
       List({ space: NativeUiTheme.LIST_SPACE }) {
         if (this.data.mode === 'archives') {
           ForEach(this.data.archives,(entry: NativeHistoryArchive) => { ListItem() { this.archive(entry) } },(entry: NativeHistoryArchive) => `${entry.token}:${entry.createdAt}:${entry.count}:${entry.bytes}`)
-          if (!this.busy && this.data.archives.length === 0) { ListItem() { Text($r('app.string.native_history_empty')).fontSize(14).fontColor($r('app.color.native_muted')).padding(40).width('100%').textAlign(TextAlign.Center) } }
+          if (!this.busy && this.data.archives.length === 0) {
+            ListItem() {
+              NativeEmptyState({ title: $r('app.string.native_history_empty_title'), hint: $r('app.string.native_history_empty'),
+                actionLabel: $r('app.string.native_import'), disabled: this.busy, symbol: $r('sys.symbol.clock'),
+                onAction: () => this.run('history_import') })
+            }
+          }
         } else if (this.data.mode === 'requests') {
           ForEach(this.data.requests,(entry: NativeHistoryRequest) => { ListItem() { this.request(entry) } },(entry: NativeHistoryRequest) => `${this.data.archive?.token}:${entry.index}`)
-          if (!this.busy && this.data.requests.length === 0) { ListItem() { Text($r('app.string.native_history_no_requests')).fontSize(14).fontColor($r('app.color.native_muted')).padding(40).width('100%') } }
+          if (!this.busy && this.data.requests.length === 0) {
+            ListItem() {
+              NativeEmptyState({ title: $r('app.string.native_history_no_requests'), actionLabel: $r('app.string.native_refresh'),
+                disabled: this.busy, symbol: $r('sys.symbol.doc_text'),
+                onAction: () => this.run('history_open', this.data.archive?.token ?? '') })
+            }
+          }
         } else if (this.data.record !== null) {
           ListItem() {
             Column({ space: 8 }) {

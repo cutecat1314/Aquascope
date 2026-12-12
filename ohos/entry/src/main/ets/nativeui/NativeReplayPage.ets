@@ -3,7 +3,8 @@ import { NativeAdvancedCodec, NativeEditorField, NativeEditorItem, NativeEditorQ
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
-import { NativeCardModifier, NativeRowCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeEmptyState } from './NativeEmptyState';
 import { NativeUiErrors } from './NativeUiErrors';
 
 const REPLAY_METHODS: string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
@@ -21,7 +22,6 @@ export struct NativeReplayPage {
   @State editing: boolean = false;
   private active: boolean = false;
   private card: NativeCardModifier = new NativeCardModifier();
-  private rowCard: NativeRowCardModifier = new NativeRowCardModifier();
   aboutToAppear(): void { this.active = true; this.run('get'); }
   aboutToDisappear(): void { this.active = false; }
   private value(id: string): string {
@@ -126,10 +126,11 @@ export struct NativeReplayPage {
         }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 }).scrollBar(BarState.Off)
       } else {
         List({ space: NativeUiTheme.LIST_SPACE }) {
-          if (this.data.items.length === 0) {
+          if (this.data.items.length === 0 && !this.busy) {
             ListItem() {
-              Text($r('app.string.native_replay_empty')).fontSize(14).fontColor($r('app.color.native_muted'))
-                .padding(32).width('100%').textAlign(TextAlign.Center)
+              NativeEmptyState({ title: $r('app.string.native_replay_empty'), hint: $r('app.string.native_replay_empty_hint'),
+                actionLabel: $r('app.string.native_new'), disabled: this.busy, symbol: $r('sys.symbol.arrow_counterclockwise'),
+                onAction: () => this.run('new') })
             }
           }
           ForEach(this.data.items, (item: NativeEditorItem) => {

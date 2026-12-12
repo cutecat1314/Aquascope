@@ -1,11 +1,13 @@
 /** Derive display colors from the saved accent; never rewrite the preference. */
 export class NativeUiPalette {
   /**
-   * Lightest dark surface the accent is drawn on (dark native_track). Contrast
-   * only improves on the darker background and surface, so this is the binding
-   * case for the 4.5:1 guarantee.
+   * Accent text is drawn on this track and on a 10% accent blend over it.
+   * The tinted chip is usually the binding contrast case; the darker/lighter
+   * page and card surfaces are checked by the resource contrast test.
    */
   private static readonly DARK_TRACK: number[] = [38, 43, 51];
+  /** Light native_track used by segmented groups and tinted action chips. */
+  private static readonly LIGHT_TRACK: number[] = [236, 240, 246];
   private static luminance(red: number, green: number, blue: number): number {
     const channels: number[] = [red, green, blue].map((value: number) => {
       const channel: number = value / 255;
@@ -16,22 +18,33 @@ export class NativeUiPalette {
   static isDark(color: number): boolean {
     return NativeUiPalette.luminance((color >>> 16) & 255, (color >>> 8) & 255, color & 255) < 0.25;
   }
+  private static contrast(foreground: number[], background: number[], dark: boolean): number {
+    const first: number = NativeUiPalette.luminance(foreground[0], foreground[1], foreground[2]);
+    const second: number = NativeUiPalette.luminance(background[0], background[1], background[2]);
+    return dark ? (first + 0.05) / (second + 0.05) : (second + 0.05) / (first + 0.05);
+  }
+
   static accent(saved: string, dark: boolean): string {
-    if (!dark) return saved;
     const rgb: number = Number.parseInt(saved.substring(3), 16);
     const red: number = (rgb >>> 16) & 255, green: number = (rgb >>> 8) & 255, blue: number = rgb & 255;
-    const surface: number = NativeUiPalette.luminance(NativeUiPalette.DARK_TRACK[0],
-      NativeUiPalette.DARK_TRACK[1], NativeUiPalette.DARK_TRACK[2]);
-    for (let step: number = 0; step <= 20; step++) {
-      const mix: number = step / 20;
-      const r: number = Math.round(red + (255 - red) * mix);
-      const g: number = Math.round(green + (255 - green) * mix);
-      const b: number = Math.round(blue + (255 - blue) * mix);
-      if ((NativeUiPalette.luminance(r, g, b) + 0.05) / (surface + 0.05) >= 4.5) {
-        return '#FF' + [r, g, b].map((value: number) => value.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const background: number[] = dark ? NativeUiPalette.DARK_TRACK : NativeUiPalette.LIGHT_TRACK;
+    // Dark themes lighten toward white; light themes deepen toward black.
+    for (let step: number = 0; step <= 80; step++) {
+      const mix: number = step / 80;
+      const target: number = dark ? 255 : 0;
+      const channels: number[] = [
+        Math.round(red + (target - red) * mix),
+        Math.round(green + (target - green) * mix),
+        Math.round(blue + (target - blue) * mix)
+      ];
+      const tint: number[] = channels.map((value: number, index: number) =>
+        Math.round(value * 0.1 + background[index] * 0.9));
+      if (NativeUiPalette.contrast(channels, background, dark) >= 4.5 &&
+        NativeUiPalette.contrast(channels, tint, dark) >= 4.5) {
+        return '#FF' + channels.map((value: number) => value.toString(16).padStart(2, '0')).join('').toUpperCase();
       }
     }
-    return '#FFFFFFFF';
+    return dark ? '#FFFFFFFF' : '#FF000000';
   }
   static onAction(saved: string): string {
     const rgb: number = Number.parseInt(saved.substring(3), 16);

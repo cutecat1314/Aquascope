@@ -79,8 +79,8 @@ export struct NativeMcpPage {
         ListItem() {
           Column({ space: 6 }) {
             Row({ space: 8 }) {
-              Circle().width(8).height(8)
-                .fill(this.data.connected ? $r('app.color.native_success') : $r('app.color.native_muted'))
+              Row().width(8).height(8).borderRadius(4)
+                .backgroundColor(this.data.connected ? $r('app.color.native_success') : $r('app.color.native_muted'))
               Text(this.data.connected ? $r('app.string.native_mcp_running') : $r('app.string.native_mcp_stopped'))
                 .fontSize(15).fontWeight(FontWeight.Medium)
                 .fontColor(this.data.connected ? $r('app.color.native_success') : $r('app.color.native_muted'))

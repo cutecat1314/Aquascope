@@ -18,7 +18,7 @@
     },
     {
       "name": "native_muted",
-      "value": "#657084"
+      "value": "#5D687A"
     },
     {
       "name": "native_divider",
@@ -26,11 +26,11 @@
     },
     {
       "name": "native_primary",
-      "value": "#4A6CF7"
+      "value": "#4361DE"
     },
     {
       "name": "native_success",
-      "value": "#1F8B4C"
+      "value": "#177A43"
     },
     {
       "name": "native_error",
@@ -50,19 +50,19 @@
     },
     {
       "name": "native_code_comment",
-      "value": "#829187"
+      "value": "#5F6F65"
     },
     {
       "name": "native_code_string",
-      "value": "#4CA579"
+      "value": "#2A704C"
     },
     {
       "name": "native_code_number",
-      "value": "#C27B35"
+      "value": "#95601F"
     },
     {
       "name": "native_code_keyword",
-      "value": "#9B72CF"
+      "value": "#7850A8"
     },
     {
       "name": "native_qr_surface",

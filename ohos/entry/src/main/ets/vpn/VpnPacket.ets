@@ -730,11 +730,84 @@ export class ICMPPacketFactory {
   }
 
   /**
+   * Validate the IPv6 base header and the extension chain this VPN may see.
+   * Returns 0 for a packet whose declared chain is inside the payload, 1 for
+   * truncation/invalid lengths/excessive chain depth. ESP has no parseable
+   * length after its SPI/sequence header, so validation stops there; it is
+   * never interpreted as TCP/UDP by the caller.
+   */
+  static v6ChainStatus(data: Uint8Array): number {
+    if (data.length < 40 || (data[0] >>> 4) !== 6) return 1;
+    const payloadLength: number = (data[4] << 8) | data[5];
+    const payloadEnd: number = 40 + payloadLength;
+    if (payloadEnd > data.length) return 1;
+    let next: number = data[6];
+    let pos: number = 40;
+    for (let depth: number = 0; depth <= 16; depth++) {
+      if (next === 59 || next === 50) return 0; // no next header / ESP
+      if (next === 0 || next === 43 || next === 60 || next === 135 ||
+          next === 139 || next === 140) {
+        if (pos + 2 > payloadEnd) return 1;
+        const length: number = (data[pos + 1] + 1) * 8;
+        if (length < 8 || pos + length > payloadEnd) return 1;
+        next = data[pos];
+        pos += length;
+        continue;
+      }
+      if (next === 44) {
+        if (pos + 8 > payloadEnd) return 1;
+        const flags: number = (data[pos + 2] << 8) | data[pos + 3];
+        if ((flags & 0x0006) !== 0) return 1; // reserved bits must be zero
+        next = data[pos];
+        pos += 8;
+        continue;
+      }
+      if (next === 51) {
+        if (pos + 2 > payloadEnd) return 1;
+        const length: number = (data[pos + 1] + 2) * 4;
+        if (length < 12 || pos + length > payloadEnd) return 1;
+        next = data[pos];
+        pos += length;
+        continue;
+      }
+      // No recognizable extension header. Upper-layer protocols (TCP/UDP)
+      // and unknown protocols are handled by the VPN's normal policy.
+      return 0;
+    }
+    return 1; // chain too deep / possible loop
+  }
+
+  static isV6Fragment(data: Uint8Array): boolean {
+    if (data.length < 40 || (data[0] >>> 4) !== 6) return false;
+    const end: number = Math.min(data.length, 40 + ((data[4] << 8) | data[5]));
+    let next: number = data[6];
+    let pos: number = 40;
+    for (let depth: number = 0; depth < 16; depth++) {
+      if (next === 44) {
+        if (pos + 8 > end) return false;
+        const flags: number = (data[pos + 2] << 8) | data[pos + 3];
+        // Fragment Offset is bits 3..15; M flag is bit 0.
+        return (flags & 0x0001) !== 0 || (flags & 0xfff8) !== 0;
+      }
+      if (next === 0 || next === 43 || next === 60) {
+        if (pos + 2 > end) return false;
+        const length: number = (data[pos + 1] + 1) * 8;
+        if (pos + length > end) return false;
+        next = data[pos];
+        pos += length;
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /**
    * 构造 ICMPv6 Destination Unreachable (type 1, code 0 No Route) 响应包。
    * 用于接管 IPv6 默认路由后拒绝 v6 连接，诱导应用回退到可捕获的 IPv4。
    */
   static createV6Unreachable(data: Uint8Array): Uint8Array | null {
-    if (data.length < 40 || (data[0] >>> 4) !== 6) {
+    if (ICMPPacketFactory.v6ChainStatus(data) !== 0) {
       return null;
     }
     const originalSrc: Uint8Array = data.slice(8, 24);

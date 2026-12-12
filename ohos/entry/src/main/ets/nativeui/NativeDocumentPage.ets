@@ -12,15 +12,27 @@ export struct NativeDocumentPage {
   @Prop feature: string = '';
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
   @StorageLink('nativeUiTint') tint: string = '#1A4A6CF7';
+  @StorageLink('nativeUiDiscardRequested') @Watch('onBack') discardRequested: number = 0;
   @State data: NativeEditorResult = new NativeEditorResult();
   @State busy: boolean = false;
   @State error: ResourceStr = '';
   @State notice: ResourceStr = '';
   @State valid: boolean = true;
   private active: boolean = false;
+  /** Last document confirmed by native; drives the dirty check and save gate. */
+  private saved: string = '';
   private card: NativeCardModifier = new NativeCardModifier();
   aboutToAppear(): void { this.active = true; this.run('get'); }
   aboutToDisappear(): void { this.active = false; }
+  private dirty(): boolean { return this.saved.length > 0 && this.value('document') !== this.saved; }
+  private onBack(): void { if (this.active) this.leave(); }
+  private leave(): void {
+    if (this.busy) return;
+    if (!this.dirty()) { NativeUiStore.leaveAdvanced(); return; }
+    this.getUIContext().showAlertDialog({ title: $r('app.string.native_unsaved'), message: $r('app.string.native_discard_prompt'),
+      primaryButton: { value: $r('app.string.native_cancel'), action: () => {} },
+      secondaryButton: { value: $r('app.string.native_discard'), action: () => NativeUiStore.leaveAdvanced() } });
+  }
   private value(id: string): string {
     const field = this.data.fields.find((item: NativeEditorField) => item.id === id);
     return field?.value ?? '';
@@ -29,13 +41,21 @@ export struct NativeDocumentPage {
     for (const field of this.data.fields) if (field.id === id) field.value = value;
     this.data = this.copy();
   }
+  /** Reuse the arrays and output instead of JSON round-tripping the whole state per keystroke. */
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
+    const data = new NativeEditorResult();
+    data.version = this.data.version; data.feature = this.data.feature;
+    data.fields = this.data.fields; data.actions = this.data.actions;
+    data.items = this.data.items; data.output = this.data.output;
+    data.token = this.data.token; data.target = this.data.target;
+    data.route = this.data.route; data.routeTarget = this.data.routeTarget;
+    data.selected = this.data.selected; data.offset = this.data.offset;
+    data.total = this.data.total; data.connected = this.data.connected;
     return data;
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
+    if (action === 'save' && !this.dirty()) return;
     this.busy = true; this.error = ''; this.notice = '';
     const query = new NativeEditorQuery(this.feature, action);
     query.fields = this.data.fields;
@@ -44,6 +64,7 @@ export struct NativeDocumentPage {
       if (!this.active) return;
       if (raw === null) { this.notice = $r('app.string.native_cancelled'); return; }
       this.data = NativeAdvancedCodec.parse(raw, this.feature);
+      if (['get', 'save', 'import'].includes(action)) this.saved = this.value('document');
       if (action === 'save') this.notice = $r('app.string.native_saved');
       if (action === 'import') this.notice = $r('app.string.native_saved');
       if (action === 'export') this.notice = $r('app.string.native_form_export');
@@ -53,7 +74,7 @@ export struct NativeDocumentPage {
   build() {
     Column({ space: 10 }) {
       NativeSecondaryHeader({ title: NativeUiCatalog.title(this.feature), action: $r('app.string.native_save'),
-        disabled: this.busy || !this.valid, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); },
+        disabled: this.busy || !this.valid || !this.dirty(), onBack: () => this.leave(),
         onAction: () => this.run('save') })
       if (this.busy) { LoadingProgress().width(24).height(24) }
       if (this.error !== '') {

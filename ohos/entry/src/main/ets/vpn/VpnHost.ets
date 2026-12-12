@@ -47,18 +47,23 @@ export class VpnHost {
     const handshake: number[] = [];
     let record: number = 0;
     let required: number = 4;
+    // The whole inspected message is bounded to 64 KiB. Record headers and
+    // declared lengths are checked before indexing; malformed records return
+    // "no host" rather than throwing or treating truncated input as complete.
     while (handshake.length < required && record < 65536) {
-      if (data.length < record + 5) { result.incomplete = true; return result; }
+      if (record + 5 > data.length) { result.incomplete = true; return result; }
       if (data[record] !== 0x16 || data[record + 1] !== 3) return result;
       const length: number = (data[record + 3] << 8) | data[record + 4];
-      if (length === 0 || record + 5 + length > 65536) return result;
+      if (length === 0 || length > 16384 || record + 5 + length > 65536) {
+        return result;
+      }
       if (data.length < record + 5 + length) { result.incomplete = true; return result; }
       for (let i: number = record + 5; i < record + 5 + length; i++) handshake.push(data[i]);
       record += 5 + length;
       if (handshake.length >= 4) {
         if (handshake[0] !== 1) return result;
         required = 4 + (handshake[1] << 16) + (handshake[2] << 8) + handshake[3];
-        if (required > 65536) return result;
+        if (required > 65536 || required < 4) return result;
       }
     }
     if (handshake.length < 39 || handshake.length < required) return result;

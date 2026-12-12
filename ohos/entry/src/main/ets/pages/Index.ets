@@ -1,8 +1,7 @@
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
-import { WithEnv } from '@kit.ArkUI';
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { NativeWorkspace } from '../nativeui/NativeWorkspace';
-import { NativeUiTheme } from '../nativeui/NativeUiTheme';
 import { NativeUiStore } from '../nativeui/NativeUiStore';
 import { NativeSystemBars } from '../nativeui/NativeSystemBars';
 import { NativeUiErrors } from '../nativeui/NativeUiErrors';
@@ -19,21 +18,17 @@ struct Index {
   @StorageLink('nativeUiFeature') @Watch('syncSystemBars') feature: string = 'http';
   @StorageLink('nativeUiBottomNavigation') @Watch('syncSystemBars') bottomNavigation: boolean = true;
   @State bottomSurface: boolean = true;
-  // API 26 system environment: the system font scale is observed directly and the
-  // clamped value is published to the whole UI subtree through WithEnv.
-  @Env(WritableEnvKey.FONT_SCALE) systemFontScale: number;
   private loaded: boolean = false;
   private lastAppearance: string = '';
   aboutToAppear(): void {
     this.loaded = true;
     NativeUiStore.bindContext(this.getUIContext());
+    // Forms and tools own scrollable lists. Resize follows the caret and keeps
+    // the focused editor reachable under the soft keyboard on API 20+.
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE_WITH_CARET);
     this.applyAppearance(); this.syncSurface(); this.syncSystemBars();
   }
   onWillApplyTheme(): void { this.syncSurface(); this.syncSystemBars(); }
-  private clampedFontScale(): number {
-    const scale: number = this.systemFontScale > 0 ? this.systemFontScale : 1;
-    return Math.min(NativeUiTheme.FONT_SCALE_MAX, Math.max(NativeUiTheme.FONT_SCALE_MIN, scale));
-  }
   private syncSystemBars(): void {
     NativeSystemBars.sync();
     this.bottomSurface = NativeSystemBars.bottomSurface();
@@ -64,22 +59,19 @@ struct Index {
       Column().width('100%').height('100%')
         .backgroundColor(this.bottomSurface ? $r('app.color.native_surface') : $r('app.color.native_background'))
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
-      WithEnv() {
-        // WithEnv accepts exactly one child, so the page and its overlay share one stack.
-        Stack() {
-          NativeWorkspace()
-          if (!this.ready) {
-            Column({ space: 12 }) {
-              if (this.error.length === 0) { LoadingProgress().width(32).height(32) }
-              Text(this.error.length > 0 ? NativeUiErrors.resolve(this.error) : $r('app.string.native_initializing')).fontColor($r('app.color.native_text')).copyOption(CopyOptions.LocalDevice)
-              if (this.error.length > 0) {
-                Button($r('app.string.native_retry_initialize'))
-                  .onClick(() => NativeUiStore.retryStart())
-              }
-            }.padding(24).backgroundColor($r('app.color.native_surface')).borderRadius(12)
-          }
-        }.width('100%').height('100%')
-      }.env(WritableEnvKey.FONT_SCALE, this.clampedFontScale())
+      Stack() {
+        NativeWorkspace()
+        if (!this.ready) {
+          Column({ space: 12 }) {
+            if (this.error.length === 0) { LoadingProgress().width(32).height(32) }
+            Text(this.error.length > 0 ? NativeUiErrors.resolve(this.error) : $r('app.string.native_initializing')).fontColor($r('app.color.native_text')).copyOption(CopyOptions.LocalDevice)
+            if (this.error.length > 0) {
+              Button($r('app.string.native_retry_initialize'))
+                .onClick(() => NativeUiStore.retryStart())
+            }
+          }.padding(24).backgroundColor($r('app.color.native_surface')).borderRadius(12)
+        }
+      }.width('100%').height('100%')
     }.width('100%').height('100%').backgroundColor($r('app.color.native_background'))
   }
   onBackPress(): boolean { return NativeUiStore.backNative(); }

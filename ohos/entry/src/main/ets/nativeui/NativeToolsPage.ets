@@ -4,6 +4,7 @@ import { NativeDetailCodec, NativeToolQuery } from './NativeDetailModels';
 import { NativeUiCatalog, NativeFeatureLink } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
 import { NativeCardModifier, NativeSectionTitleModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeEmptyState } from './NativeEmptyState';
 import { NativeUiGlyphs } from './NativeUiGlyphs';
 import { NativeUiErrors } from './NativeUiErrors';
 
@@ -78,8 +79,9 @@ export struct NativeToolsPage {
         this.toolGrid(false, $r('app.string.native_tools_advanced'))
         if (this.tools(true).length + this.tools(false).length === 0) {
           ListItem() {
-            Text($r('app.string.native_no_matches')).fontSize(14).fontColor($r('app.color.native_muted'))
-              .padding(32).width('100%').textAlign(TextAlign.Center)
+            NativeEmptyState({ title: $r('app.string.native_no_matches'), hint: $r('app.string.native_tool_search_empty_hint'),
+              actionLabel: $r('app.string.native_clear'), symbol: $r('sys.symbol.magnifyingglass'),
+              onAction: () => this.query = '' })
           }
         }
       }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 }).scrollBar(BarState.Off)
@@ -142,7 +144,8 @@ export struct NativeToolRunner {
               .onChange((text: string) => this.input = text)
             Row({ space: 8 }) {
               ForEach(this.actions(), (action: NativeToolLink) => {
-                Button(action.label).layoutWeight(1).fontSize(13).constraintSize({ minHeight: 42 }).borderRadius(21).enabled(!this.busy)
+                Button(action.label).layoutWeight(1).fontSize(NativeUiTheme.CAPTION)
+                  .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).borderRadius(NativeUiTheme.RADIUS_PILL).enabled(!this.busy)
                   .backgroundColor($r('app.color.native_track')).fontColor(this.accent).onClick(() => this.run(action.id))
               }, (action: NativeToolLink) => action.id)
             }.width('100%')
@@ -155,7 +158,8 @@ export struct NativeToolRunner {
             Row() {
               Text($r('app.string.native_output')).fontSize(14).fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.native_text')).layoutWeight(1)
-              Button($r('app.string.native_copy_output')).fontSize(12).constraintSize({ minHeight: 36 }).enabled(this.output.length > 0)
+              Button($r('app.string.native_copy_output')).fontSize(NativeUiTheme.MICRO)
+                .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN }).enabled(this.output.length > 0)
                 .backgroundColor(Color.Transparent).fontColor(this.accent).onClick(() => NativeUiStore.perform('copyText', this.output))
             }.width('100%')
             if (this.output.length === 0) {

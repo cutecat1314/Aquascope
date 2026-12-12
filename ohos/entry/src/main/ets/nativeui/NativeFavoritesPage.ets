@@ -2,7 +2,8 @@ import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorItem, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
-import { NativeCardModifier, NativeRowCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeRowCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeEmptyState } from './NativeEmptyState';
 import { NativeUiErrors } from './NativeUiErrors';
 
 /** Dedicated native screen for stored favorites. */
@@ -54,10 +55,11 @@ export struct NativeFavoritesPage {
         Text(this.notice).fontSize(12).fontColor($r('app.color.native_muted')).padding({ left: 16, right: 16 }).width('100%')
       }
       List({ space: NativeUiTheme.LIST_SPACE }) {
-        if (this.data.items.length === 0) {
+        if (this.data.items.length === 0 && !this.busy) {
           ListItem() {
-            Text($r('app.string.native_favorites_empty')).fontSize(14).fontColor($r('app.color.native_muted'))
-              .padding(32).width('100%').textAlign(TextAlign.Center)
+            NativeEmptyState({ title: $r('app.string.native_favorites_empty'), hint: $r('app.string.native_favorites_empty_hint'),
+              actionLabel: $r('app.string.native_full_search'), symbol: $r('sys.symbol.star'),
+              onAction: () => NativeUiStore.openFeature('records') })
           }
         }
         ForEach(this.data.items, (item: NativeEditorItem) => {
@@ -68,8 +70,10 @@ export struct NativeFavoritesPage {
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 Text(item.detail).fontSize(12).fontColor($r('app.color.native_muted')).maxLines(1)
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              Button($r('app.string.native_delete')).fontSize(12).fontColor($r('app.color.native_error'))
+              Button($r('app.string.native_delete')).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_error'))
+                .constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
                 .backgroundColor(Color.Transparent).enabled(!this.busy).monopolizeEvents(true)
+                .accessibilityText($r('app.string.native_delete'))
                 .onClick(() => this.remove(item.id))
             }.width('100%').attributeModifier(this.rowCard)
               .accessibilityText(`${item.title} ${item.detail}`)

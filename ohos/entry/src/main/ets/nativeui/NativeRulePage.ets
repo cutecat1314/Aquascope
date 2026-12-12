@@ -4,6 +4,7 @@ import { NativeDocumentForm } from './NativeDocumentForm';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
 import { NativeCardModifier, NativeRowCardModifier, NativeUiTheme } from './NativeUiTheme';
+import { NativeEmptyState } from './NativeEmptyState';
 import { NativeUiErrors } from './NativeUiErrors';
 
 /** Dedicated native screen for rule sets that keep native field forms. */
@@ -96,10 +97,10 @@ export struct NativeRulePage {
                 .onChange((value: boolean) => this.toggleGlobal(value))
             }.attributeModifier(this.rowCard)
           }
-          if (this.data.items.length === 0) {
+          if (this.data.items.length === 0 && !this.busy) {
             ListItem() {
-              Text($r('app.string.native_form_rules_empty')).fontSize(13).fontColor($r('app.color.native_muted'))
-                .padding(32).width('100%').textAlign(TextAlign.Center)
+              NativeEmptyState({ title: $r('app.string.native_form_rules_empty'), actionLabel: $r('app.string.native_new'),
+                disabled: this.busy, symbol: $r('sys.symbol.list_number'), onAction: () => this.run('new') })
             }
           }
           ForEach(this.data.items, (item: NativeEditorItem) => {
@@ -111,7 +112,8 @@ export struct NativeRulePage {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(['up', 'down', 'delete'], (action: string) => {
                     Button(action === 'up' ? $r('app.string.native_move_up') : action === 'down' ? $r('app.string.native_move_down') : $r('app.string.native_delete'))
-                      .fontSize(12).constraintSize({ minHeight: 36 }).borderRadius(18).margin(3)
+                      .fontSize(NativeUiTheme.MICRO).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
+                      .borderRadius(NativeUiTheme.RADIUS_PILL).margin(3)
                       .backgroundColor($r('app.color.native_track')).fontColor($r('app.color.native_text'))
                       .enabled(!this.busy).monopolizeEvents(true)
                       .onClick(() => {
