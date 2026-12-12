@@ -239,8 +239,8 @@ bool MapInterceptor::ApplyRule(const MapRule& rule, Exchange* exchange,
     }
     std::string response_json;
     std::string run_error;
-    if (!runner_(rule.item.script, RequestJson(*exchange), &response_json,
-                 &run_error)) {
+    if (!runner_(rule.item.script, RequestJson(*exchange), exchange->cancelled,
+                 &response_json, &run_error)) {
       if (error != nullptr) {
         *error = run_error.empty() ? "map_script_failed" : run_error;
       }

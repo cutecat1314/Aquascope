@@ -122,6 +122,11 @@ void TestHarExport() {
   Check(report.ok(), "har export succeeds");
   Check(report.bytes_written > 0 && !report.sha256.empty(),
         "har export reports bytes and hash");
+  std::string hashed;
+  Check(aquascope::storage::ReadFileBytes(target, &hashed) &&
+            report.sha256 == aquascope::crypto::Sha256Hex(hashed) &&
+            report.bytes_written == hashed.size(),
+        "incremental HAR hash and byte count match final content");
 
   std::string content;
   aquascope::storage::ReadFileBytes(target, &content);
@@ -182,6 +187,85 @@ void TestHarExport() {
     }
   }
   Check(saw_first && saw_second, "har export covers both records");
+
+  auto tunnel = Summary(4, 200, 0, 0);
+  tunnel.method = "CONNECT";
+  tunnel.url = "tcp://h2c.test:8080";
+  tunnel.protocol = "TCP tunnel";
+  store.Create(4, 0, 0, &tunnel.request_body_id);
+  store.Create(4, 1, 0, &tunnel.response_body_id);
+  index.Add(tunnel);
+  const std::string tunnel_target = g_root + "/tunnel.har";
+  Check(aquascope::exporting::ExportHar(&index, &store, tunnel_target).ok(),
+        "tunnel har export succeeds");
+  std::string tunnel_text;
+  Check(aquascope::storage::ReadFileBytes(tunnel_target, &tunnel_text),
+        "tunnel har readable");
+  Check(tunnel_text.find("\"_aquascopeOpaqueTunnel\":true") !=
+            std::string::npos &&
+        tunnel_text.find(
+            "\"_aquascopeTunnelProtocol\":\"TCP tunnel\"") !=
+            std::string::npos,
+        "opaque tunnel is explicitly marked in HAR metadata");
+}
+
+void TestPagedHarOrderAndEmptyHash() {
+  ResetRoot();
+  aquascope::capture::BodyStore store(g_root + "/bodies", 1024 * 1024);
+  aquascope::query::CaptureIndex index(&store);
+  constexpr uint64_t kRecords = 257;
+  for (uint64_t id = 1; id <= kRecords; ++id) {
+    auto summary = Summary(id, 200, 0, 0);
+    store.Create(id, 0, 0, &summary.request_body_id);
+    store.Create(id, 1, 0, &summary.response_body_id);
+    Check(index.Add(summary) == aquascope::query::QueryStatus::kOk,
+          "paged HAR fixture add");
+  }
+  const std::string target = g_root + "/paged.har";
+  const auto report = aquascope::exporting::ExportHar(&index, &store, target);
+  Check(report.ok(), "large HAR export succeeds with fixed ID window");
+  std::string content;
+  Check(aquascope::storage::ReadFileBytes(target, &content),
+        "paged HAR output readable");
+  uint64_t expected = kRecords;
+  std::size_t offset = 0;
+  std::size_t rows = 0;
+  while (offset < content.size()) {
+    const std::size_t end = content.find('\n', offset);
+    const std::string line = content.substr(
+        offset, end == std::string::npos ? std::string::npos : end - offset);
+    if (!line.empty()) {
+      aquascope::json::Value entry;
+      auto parsed = aquascope::json::Parse(line.substr(0, line.size() - 1), &entry);
+      const auto* id_value = entry.Find("_id");
+      Check(parsed.ok && id_value != nullptr && id_value->IsNumber() &&
+                static_cast<uint64_t>(id_value->AsInt(0)) == expected,
+            "large HAR preserves newest-first order and unique ids");
+      --expected;
+      ++rows;
+    }
+    if (end == std::string::npos) break;
+    offset = end + 1;
+  }
+  Check(rows == kRecords && expected == 0,
+        "large HAR emits every record once");
+  Check(report.sha256 == aquascope::crypto::Sha256Hex(content),
+        "paged HAR incremental hash equals whole-file hash");
+
+  aquascope::query::CaptureIndex empty;
+  const std::string empty_target = g_root + "/empty.har";
+  const auto empty_report = aquascope::exporting::ExportHar(&empty, nullptr, empty_target);
+  Check(empty_report.ok() && empty_report.bytes_written == 0 &&
+            empty_report.sha256 == aquascope::crypto::Sha256Hex(""),
+        "empty HAR retains empty-content SHA-256");
+  aquascope::exporting::CancelToken cancelled;
+  cancelled.Cancel();
+  const std::string cancelled_empty = g_root + "/cancelled-empty.har";
+  const auto cancelled_report = aquascope::exporting::ExportHar(
+      &empty, nullptr, cancelled_empty, &cancelled);
+  Check(cancelled_report.status == aquascope::exporting::ExportStatus::kCancelled &&
+            !std::filesystem::exists(cancelled_empty),
+        "pre-cancelled empty HAR removes its empty output file");
 }
 
 void TestCancel() {
@@ -224,6 +308,7 @@ int main() {
   g_root = (std::filesystem::temp_directory_path() / "aquascope_export_probe").string();
   TestBodyExport();
   TestHarExport();
+  TestPagedHarOrderAndEmptyHash();
   TestCancel();
   std::error_code error;
   std::filesystem::remove_all(g_root, error);

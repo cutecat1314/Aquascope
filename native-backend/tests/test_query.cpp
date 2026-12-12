@@ -2,9 +2,13 @@
 #include "capture_index.h"
 #include "event_bridge.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -152,6 +156,70 @@ void TestBodyAndFramePaging() {
         "frame tail page");
   Check(index.FramePage(1, 201, 0, &frames) == QueryStatus::kInvalidOffset,
         "frame offset beyond count rejected");
+
+  for (std::size_t frame = 0;
+       frame < aquascope::query::kMaxRetainedFramesPerRecord + 50; ++frame) {
+    Check(index.AppendFrame(1, "stream-frame-" + std::to_string(frame)) ==
+              QueryStatus::kOk,
+          "append bounded stream frame");
+  }
+  uint32_t total = 0;
+  Check(index.FrameCount(1, &total) == QueryStatus::kOk &&
+            total == aquascope::query::kMaxRetainedFramesPerRecord,
+        "frame preview retention is capped without failing the stream");
+  Check(index.FramePage(
+            1, aquascope::query::kMaxRetainedFramesPerRecord - 1, 1,
+            &frames) == QueryStatus::kOk &&
+            frames.size() == 1 &&
+            frames.front().find("\"clipped\":true") != std::string::npos,
+        "last retained frame carries an explicit clipped marker");
+}
+
+void TestBodyIoDoesNotHoldIndexLock() {
+  ResetRoot();
+  BodyStore store(g_root + "/body-io-bodies", 1024 * 1024);
+  CaptureIndex index(&store);
+  uint64_t body_id = 0;
+  store.Create(1, 0, 0, &body_id);
+  const std::string payload(8192, 'x');
+  store.Append(body_id, reinterpret_cast<const uint8_t*>(payload.data()),
+               payload.size(), true);
+  store.Flush(body_id);
+  Check(index.Add(MakeSummary(1, body_id, 0)) == QueryStatus::kOk,
+        "body I/O fixture added");
+
+  std::promise<void> entered;
+  std::promise<void> release;
+  auto entered_future = entered.get_future();
+  auto release_future = release.get_future();
+  index.set_body_io_gate_for_test([&] {
+    entered.set_value();
+    release_future.wait();
+  });
+  std::string page;
+  auto body_result = std::async(std::launch::async, [&] {
+    return index.BodyPage(1, 0, 0, 128, &page);
+  });
+  Check(entered_future.wait_for(std::chrono::seconds(2)) ==
+            std::future_status::ready,
+        "body I/O test reaches out-of-lock gate");
+
+  auto append_result = std::async(std::launch::async, [&] {
+    return index.AppendFrame(1, "while-body-io-blocked");
+  });
+  const bool append_finished = append_result.wait_for(std::chrono::seconds(2)) ==
+                               std::future_status::ready;
+  Check(append_finished, "AppendFrame proceeds while BodyStore I/O is blocked");
+  if (append_finished) {
+    Check(append_result.get() == QueryStatus::kOk,
+          "concurrent append succeeds during body I/O");
+  }
+  release.set_value();
+  Check(body_result.wait_for(std::chrono::seconds(2)) ==
+            std::future_status::ready &&
+        body_result.get() == QueryStatus::kOk,
+        "body page completes after gate release");
+  index.set_body_io_gate_for_test(nullptr);
 }
 
 void TestRelease() {
@@ -167,6 +235,40 @@ void TestRelease() {
         "released frames report missing");
   Check(index.Release(999) == QueryStatus::kNotFound,
         "releasing unknown record reports not found");
+}
+
+void TestSnapshotRevision() {
+  ResetRoot();
+  CaptureIndex index;
+  uint64_t revision = index.revision();
+  auto changed = [&](const char* what) {
+    const uint64_t next = index.revision();
+    Check(next > revision, what);
+    revision = next;
+  };
+  Check(index.Update(1, 200, 0, 0) == QueryStatus::kNotFound,
+        "missing update does not advance revision");
+  Check(index.revision() == revision, "failed write leaves revision unchanged");
+  Check(index.Add(MakeSummary(1)) == QueryStatus::kOk, "revision fixture add");
+  changed("add advances snapshot revision");
+  Check(index.Add(MakeSummary(1)) == QueryStatus::kDuplicate &&
+            index.revision() == revision,
+        "duplicate add does not advance revision");
+  Check(index.Update(1, 201, 12, 34) == QueryStatus::kOk, "revision update");
+  changed("update advances revision");
+  Check(index.UpdateIdentity(1, "POST", "https://example.test/changed", "HTTP/2") ==
+            QueryStatus::kOk, "revision identity");
+  changed("identity update advances revision");
+  Check(index.UpdateDetails(1, "Created", {}, {}) == QueryStatus::kOk,
+        "revision details");
+  changed("details update advances revision");
+  Check(index.AppendFrame(1, R"({"type":"ping"})") == QueryStatus::kOk,
+        "revision frame");
+  changed("frame append invalidates snapshot cache even if DTO bytes are unchanged");
+  Check(index.Release(1) == QueryStatus::kOk, "revision release");
+  changed("release invalidates snapshot cache even though released is not in DTO");
+  index.Clear();
+  changed("clear advances revision");
 }
 
 void TestEventGapRebuild() {
@@ -204,7 +306,9 @@ int main() {
   TestOutsideWindowQuery();
   TestHeaderPaging();
   TestBodyAndFramePaging();
+  TestBodyIoDoesNotHoldIndexLock();
   TestRelease();
+  TestSnapshotRevision();
   TestEventGapRebuild();
   std::error_code error;
   std::filesystem::remove_all(g_root, error);

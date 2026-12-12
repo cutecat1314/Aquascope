@@ -17,15 +17,21 @@ struct SseEvent {
 
 class SseParser {
  public:
-  void Feed(const std::string& bytes, std::vector<SseEvent>* events);
+  static constexpr std::size_t kMaxEventBytes = 1024 * 1024;
+
+  // False means the bounded event/line ceiling was exceeded. Already emitted
+  // events remain valid; the caller must stop feeding this stream.
+  bool Feed(const std::string& bytes, std::vector<SseEvent>* events,
+            std::string* error = nullptr);
 
  private:
-  void ProcessLine(const std::string& line, SseEvent* event);
+  bool ProcessLine(const std::string& line, SseEvent* event);
   void Dispatch(SseEvent* event, std::vector<SseEvent>* events);
 
   std::string buffer_;
   SseEvent pending_;
   bool has_pending_ = false;
+  bool failed_ = false;
 };
 
 }  // namespace aquascope::streams

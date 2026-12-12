@@ -201,10 +201,13 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
       });
   engine_.SetReport(
       [this](const std::string& payload) { reports_->Enqueue(payload); });
-  engine_.SetFetch([this](const std::string& url) {
+  engine_.SetFetch([this](const std::string& url,
+                          const script::CancelCheck& cancelled,
+                          uint32_t remaining_ms, std::string* fetch_error) {
     tools::HttpSpec spec;
     spec.url = url;
-    spec.timeout_ms = 1500;
+    spec.timeout_ms = std::min<uint32_t>(1500, remaining_ms);
+    spec.cancelled = cancelled;
     spec.ca_directory = ca_directory_;
     spec.ca_pem = upstream_ca_pem_;
     // Rule scripts are shared artifacts: their fetch may not probe loopback,
@@ -213,7 +216,10 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
     spec.scope = tools::OutboundScope::kPublicOnly;
     spec.max_body_bytes = 8u * 1024u * 1024u;
     auto result = tools::ExecuteHttp(spec);
-    if (!result.ok) throw std::runtime_error(result.error);
+    if (!result.ok) {
+      *fetch_error = result.error.empty() ? "fetch_failed" : result.error;
+      return script::FetchResponse{};
+    }
     script::FetchResponse out;
     out.status_code = result.status;
     out.body = std::move(result.body);
@@ -432,49 +438,130 @@ void NativeBackend::PersistCapture(uint64_t id) {
       static_cast<int64_t>(std::filesystem::file_size(history_path_, code));
   if (!history_.CommitIndex(&index, &error)) history_error_ = error;
 }
+NativeBackend::SnapshotCounters NativeBackend::snapshot_counters_for_test() {
+  std::lock_guard<std::mutex> lock(snapshot_mutex_);
+  return {snapshot_rebuilds_, snapshot_cache_hits_};
+}
+
 std::string NativeBackend::Snapshot() {
-  auto value = Parse(capture_.Snapshot());
-  value.Set("recoveredCorruptBodies",
-            json::Value::Integer(recovered_corrupt_bodies_));
-  {
-    std::unique_lock<std::mutex> guard(history_mutex_, std::try_to_lock);
-    if (guard.owns_lock() && !history_error_.empty())
-      value.Set("error", json::Value::String(history_error_));
-  }
-  {
-    std::lock_guard<std::recursive_mutex> lock(control_);
-    if (!capture_.listening())
-      value.Set("port", json::Value::Integer(std::max<int64_t>(
-                            1, Number(config_, "port", 9099))));
-    value.Set("confirmClear",
-              json::Value::Bool(Boolean(preferences_, "clearConfirm", true)));
+  std::lock_guard<std::mutex> snapshot_lock(snapshot_mutex_);
+  for (;;) {
+    const uint64_t revision = index_.revision();
+    std::string history_error;
+    bool history_available = false;
+    {
+      std::unique_lock<std::mutex> guard(history_mutex_, std::try_to_lock);
+      history_available = guard.owns_lock();
+      if (history_available) history_error = history_error_;
+    }
+
+    std::string key;
+    auto field = [&key](const std::string& value) {
+      key.append(std::to_string(value.size()));
+      key.push_back(':');
+      key.append(value);
+      key.push_back(';');
+    };
+    field(std::to_string(revision));
+    field(history_available ? history_error : std::string("history-busy"));
+
+    bool listening = false;
+    bool capturing = false;
+    uint16_t session_port = 0;
+    int64_t configured_port = 9099;
+    bool confirm_clear = true;
+    bool bottom_navigation = true;
+    std::string theme, locale, accent;
+    std::size_t paused = 0;
+    {
+      std::lock_guard<std::recursive_mutex> lock(control_);
+      listening = capture_.listening();
+      capturing = capture_.capturing();
+      session_port = capture_.port();
+      configured_port = std::max<int64_t>(1, Number(config_, "port", 9099));
+      confirm_clear = Boolean(preferences_, "clearConfirm", true);
+      theme = Text(preferences_, "theme", "system");
+      if (theme != "system" && theme != "light" && theme != "dark") theme = "system";
+      locale = Text(preferences_, "locale");
+      if (locale.size() > 35) locale.clear();
+      accent = Text(preferences_, "accent", "#FF4A6CF7");
+      static const std::regex color("^#[0-9a-fA-F]{8}$");
+      if (!std::regex_match(accent, color)) accent = "#FF4A6CF7";
+      bottom_navigation = Boolean(preferences_, "bottomNavigation", true);
+      paused = engine_.pauses().Pending().size();
+    }
+
+    bool platform_bound = false;
+    bool vpn_running = false;
+    bool command_pending = false;
+    uint64_t command_id = 0;
+    bool command_enabled = false;
+    {
+      std::lock_guard<std::mutex> lock(platform_mutex_);
+      platform_bound = platform_bound_;
+      vpn_running = vpn_running_;
+      command_pending = platform_request_ > platform_receipt_;
+      command_id = platform_request_;
+      command_enabled = platform_enabled_;
+    }
+    field(listening ? "listen" : "stopped");
+    field(capturing ? "capture" : "paused");
+    field(std::to_string(session_port));
+    field(std::to_string(configured_port));
+    field(confirm_clear ? "confirm" : "no-confirm");
+    field(theme);
+    field(locale);
+    field(accent);
+    field(bottom_navigation ? "bottom" : "no-bottom");
+    field(std::to_string(paused));
+    field(platform_bound ? (vpn_running ? "vpn-on" : "vpn-off") : "platform-unbound");
+    field(command_pending ? std::to_string(command_id) : std::string("no-command"));
+    if (command_pending) field(command_enabled ? "enable" : "disable");
+    field(std::to_string(recovered_corrupt_bodies_));
+
+    if (snapshot_initialized_ && key == snapshot_key_) {
+      ++snapshot_cache_hits_;
+      return snapshot_cache_;
+    }
+
+    // CaptureIndex changes must not land between Query and the revision that
+    // authorizes reuse. Retry rather than caching a mixed row/revision state.
+    if (revision != index_.revision()) continue;
+    auto value = capture_.SnapshotValue();
+    if (revision != index_.revision()) continue;
+    value.Set("running", json::Value::Bool(capturing));
+    value.Set("port", json::Value::Integer(static_cast<int64_t>(
+        listening ? session_port : configured_port)));
+
+    value.Set("recoveredCorruptBodies",
+              json::Value::Integer(recovered_corrupt_bodies_));
+    if (history_available && !history_error.empty())
+      value.Set("error", json::Value::String(history_error));
+    if (!listening)
+      value.Set("port", json::Value::Integer(configured_port));
+    value.Set("confirmClear", json::Value::Bool(confirm_clear));
     auto presentation = json::Value::Object();
-    auto theme = Text(preferences_, "theme", "system");
-    if (theme != "system" && theme != "light" && theme != "dark") theme = "system";
-    auto locale = Text(preferences_, "locale");
-    if (locale.size() > 35) locale.clear();
-    auto accent = Text(preferences_, "accent", "#FF4A6CF7");
-    static const std::regex color("^#[0-9a-fA-F]{8}$");
-    if (!std::regex_match(accent, color)) accent = "#FF4A6CF7";
     presentation.Set("theme", json::Value::String(theme));
     presentation.Set("locale", json::Value::String(locale));
     presentation.Set("accent", json::Value::String(accent));
-    presentation.Set("bottomNavigation", json::Value::Bool(Boolean(preferences_, "bottomNavigation", true)));
-    presentation.Set("pausedCount", json::Value::Integer(engine_.pauses().Pending().size()));
+    presentation.Set("bottomNavigation", json::Value::Bool(bottom_navigation));
+    presentation.Set("pausedCount", json::Value::Integer(static_cast<int64_t>(paused)));
     value.Set("presentation", presentation);
-  }
-  std::lock_guard<std::mutex> lock(platform_mutex_);
-  if (platform_bound_) {
-    value.Set("running",
-              json::Value::Bool(vpn_running_ && capture_.capturing()));
-    if (platform_request_ > platform_receipt_) {
-      auto command = json::Value::Object();
-      command.Set("id", json::Value::Integer(platform_request_));
-      command.Set("enabled", json::Value::Bool(platform_enabled_));
-      value.Set("platformCommand", command);
+    if (platform_bound) {
+      value.Set("running", json::Value::Bool(vpn_running && capturing));
+      if (command_pending) {
+        auto command = json::Value::Object();
+        command.Set("id", json::Value::Integer(static_cast<int64_t>(command_id)));
+        command.Set("enabled", json::Value::Bool(command_enabled));
+        value.Set("platformCommand", command);
+      }
     }
+    snapshot_cache_ = json::Serialize(value);
+    snapshot_key_ = std::move(key);
+    snapshot_initialized_ = true;
+    ++snapshot_rebuilds_;
+    return snapshot_cache_;
   }
-  return json::Serialize(value);
 }
 bool NativeBackend::PlatformCapture(bool enabled, std::string* error) {
   std::unique_lock<std::mutex> lock(platform_mutex_);
@@ -606,6 +693,24 @@ std::string NativeBackend::SetConfig(const std::string& id, bool enabled) {
   return Config();
 }
 
+bool NativeBackend::CommitConfig(std::string* error) {
+  std::lock_guard<std::recursive_mutex> lock(control_);
+  if (closed_.load()) {
+    *error = "runtime_closed";
+    return false;
+  }
+  // Settings never touch rule documents, so the configuration alone is
+  // published in one atomic replace instead of the multi-document rule
+  // transaction. The rule version and the applied rule snapshot stay intact.
+  if (!storage::AtomicWriteFile(root_ + "/.aquascope/config.cnf",
+                                json::Serialize(config_), false)
+           .ok()) {
+    *error = "config_write_failed";
+    return false;
+  }
+  ConfigureProtocol();
+  return true;
+}
 bool NativeBackend::CommitDocuments(const json::Value& source,
                                     std::string* error) {
   std::lock_guard<std::recursive_mutex> lock(control_);
@@ -821,8 +926,14 @@ mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
 }
 void NativeBackend::SavePreferences() {
   if (closed_.load()) throw std::runtime_error("runtime_closed");
-  if (!storage::AtomicWriteFile(root_ + "/ui_config.json",
-                                json::Serialize(preferences_), false)
+  const std::string serialized = json::Serialize(preferences_);
+  // Presentation saves arrive on every tap of "save"; skip the replace when
+  // the file already carries exactly these bytes.
+  std::string existing;
+  if (storage::ReadFileBytes(root_ + "/ui_config.json", &existing) &&
+      existing == serialized)
+    return;
+  if (!storage::AtomicWriteFile(root_ + "/ui_config.json", serialized, false)
            .ok())
     throw std::runtime_error("preference_write_failed");
 }

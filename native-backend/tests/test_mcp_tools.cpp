@@ -256,6 +256,22 @@ void TestDispatch() {
   result = aquascope::mcp::DispatchTool(
       "update_script", "{\"index\":0,\"name\":\"s\"}", context);
   Check(result.ok, "mcp update_script");
+  result = aquascope::mcp::DispatchTool(
+      "update_script",
+      "{\"index\":0,\"remote_url\":\"http://user:pass@script.test/s.js\"}",
+      context);
+  Check(!result.ok && result.error == "invalid_remote_url",
+        "script remote_url rejects embedded credentials");
+  result = aquascope::mcp::DispatchTool(
+      "create_script",
+      "{\"urls\":\"https://script.test/*\",\"remote_url\":\"file:///etc/passwd\"}",
+      context);
+  Check(!result.ok && result.error == "invalid_remote_url",
+        "script remote_url rejects non-http schemes");
+  result = aquascope::mcp::DispatchTool(
+      "update_script",
+      "{\"index\":0,\"remote_url\":\"https://scripts.test/s.js\"}", context);
+  Check(result.ok, "script remote_url accepts credential-free https");
   result = aquascope::mcp::DispatchTool("remove_script", "{\"index\":0}",
                                        context);
   Check(result.ok, "mcp remove_script");

@@ -18,6 +18,39 @@ DecompressResult LimitResult() {
   return result;
 }
 
+DecompressResult RatioLimitResult() {
+  DecompressResult result;
+  result.ratio_hit = true;
+  result.error = "compression_ratio_limit";
+  return result;
+}
+
+bool ExceedsRatio(std::size_t produced, std::size_t input_size,
+                  std::size_t max_ratio) {
+  if (max_ratio == 0 || input_size == 0 || produced < kRatioFloorBytes) {
+    return false;
+  }
+  // produced > input_size * max_ratio without overflowing the product:
+  // (produced - 1) / max_ratio >= input_size is exactly that condition.
+  return (produced - 1) / max_ratio >= input_size;
+}
+
+// Returns true when either ceiling was hit. The caller must stop decoding and
+// destroy its decoder before returning the matching result.
+bool ExceedsLimits(std::size_t produced, std::size_t input_size,
+                   std::size_t output_limit, std::size_t max_ratio,
+                   DecompressResult* result) {
+  if (produced > output_limit) {
+    *result = LimitResult();
+    return true;
+  }
+  if (ExceedsRatio(produced, input_size, max_ratio)) {
+    *result = RatioLimitResult();
+    return true;
+  }
+  return false;
+}
+
 DecompressResult ErrorResult(const char* error) {
   DecompressResult result;
   result.error = error;
@@ -25,7 +58,7 @@ DecompressResult ErrorResult(const char* error) {
 }
 
 DecompressResult Inflate(const std::string& input, std::size_t limit,
-                         bool gzip) {
+                         bool gzip, std::size_t max_ratio) {
   z_stream stream{};
   if (inflateInit2(&stream, gzip ? 15 + 32 : 15) != Z_OK) {
     return ErrorResult("inflate_init_failed");
@@ -39,9 +72,10 @@ DecompressResult Inflate(const std::string& input, std::size_t limit,
     stream.avail_out = sizeof(buffer);
     const int rc = inflate(&stream, Z_NO_FLUSH);
     const std::size_t produced = sizeof(buffer) - stream.avail_out;
-    if (result.data.size() + produced > limit) {
+    if (ExceedsLimits(result.data.size() + produced, input.size(), limit,
+                     max_ratio, &result)) {
       inflateEnd(&stream);
-      return LimitResult();
+      return result;
     }
     result.data.append(reinterpret_cast<const char*>(buffer), produced);
     if (rc == Z_STREAM_END) {
@@ -61,7 +95,8 @@ DecompressResult Inflate(const std::string& input, std::size_t limit,
   return result;
 }
 
-DecompressResult InflateZstd(const std::string& input, std::size_t limit) {
+DecompressResult InflateZstd(const std::string& input, std::size_t limit,
+                             std::size_t max_ratio) {
   ZSTD_DStream* stream = ZSTD_createDStream();
   if (stream == nullptr) {
     return ErrorResult("zstd_init_failed");
@@ -78,9 +113,10 @@ DecompressResult InflateZstd(const std::string& input, std::size_t limit) {
       result.error = "zstd_error";
       break;
     }
-    if (result.data.size() + out.pos > limit) {
+    if (ExceedsLimits(result.data.size() + out.pos, input.size(), limit,
+                     max_ratio, &result)) {
       ZSTD_freeDStream(stream);
-      return LimitResult();
+      return result;
     }
     result.data.append(buffer.data(), out.pos);
     if (rc == 0) {
@@ -102,7 +138,8 @@ DecompressResult InflateZstd(const std::string& input, std::size_t limit) {
   return result;
 }
 
-DecompressResult InflateBrotli(const std::string& input, std::size_t limit) {
+DecompressResult InflateBrotli(const std::string& input, std::size_t limit,
+                               std::size_t max_ratio) {
   BrotliDecoderState* state =
       BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
   if (state == nullptr) {
@@ -118,9 +155,10 @@ DecompressResult InflateBrotli(const std::string& input, std::size_t limit) {
     const BrotliDecoderResult rc = BrotliDecoderDecompressStream(
         state, &available_in, &next_in, &available_out, &next_out, nullptr);
     const std::size_t produced = sizeof(buffer) - available_out;
-    if (result.data.size() + produced > limit) {
+    if (ExceedsLimits(result.data.size() + produced, input.size(), limit,
+                     max_ratio, &result)) {
       BrotliDecoderDestroyInstance(state);
-      return LimitResult();
+      return result;
     }
     result.data.append(reinterpret_cast<const char*>(buffer), produced);
     if (rc == BROTLI_DECODER_RESULT_SUCCESS) {
@@ -144,19 +182,20 @@ DecompressResult InflateBrotli(const std::string& input, std::size_t limit) {
 
 DecompressResult DecompressPreview(CompressionKind kind,
                                    const std::string& input,
-                                   std::size_t output_limit) {
+                                   std::size_t output_limit,
+                                   std::size_t max_expansion_ratio) {
   if (output_limit == 0) {
     return ErrorResult("invalid_limit");
   }
   switch (kind) {
     case CompressionKind::kGzip:
-      return Inflate(input, output_limit, true);
+      return Inflate(input, output_limit, true, max_expansion_ratio);
     case CompressionKind::kDeflate:
-      return Inflate(input, output_limit, false);
+      return Inflate(input, output_limit, false, max_expansion_ratio);
     case CompressionKind::kZstd:
-      return InflateZstd(input, output_limit);
+      return InflateZstd(input, output_limit, max_expansion_ratio);
     case CompressionKind::kBrotli:
-      return InflateBrotli(input, output_limit);
+      return InflateBrotli(input, output_limit, max_expansion_ratio);
   }
   return ErrorResult("unknown_kind");
 }

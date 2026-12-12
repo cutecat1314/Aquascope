@@ -90,6 +90,32 @@ std::string BlockType(const json::Value& args) {
   return type == "blockResponse" ? "blockResponse" : "blockRequest";
 }
 
+bool RemoteUrlValid(const json::Value& args) {
+  if (!Has(args, "remote_url")) {
+    return true;
+  }
+  const std::string url = Text(args, "remote_url");
+  if (url.empty()) {
+    return true;  // Clearing a previously stored value is allowed.
+  }
+  // This field is metadata only: the native engine never fetches it. Reject
+  // credentials/control characters so a future fetcher cannot inherit a
+  // poisoned URL, and so the field stays a plain https reference in UI/MCP.
+  if (url.size() > 2048 || url.find_first_of("\r\n") != std::string::npos) {
+    return false;
+  }
+  if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+    return false;
+  }
+  const std::size_t scheme = url.find("://");
+  const std::size_t start = scheme + 3;
+  const std::size_t stop = url.find_first_of("/?#", start);
+  const std::string authority =
+      url.substr(start, stop == std::string::npos ? std::string::npos
+                                                  : stop - start);
+  return !authority.empty() && authority.find('@') == std::string::npos;
+}
+
 json::Value MakeItem(const std::string& kind, const json::Value& args) {
   json::Value item = json::Value::Object();
   if (kind == "block") {
@@ -425,6 +451,9 @@ RuleResult RuleService::Create(const std::string& kind,
   if (kind == "script" && !Has(args, "urls")) {
     return Failure("urls_required");
   }
+  if (kind == "script" && !RemoteUrlValid(args)) {
+    return Failure("invalid_remote_url");
+  }
   json::Value* rules = found->second.Find("rules");
   const int64_t index = static_cast<int64_t>(rules->array.size());
   rules->Push(MakeItem(kind, args));
@@ -472,6 +501,9 @@ RuleResult RuleService::Update(const std::string& kind,
   json::Value* item = Item(kind, index);
   if (item == nullptr) {
     return Failure("invalid_index");
+  }
+  if (kind == "script" && !RemoteUrlValid(args)) {
+    return Failure("invalid_remote_url");
   }
   MergeFields(kind, args, item);
   json::Value root = json::Value::Object();

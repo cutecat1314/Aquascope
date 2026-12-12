@@ -5,6 +5,7 @@
 #include <openssl/x509v3.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstring>
 #include <filesystem>
@@ -16,7 +17,9 @@
 #include "../storage/sha256.h"
 #ifdef _WIN32
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #else
+#include <netdb.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -30,11 +33,33 @@ void Close(SocketHandle fd) {
   ::close(static_cast<int>(fd));
 #endif
 }
+bool TransientSocketFailure() {
+#ifdef _WIN32
+  const int error = WSAGetLastError();
+  return error == WSAEWOULDBLOCK || error == WSAETIMEDOUT ||
+         error == WSAEINTR;
+#else
+  return errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT ||
+         errno == EINTR;
+#endif
+}
 int BioRead(BIO* bio, char* data, int length) {
-  return static_cast<Stream*>(BIO_get_data(bio))->ReadRaw(data, length);
+  BIO_clear_retry_flags(bio);
+  const int n =
+      static_cast<Stream*>(BIO_get_data(bio))->ReadRaw(data, length);
+  // The sockets are blocking with SO_RCVTIMEO. A timeout/WOULDBLOCK is not a
+  // fatal TLS error: without the retry flag OpenSSL records a syscall failure
+  // and the whole SSL object becomes unusable, which later surfaces as
+  // seemingly unrelated SSL_write errors.
+  if (n < 0 && TransientSocketFailure()) BIO_set_retry_read(bio);
+  return n;
 }
 int BioWrite(BIO* bio, const char* data, int length) {
-  return static_cast<Stream*>(BIO_get_data(bio))->WriteRaw(data, length);
+  BIO_clear_retry_flags(bio);
+  const int n =
+      static_cast<Stream*>(BIO_get_data(bio))->WriteRaw(data, length);
+  if (n < 0 && TransientSocketFailure()) BIO_set_retry_write(bio);
+  return n;
 }
 long BioCtrl(BIO*, int command, long, void*) {
   return command == BIO_CTRL_FLUSH ? 1 : 0;
@@ -147,6 +172,63 @@ std::unique_ptr<Stream> Stream::Connect(const std::string& host, uint16_t port,
 #endif
   return std::make_unique<Stream>(fd, true);
 }
+std::unique_ptr<Stream> Stream::ConnectResolved(const std::string& address,
+                                                 uint16_t port,
+                                                 std::string* error,
+                                                 uint32_t timeout_ms) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_NUMERICHOST;
+  addrinfo* result = nullptr;
+  if (getaddrinfo(address.c_str(), std::to_string(port).c_str(), &hints,
+                  &result) != 0 ||
+      result == nullptr) {
+    if (error != nullptr) *error = "unclassified_address";
+    return {};
+  }
+  const SocketHandle invalid =
+#ifdef _WIN32
+      static_cast<SocketHandle>(INVALID_SOCKET);
+#else
+      static_cast<SocketHandle>(-1);
+#endif
+  SocketHandle fd = invalid;
+  for (addrinfo* candidate = result; candidate != nullptr;
+       candidate = candidate->ai_next) {
+    fd = ::socket(candidate->ai_family, candidate->ai_socktype,
+                  candidate->ai_protocol);
+    if (fd == invalid) continue;
+#ifdef _WIN32
+    DWORD ms = timeout_ms;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&ms),
+               sizeof(ms));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&ms),
+               sizeof(ms));
+#else
+    timeval tv{static_cast<long>(timeout_ms / 1000),
+               static_cast<long>((timeout_ms % 1000) * 1000)};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+    if (connect(fd, candidate->ai_addr,
+                static_cast<int>(candidate->ai_addrlen)) == 0)
+      break;
+#ifdef _WIN32
+    closesocket(fd);
+#else
+    ::close(fd);
+#endif
+    fd = invalid;
+  }
+  freeaddrinfo(result);
+  if (fd == invalid) {
+    if (error != nullptr) *error = "connect_failed";
+    return {};
+  }
+  return std::make_unique<Stream>(fd, true);
+}
+
 int Stream::ReadRaw(char* data, std::size_t count) {
   if (!input_.empty()) {
     auto n = std::min(count, input_.size());
@@ -167,16 +249,63 @@ int Stream::WriteRaw(const char* data, std::size_t count) {
 #endif
 }
 int Stream::Read(char* data, std::size_t count) {
+  last_read_error_ = 0;
+  last_ssl_error_ = SSL_ERROR_NONE;
   if (!application_input_.empty()) {
     auto n = std::min(count, application_input_.size());
     std::memcpy(data, application_input_.data(), n);
     application_input_.erase(0, n);
     return static_cast<int>(n);
   }
-  return ssl_
-             ? SSL_read(ssl_, data,
-                        static_cast<int>(std::min<std::size_t>(count, INT_MAX)))
-             : ReadRaw(data, count);
+  if (!ssl_) {
+    const int n = ReadRaw(data, count);
+    if (n <= 0) {
+#ifdef _WIN32
+      last_read_error_ = n == 0 ? 0 : WSAGetLastError();
+#else
+      last_read_error_ = n == 0 ? 0 : errno;
+#endif
+    }
+    return n;
+  }
+  const int n =
+      SSL_read(ssl_, data, static_cast<int>(std::min<std::size_t>(count, INT_MAX)));
+  if (n <= 0) {
+    last_ssl_error_ = SSL_get_error(ssl_, n);
+    if (last_ssl_error_ == SSL_ERROR_SYSCALL) {
+#ifdef _WIN32
+      last_read_error_ = WSAGetLastError();
+#else
+      last_read_error_ = errno;
+#endif
+    }
+  }
+  return n;
+}
+
+bool Stream::LastReadRetryable() const {
+  if (last_ssl_error_ == SSL_ERROR_WANT_READ ||
+      last_ssl_error_ == SSL_ERROR_WANT_WRITE)
+    return true;
+  if (last_ssl_error_ == SSL_ERROR_SYSCALL) {
+#ifdef _WIN32
+    return last_read_error_ == WSAEWOULDBLOCK ||
+           last_read_error_ == WSAETIMEDOUT ||
+           last_read_error_ == WSAEINTR;
+#else
+    return last_read_error_ == EAGAIN || last_read_error_ == EWOULDBLOCK ||
+           last_read_error_ == ETIMEDOUT || last_read_error_ == EINTR;
+#endif
+  }
+  if (last_ssl_error_ != SSL_ERROR_NONE) return false;
+  if (last_read_error_ == 0) return false;
+#ifdef _WIN32
+  return last_read_error_ == WSAEWOULDBLOCK ||
+         last_read_error_ == WSAETIMEDOUT || last_read_error_ == WSAEINTR;
+#else
+  return last_read_error_ == EAGAIN || last_read_error_ == EWOULDBLOCK ||
+         last_read_error_ == ETIMEDOUT || last_read_error_ == EINTR;
+#endif
 }
 bool Stream::Write(const std::string& data) {
   std::size_t pos = 0;

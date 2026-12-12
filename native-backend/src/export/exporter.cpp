@@ -60,6 +60,14 @@ json::Value SummaryHar(const query::RecordSummary& summary) {
   entry.Set("time", json::Value::Integer(0));
   entry.Set("pageref", json::Value::String("Aquascope"));
   entry.Set("_id", json::Value::Integer(static_cast<int64_t>(summary.record_id)));
+  // Non-HTTP tunnels have no per-stream HTTP semantics. Keep the explicit
+  // marker outside httpVersion so generic HAR readers do not interpret it as
+  // a real protocol version.
+  if (summary.protocol == "TCP tunnel" || summary.protocol == "TLS tunnel") {
+    entry.Set("_aquascopeOpaqueTunnel", json::Value::Bool(true));
+    entry.Set("_aquascopeTunnelProtocol",
+              json::Value::String(summary.protocol));
+  }
 
   json::Value request = json::Value::Object();
   request.Set("method", json::Value::String(summary.method));
@@ -130,7 +138,8 @@ const char* ExportStatusString(ExportStatus status) {
 }
 
 ExportReport WriteHarRecord(std::FILE* file, const query::RecordSummary& summary,
-                             capture::BodyStore* store, const CancelToken* cancel) {
+                             capture::BodyStore* store, const CancelToken* cancel,
+                             crypto::Sha256* hasher) {
   if(!file||!store)return Failure(ExportStatus::kInvalidArgument,"invalid_arguments");
   auto entry=SummaryHar(summary);
   auto post=json::Value::Object();post.Set("mimeType",json::Value::String("application/octet-stream"));post.Set("text",json::Value::String("_PP_REQUEST_BODY_"));post.Set("encoding",json::Value::String("base64"));entry.Find("request")->Set("postData",post);
@@ -143,7 +152,7 @@ ExportReport WriteHarRecord(std::FILE* file, const query::RecordSummary& summary
                             "Proxy-Authorization", "X-Api-Key"};
   entry = RedactHarEntry(entry, redaction);
   const auto serialized=json::Serialize(entry);std::size_t offset=0;ExportReport report;
-  auto write=[&](const std::string& bytes){if(ShouldStop(cancel))return false;if(std::fwrite(bytes.data(),1,bytes.size(),file)!=bytes.size())return false;report.bytes_written+=bytes.size();return true;};
+  auto write=[&](const std::string& bytes){if(ShouldStop(cancel))return false;if(std::fwrite(bytes.data(),1,bytes.size(),file)!=bytes.size())return false;if(hasher!=nullptr)hasher->Update(bytes);report.bytes_written+=bytes.size();return true;};
   for(const auto& part:std::vector<std::pair<std::string,uint64_t>>{{"_PP_REQUEST_BODY_",summary.request_body_id},{"_PP_RESPONSE_BODY_",summary.response_body_id}}){
     const std::string field="\"text\":\""+part.first+"\"";auto at=serialized.find(field,offset);
     if(at==std::string::npos)return Failure(ExportStatus::kInvalidArgument,"har_body_field_missing");at+=8;
@@ -217,32 +226,58 @@ ExportReport ExportHar(query::CaptureIndex* index, capture::BodyStore* store,
   if (index == nullptr || target_path.empty()) {
     return Failure(ExportStatus::kInvalidArgument, "invalid_arguments");
   }
-  query::QueryPage page;
-  if (index->Query(0, 0xffffffffu, &page) != query::QueryStatus::kOk) {
-    return Failure(ExportStatus::kNotFound, "query_failed");
-  }
+  const std::vector<uint64_t> record_ids = index->SnapshotIds();
+  const uint64_t initial_clear_generation = index->clear_generation();
 
   std::FILE* file = std::fopen(target_path.c_str(), "wb");
   if (file == nullptr) {
     return Failure(ExportStatus::kDiskError, "open_failed");
   }
+  crypto::Sha256 hasher;
   ExportReport report;
-  for (const query::RecordSummary& summary : page.items) {
+  if (ShouldStop(cancel)) {
+    std::fclose(file);
+    RemoveTarget(target_path);
+    return Failure(ExportStatus::kCancelled, "cancelled");
+  }
+  for (const uint64_t record_id : record_ids) {
     if (ShouldStop(cancel)) {
       std::fclose(file);
       RemoveTarget(target_path);
       return Failure(ExportStatus::kCancelled, "cancelled");
     }
-    const auto entry=WriteHarRecord(file,summary,store,cancel);
+    if (index->clear_generation() != initial_clear_generation) {
+      std::fclose(file);
+      RemoveTarget(target_path);
+      return Failure(ExportStatus::kNotFound, "query_window_changed");
+    }
+    query::RecordSummary summary;
+    if (index->Find(record_id, &summary, true) != query::QueryStatus::kOk) {
+      std::fclose(file);
+      RemoveTarget(target_path);
+      return Failure(ExportStatus::kNotFound, "query_window_changed");
+    }
+    const auto entry=WriteHarRecord(file,summary,store,cancel,&hasher);
     if(!entry.ok()){std::fclose(file);RemoveTarget(target_path);return entry;}
     report.bytes_written+=entry.bytes_written;
   }
-  std::fflush(file);
-  std::fclose(file);
-  std::string content;
-  if (storage::ReadFileBytes(target_path, &content)) {
-    report.sha256 = crypto::Sha256Hex(content);
+  if (index->clear_generation() != initial_clear_generation) {
+    std::fclose(file);
+    RemoveTarget(target_path);
+    return Failure(ExportStatus::kNotFound, "query_window_changed");
   }
+  if (std::fflush(file) != 0) {
+    std::fclose(file);
+    RemoveTarget(target_path);
+    return Failure(ExportStatus::kDiskError, "flush_failed");
+  }
+#ifdef _WIN32
+  _commit(_fileno(file));
+#else
+  fsync(fileno(file));
+#endif
+  std::fclose(file);
+  report.sha256 = hasher.FinalHex();
   return report;
 }
 

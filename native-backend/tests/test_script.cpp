@@ -3,7 +3,10 @@
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
+#include <future>
+#include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -17,7 +20,9 @@ void Check(bool cond, const char* what) {
   }
 }
 
-aquascope::script::FetchResponse MockFetch(const std::string&) {
+aquascope::script::FetchResponse MockFetch(
+    const std::string&, const aquascope::script::CancelCheck&, uint32_t,
+    std::string* error) {
   aquascope::script::FetchResponse response;
   response.status_code = 200;
   response.headers["content-type"] = "text/plain";
@@ -109,8 +114,59 @@ void TestCancel() {
   limits.timeout_ms = 5000;
   aquascope::script::ScriptHost host(g_root, limits, MockFetch);
   std::atomic<bool> cancel{true};
-  const auto result = host.Run("while (true) {}", "{}", &cancel);
+  const auto result = host.Run("while (true) {}", "{}",
+                               [&] { return cancel.load(); });
   Check(!result.ok && result.cancelled, "cancel stops script");
+}
+
+void TestFetchCancellationAndExceptionBoundary() {
+  std::atomic<bool> cancel{false};
+  std::atomic<bool> entered{false};
+  std::atomic<bool> observed_cancel{false};
+  aquascope::script::ScriptHost host(
+      g_root, {},
+      [&](const std::string&,
+          const aquascope::script::CancelCheck& cancelled, uint32_t,
+          std::string* error) {
+        entered.store(true);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+          if (cancelled && cancelled()) {
+            observed_cancel.store(true);
+            *error = "cancelled";
+            return aquascope::script::FetchResponse{};
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        *error = "timeout";
+        return aquascope::script::FetchResponse{};
+      });
+  auto pending = std::async(std::launch::async, [&] {
+    return host.Run("fetch('https://script.test/wait');", "{}",
+                    [&] { return cancel.load(); });
+  });
+  for (int i = 0; i < 200 && !entered.load(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  cancel.store(true);
+  const auto ready = pending.wait_for(std::chrono::seconds(2));
+  Check(ready == std::future_status::ready,
+        "blocking fetch returns after cancellation");
+  if (ready == std::future_status::ready) {
+    const auto result = pending.get();
+    Check(!result.ok && observed_cancel.load(),
+          "fetch handler observes the script cancellation flag");
+  }
+
+  aquascope::script::ScriptHost throwing(
+      g_root, {},
+      [](const std::string&, const aquascope::script::CancelCheck&, uint32_t,
+         std::string*) -> aquascope::script::FetchResponse {
+        throw std::runtime_error("must not cross the QuickJS C boundary");
+      });
+  const auto failed = throwing.Run("fetch('https://script.test/throw');", "{}");
+  Check(!failed.ok && failed.error.find("fetch_failed") != std::string::npos,
+        "C++ fetch exception becomes a script error instead of escaping");
 }
 
 void TestPromiseMicrotasks() {
@@ -141,6 +197,7 @@ int main() {
   TestMd5();
   TestTimeoutAndRecovery();
   TestCancel();
+  TestFetchCancellationAndExceptionBoundary();
   TestPromiseMicrotasks();
   TestEnvironmentRecycle();
 

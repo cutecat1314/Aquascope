@@ -119,6 +119,7 @@ void CaptureSession::Stop() {
   }
   for(auto& worker:workers_) if(worker.thread.joinable())worker.thread.join();
   workers_.clear();
+  if (h2_pool_ != nullptr) ClearUpstreamH2Pool(h2_pool_.get());
   capturing_.store(false);
 }
 
@@ -132,6 +133,13 @@ void CaptureSession::SetCapturing(bool capturing) {
 
 void CaptureSession::Configure(ProtocolOptions options) {
   std::lock_guard<std::mutex> lock(options_mutex_);
+  // An origin leg negotiated with the previous trust material must not serve
+  // the new configuration, so the pool is invalidated before it is replaced.
+  if (h2_pool_ == nullptr)
+    h2_pool_ = MakeUpstreamH2Pool();
+  else
+    ClearUpstreamH2Pool(h2_pool_.get());
+  options.h2_pool = h2_pool_;
   options_ = std::make_unique<ProtocolOptions>(std::move(options));
 }
 
@@ -255,7 +263,7 @@ void CaptureSession::Record(const interceptors::Exchange& exchange) {
   recorded_.fetch_add(1);
 }
 
-std::string CaptureSession::Snapshot() const {
+json::Value CaptureSession::SnapshotValue() const {
   json::Value items = json::Value::Array();
   uint32_t total = 0;
   if (index_ != nullptr) {
@@ -273,6 +281,7 @@ std::string CaptureSession::Snapshot() const {
         row.Set("url", json::Value::String(summary.url));
         row.Set("status", json::Value::Integer(summary.status));
         row.Set("reason", json::Value::String(summary.reason));
+        row.Set("protocol", json::Value::String(summary.protocol));
         row.Set("time", json::Value::String(std::to_string(summary.started_ms)));
         row.Set("type", json::Value::String("http"));
         row.Set("bytes", json::Value::Integer(static_cast<int64_t>(
@@ -294,7 +303,11 @@ std::string CaptureSession::Snapshot() const {
   root.Set("confirmClear", json::Value::Bool(true));
   root.Set("error", json::Value::String(""));
   root.Set("items", items);
-  return json::Serialize(root);
+  return root;
+}
+
+std::string CaptureSession::Snapshot() const {
+  return json::Serialize(SnapshotValue());
 }
 
 }  // namespace aquascope::runtime

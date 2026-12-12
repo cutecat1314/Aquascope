@@ -1,4 +1,6 @@
+#include <chrono>
 #include <cstdlib>
+#include <fstream>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -98,6 +100,48 @@ std::string Field(const Value& state, const std::string& key) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc >= 2 && std::string(argv[1]) == "--snapshot-bench") {
+    const std::string root = (std::filesystem::temp_directory_path() /
+        ("aquascope-snapshot-bench-" + std::to_string(runtime::NowMs()))).string();
+    std::filesystem::create_directories(root + "/.aquascope");
+    runtime::NativeBackend app(root);
+    for (uint64_t id = 1; id <= 200; ++id) {
+      query::RecordSummary row;
+      row.record_id = id;
+      row.method = id % 2 ? "GET" : "POST";
+      row.url = "https://example.test/api/items/" + std::to_string(id) + "?kind=test";
+      row.protocol = "HTTP/1.1";
+      row.reason = "OK";
+      row.status = 200;
+      row.started_ms = 1765500000000LL + id;
+      row.request_bytes = 128;
+      row.response_bytes = 4096;
+      if (app.index().Add(row) != query::QueryStatus::kOk) return 2;
+    }
+    const std::string baseline = app.Handle("getSnapshot", "").output;
+    if (argc >= 3) {
+      std::ofstream out(argv[2], std::ios::binary | std::ios::trunc);
+      out << baseline;
+    }
+    for (int round = 0; round < 5; ++round) {
+      const auto begin = std::chrono::steady_clock::now();
+      std::size_t bytes = 0;
+      for (int n = 0; n < 100; ++n) {
+        auto result = app.Handle("getSnapshot", "");
+        if (!result.ok || result.output != baseline) {
+          std::cerr << "snapshot mismatch at " << n << '\n';
+          return 3;
+        }
+        bytes += result.output.size();
+      }
+      const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - begin).count();
+      std::cout << "SNAPSHOT_BENCH round=" << round << " iterations=100 total_us="
+                << elapsed << " average_us=" << (elapsed / 100.0)
+                << " bytes_per_snapshot=" << (bytes / 100) << '\n';
+    }
+    return 0;
+  }
   if (argc == 3 && std::string(argv[1]) == "--crash-root") {
     runtime::NativeBackend owner(argv[2]);
     std::_Exit(0);
@@ -124,6 +168,79 @@ int main(int argc, char** argv) {
                 Text(*presentation.Find("presentation"), "theme") == "dark" &&
                 Text(*presentation.Find("presentation"), "accent") == "#FF556677",
             "persisted native preferences reach the production UI snapshot");
+      {
+        const std::string first = app.Handle("getSnapshot", "").output;
+        const auto initial = app.snapshot_counters_for_test();
+        Check(app.Handle("getSnapshot", "").output == first,
+              "idle snapshot cache preserves exact JSON");
+        auto idle = app.snapshot_counters_for_test();
+        Check(idle.cache_hits == initial.cache_hits + 1 &&
+                  idle.rebuilds == initial.rebuilds,
+              "idle snapshot is served without rebuilding");
+        Check(app.Handle("setConfig", "{\"id\":\"clearConfirm\",\"enabled\":false}").ok,
+              "snapshot preference mutation succeeds");
+        const std::string confirmation_off = app.Handle("getSnapshot", "").output;
+        Check(confirmation_off != first &&
+                  runtime::Boolean(Parse(confirmation_off), "confirmClear") == false,
+              "preference mutation invalidates snapshot cache");
+        interceptors::PauseEntry pause;
+        pause.key.request_id = 8172;
+        pause.key.pause_id = 1;
+        Check(app.rules().pauses().Pause(pause) ==
+                  interceptors::PauseStatus::kOk,
+              "snapshot pause fixture queued");
+        const std::string paused = app.Handle("getSnapshot", "").output;
+        Check(Number(*Parse(paused).Find("presentation"), "pausedCount") == 1,
+              "pause count changes snapshot without an index revision");
+        app.rules().pauses().Release(pause.key);
+        Check(app.Handle("getSnapshot", "").output == confirmation_off,
+              "pause release restores exact cached value");
+
+        Check(app.Handle("bindPlatform", "true").ok,
+              "snapshot platform binding succeeds");
+        std::thread command_thread([&app] {
+          std::string error;
+          app.platform_capture_for_test(false, &error);
+        });
+        std::string commanded;
+        for (int n = 0; n < 100; ++n) {
+          commanded = app.Handle("getSnapshot", "").output;
+          if (commanded.find("platformCommand") != std::string::npos) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        auto command = Parse(commanded).Find("platformCommand");
+        Check(command != nullptr && !runtime::Boolean(*command, "enabled", true),
+              "platform command id changes snapshot cache key");
+        const int64_t command_id = command == nullptr ? 0 : Number(*command, "id");
+        app.Handle("platformState", "{\"id\":" + std::to_string(command_id) +
+                                     ",\"running\":false,\"error\":\"\"}");
+        command_thread.join();
+        const std::string receipted = app.Handle("getSnapshot", "").output;
+        Check(receipted.find("platformCommand") == std::string::npos,
+              "platform receipt removes command from cached snapshot");
+
+        query::RecordSummary row;
+        row.record_id = 8173;
+        row.method = "GET";
+        row.url = "https://snapshot.invalid/before";
+        row.status = 200;
+        Check(app.index().Add(row) == query::QueryStatus::kOk,
+              "snapshot row fixture added");
+        const std::string added = app.Handle("getSnapshot", "").output;
+        Check(added != receipted && added.find("snapshot.invalid") != std::string::npos,
+              "row addition invalidates snapshot cache");
+        Check(app.index().UpdateIdentity(row.record_id, "POST",
+                  "https://snapshot.invalid/after", "HTTP/2") == query::QueryStatus::kOk,
+              "snapshot row updated");
+        const std::string changed = app.Handle("getSnapshot", "").output;
+        Check(changed != added && changed.find("/after") != std::string::npos &&
+                  changed.find("HTTP/2") != std::string::npos,
+              "row identity update invalidates snapshot cache");
+        app.index().Clear();
+        const std::string cleared = app.Handle("getSnapshot", "").output;
+        Check(cleared != changed && Parse(cleared).Find("items")->array.empty(),
+              "clear invalidates snapshot cache");
+      }
       bool conflict = false;
       try {
         runtime::NativeBackend second(root);

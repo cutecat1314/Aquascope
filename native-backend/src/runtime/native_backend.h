@@ -32,8 +32,16 @@ class NativeBackend {
   uint16_t mcp_port() const { return mcp_.port(); }
   uint64_t applied_version() const { return version_; }
   query::CaptureIndex& index() { return index_; }
+  std::shared_ptr<UpstreamH2Pool> h2_pool_for_test() {
+    return capture_.h2_pool();
+  }
   RuleEngine& rules() { return engine_; }
   const std::string& root() const { return root_; }
+  struct SnapshotCounters { uint64_t rebuilds = 0; uint64_t cache_hits = 0; };
+  SnapshotCounters snapshot_counters_for_test();
+  bool platform_capture_for_test(bool enabled, std::string* error) {
+    return PlatformCapture(enabled, error);
+  }
 
  private:
   void PersistCapture(uint64_t id);
@@ -42,8 +50,15 @@ class NativeBackend {
   std::string history_error_;
   int recovered_corrupt_bodies_ = 0;
   std::string Snapshot();
+  std::mutex snapshot_mutex_;
+  std::string snapshot_key_;
+  std::string snapshot_cache_;
+  uint64_t snapshot_rebuilds_ = 0;
+  uint64_t snapshot_cache_hits_ = 0;
+  bool snapshot_initialized_ = false;
   bool PlatformCapture(bool enabled, std::string* error);
   void ConfigureProtocol();
+  bool CommitConfig(std::string* error);
   void LoadRules();
   void SyncMcpRules();
   bool StartMcp();

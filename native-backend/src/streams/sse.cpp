@@ -11,9 +11,15 @@ void TrimCr(std::string* line) {
 
 }  // namespace
 
-void SseParser::Feed(const std::string& bytes, std::vector<SseEvent>* events) {
+bool SseParser::Feed(const std::string& bytes, std::vector<SseEvent>* events,
+                     std::string* error) {
   if (events == nullptr) {
-    return;
+    if (error != nullptr) *error = "sse_invalid_argument";
+    return false;
+  }
+  if (failed_) {
+    if (error != nullptr) *error = "sse_event_too_large";
+    return false;
   }
   buffer_ += bytes;
   std::size_t start = 0;
@@ -21,6 +27,11 @@ void SseParser::Feed(const std::string& bytes, std::vector<SseEvent>* events) {
     const std::size_t end = buffer_.find_first_of("\r\n", start);
     if (end == std::string::npos) {
       break;
+    }
+    if (end - start > kMaxEventBytes) {
+      failed_ = true;
+      if (error != nullptr) *error = "sse_event_too_large";
+      return false;
     }
     if (buffer_[end] == '\r' && end + 1 >= buffer_.size()) {
       break;
@@ -36,14 +47,24 @@ void SseParser::Feed(const std::string& bytes, std::vector<SseEvent>* events) {
       Dispatch(&pending_, events);
       continue;
     }
-    ProcessLine(line, &pending_);
+    if (!ProcessLine(line, &pending_)) {
+      failed_ = true;
+      if (error != nullptr) *error = "sse_event_too_large";
+      return false;
+    }
   }
   buffer_ = buffer_.substr(start);
+  if (buffer_.size() > kMaxEventBytes) {
+    failed_ = true;
+    if (error != nullptr) *error = "sse_event_too_large";
+    return false;
+  }
+  return true;
 }
 
-void SseParser::ProcessLine(const std::string& line, SseEvent* event) {
+bool SseParser::ProcessLine(const std::string& line, SseEvent* event) {
   if (line.empty() || line[0] == ':') {
-    return;
+    return true;
   }
   const std::size_t colon = line.find(':');
   std::string field = colon == std::string::npos ? line : line.substr(0, colon);
@@ -53,6 +74,11 @@ void SseParser::ProcessLine(const std::string& line, SseEvent* event) {
     value.erase(value.begin());
   }
   if (field == "data") {
+    const std::size_t added = value.size() + (event->data.empty() ? 0 : 1);
+    if (added > kMaxEventBytes ||
+        event->data.size() > kMaxEventBytes - added) {
+      return false;
+    }
     if (!event->data.empty()) {
       event->data.push_back('\n');
     }
@@ -72,6 +98,7 @@ void SseParser::ProcessLine(const std::string& line, SseEvent* event) {
     } catch (...) {
     }
   }
+  return true;
 }
 
 void SseParser::Dispatch(SseEvent* event, std::vector<SseEvent>* events) {

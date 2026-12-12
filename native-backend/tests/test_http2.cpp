@@ -347,6 +347,162 @@ void TestTranslation() {
         "response headers preserved");
 }
 
+void TestMalformedFrames() {
+  const std::string valid = SerializeSettings({{5, 65535}}, false);
+  for (std::size_t cut = 0; cut < 9; ++cut) {
+    Frame frame;
+    std::size_t consumed = 0;
+    std::string error;
+    Check(ParseFrame(valid.substr(0, cut), &consumed, &frame, &error) ==
+              FrameParseStatus::kNeedMore,
+          "short frame header needs more bytes");
+  }
+  for (std::size_t cut = 9; cut < valid.size() - 1; ++cut) {
+    Frame frame;
+    std::size_t consumed = 0;
+    std::string error;
+    Check(ParseFrame(valid.substr(0, cut), &consumed, &frame, &error) ==
+              FrameParseStatus::kNeedMore,
+          "truncated frame payload needs more bytes");
+  }
+  const struct {
+    const char* name;
+    std::vector<unsigned char> bytes;
+  } invalid[] = {
+      {"data stream zero", {0, 0, 0, 0, 0, 0, 0, 0, 0}},
+      {"settings stream nonzero", {0, 0, 0, 4, 0, 0, 0, 0, 1}},
+      {"settings ack payload", {0, 0, 1, 4, 1, 0, 0, 0, 0, 0}},
+      {"ping wrong length", {0, 0, 1, 6, 0, 0, 0, 0, 0, 0}},
+      {"ping stream nonzero", {0, 0, 8, 6, 0, 0, 0, 0, 1,
+                               0, 0, 0, 0, 0, 0, 0, 0}},
+      {"goaway stream nonzero", {0, 0, 8, 7, 0, 0, 0, 0, 1,
+                                 0, 0, 0, 0, 0, 0, 0, 0}},
+      {"window update wrong length", {0, 0, 3, 8, 0, 0, 0, 0, 0, 0, 0, 0}},
+      {"rst stream wrong length", {0, 0, 3, 3, 0, 0, 0, 0, 1, 0, 0, 0}},
+  };
+  for (const auto& item : invalid) {
+    Frame frame;
+    std::size_t consumed = 0;
+    std::string error;
+    const std::string raw(item.bytes.begin(), item.bytes.end());
+    const auto status = ParseFrame(raw, &consumed, &frame, &error);
+    Check(status == FrameParseStatus::kInvalid, item.name);
+  }
+  const std::string max_header("\x10\x00\x00\x04\x00\x00\x00\x00\x00", 9);
+  Frame max_frame;
+  std::size_t max_consumed = 0;
+  std::string max_error;
+  Check(ParseFrame(max_header, &max_consumed, &max_frame, &max_error) ==
+            FrameParseStatus::kNeedMore,
+        "1 MiB frame declaration waits for bounded payload");
+  const std::string bad_settings(7, '\0');
+  Check(ParseSettings(bad_settings).empty(),
+        "partial SETTINGS entry yields no settings");
+  bool ok = true;
+  Check(ParseWindowUpdate("", &ok) == 0 && !ok,
+        "empty WINDOW_UPDATE rejected");
+  ok = true;
+  const std::string zero_increment = SerializeWindowUpdate(0);
+  Frame parsed;
+  std::size_t consumed = 0;
+  std::string error;
+  Check(ParseFrame(zero_increment, &consumed, &parsed, &error) ==
+            FrameParseStatus::kOk,
+        "zero WINDOW_UPDATE frame structure parses");
+  Check(ParseWindowUpdate(parsed.payload, &ok) == 0 && !ok,
+        "zero WINDOW_UPDATE increment rejected by payload parser");
+}
+
+void TestMalformedHpack() {
+  const std::vector<std::string> malformed = {
+      "\x80",                          // indexed index 0
+      "\xff",                          // indexed integer overflow/truncation
+      "\x40",                          // literal name+value truncated
+      "\x01",                          // literal indexed name, no value
+      "\x0f",                          // indexed name 15, missing value
+      "\x3f",                          // dynamic size update integer truncated
+      "\x20\x00",                      // size update to 0 is valid, control
+      "\x82\x01",                      // valid indexed + literal missing value
+  };
+  for (const std::string& block : malformed) {
+    HpackDecoder decoder;
+    std::vector<HpackHeader> headers;
+    std::string error;
+    const bool decoded = decoder.Decode(block, &headers, &error);
+    if (block == "\x20\x00") {
+      Check(decoded, "HPACK size update to zero accepted");
+    } else {
+      Check(!decoded && !error.empty(), "malformed HPACK block rejected");
+    }
+  }
+  // Every proper prefix of a valid indexed header block is replayed: it may
+  // complete at a representation boundary, but must never read past input.
+  const std::string valid = "\x82\x84\x86";
+  for (std::size_t cut = 0; cut < valid.size(); ++cut) {
+    HpackDecoder decoder;
+    std::vector<HpackHeader> headers;
+    std::string error;
+    decoder.Decode(valid.substr(0, cut), &headers, &error);
+    Check(headers.size() <= cut, "HPACK prefix cannot emit more headers than bytes");
+  }
+  HpackDecoder table;
+  std::vector<HpackHeader> headers;
+  std::string error;
+  Check(table.Decode("\x3f\xe1\xff\xff\xff\xff\xff\xff\xff\xff\x01", &headers,
+                     &error) == false,
+        "HPACK oversized dynamic table update is rejected");
+
+  HpackDecoder bounds;
+  const std::size_t static_size = HpackStaticTable().size();
+  const std::string beyond_static =
+      std::string(1, static_cast<char>(0x80 | (static_size + 1)));
+  Check(!bounds.Decode(beyond_static, &headers, &error),
+        "HPACK indexed name beyond the static/dynamic table is rejected");
+  Check(!bounds.Decode("\x80", &headers, &error) &&
+            error == "hpack_invalid_index",
+        "HPACK static index zero remains invalid");
+
+  // Huffman literal with a declared four-byte string but only one byte.
+  HpackDecoder truncated;
+  Check(!truncated.Decode("\x4f\x84\x61", &headers, &error) &&
+            error == "hpack_truncated_string",
+        "HPACK Huffman length prefix cannot exceed available bytes");
+  std::string huffman;
+  Check(!HuffmanDecode(std::string("\xf1\xe3\xc2", 3), &huffman, &error),
+        "truncated Huffman code is rejected");
+}
+
+void TestIncompleteHeaderBlocks() {
+  H2Connection connection(true);
+  std::vector<H2Event> events;
+  std::string error;
+  Frame headers;
+  headers.header.type = FrameType::kHeaders;
+  headers.header.stream_id = 1;
+  headers.header.flags = kFlagEndStream;  // no END_HEADERS
+  headers.payload = "\x82";
+  const std::string first = SerializeFrame(headers);
+  Check(connection.Receive(first, &events, &error) && events.empty(),
+        "HEADERS without END_HEADERS waits for CONTINUATION");
+  Frame data;
+  data.header.type = FrameType::kData;
+  data.header.stream_id = 1;
+  data.payload = "x";
+  Check(!connection.Receive(SerializeFrame(data), &events, &error) &&
+            error == "expected_continuation",
+        "non-CONTINUATION frame in a header block is rejected");
+
+  H2Connection unexpected(true);
+  Frame continuation;
+  continuation.header.type = FrameType::kContinuation;
+  continuation.header.flags = kFlagEndHeaders;
+  continuation.header.stream_id = 3;
+  continuation.payload = "\x82";
+  Check(!unexpected.Receive(SerializeFrame(continuation), &events, &error) &&
+            error == "unexpected_continuation",
+        "CONTINUATION without an open header block is rejected");
+}
+
 }  // namespace
 
 int main() {
@@ -354,6 +510,9 @@ int main() {
   TestHpack();
   TestConnection();
   TestTranslation();
+  TestMalformedFrames();
+  TestMalformedHpack();
+  TestIncompleteHeaderBlocks();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d http2 check(s) failed\n", g_failures);
     return 1;

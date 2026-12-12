@@ -76,6 +76,27 @@ void TestFraming() {
                            false)
             .kind == BodyKind::kChunked,
         "chunked wins over content-length");
+  // Head parsing rejects conflicting lengths before a body is framed; the
+  // lower-level helper retains its explicit last-value behavior for callers
+  // that have already validated the head.
+  Check(FramingFromHeaders({{"Content-Length", "5"},
+                            {"Content-Length", "7"}},
+                           false).kind == BodyKind::kContentLength,
+        "framing helper keeps the last length; head parsing rejects conflicts");
+  RequestHead duplicate;
+  std::size_t duplicate_used = 0;
+  std::string duplicate_error;
+  Check(ParseRequestHead(
+            "GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 7\r\n\r\n",
+            &duplicate_used, &duplicate, &duplicate_error) ==
+            ParseStatus::kInvalid &&
+            duplicate_error == "conflicting_content_length",
+        "conflicting duplicate Content-Length fields rejected");
+  Check(ParseRequestHead(
+            "GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n",
+            &duplicate_used, &duplicate, &duplicate_error) ==
+            ParseStatus::kOk,
+        "identical duplicate Content-Length fields remain accepted");
 }
 
 void TestChunked() {
@@ -150,6 +171,97 @@ void TestSerialize() {
         "response head serialized byte-identical");
 }
 
+void TestMalformedHeads() {
+  struct Case {
+    const char* raw;
+    ParseStatus want;
+  };
+  const Case cases[] = {
+      {"GET / HTTP/1.1\r\nBad Header: x\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/1.1\r\n: empty-name\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/1.1\r\nno-colon\r\n\r\n", ParseStatus::kInvalid},
+      {"GET  HTTP/1.1\r\nHost: x\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/9\r\nHost: x\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/2.0\r\nHost: x\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/1.1\r\nX-Bad\tName: x\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/1.1\r\nX-Bad@Name: x\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/1.1\r\nX-Bad: a\rb\r\n\r\n", ParseStatus::kInvalid},
+      {"GET / HTTP/1.1\r\nHost: x\r\n", ParseStatus::kNeedMore},
+      {"HTTP/1.1 99 Nope\r\n\r\n", ParseStatus::kInvalid},
+      {"HTTP/1.1 abc Nope\r\n\r\n", ParseStatus::kInvalid},
+      {"HTTP/9 200 OK\r\n\r\n", ParseStatus::kInvalid},
+      {"NOT-HTTP 200 OK\r\n\r\n", ParseStatus::kInvalid},
+  };
+  for (const auto& item : cases) {
+    RequestHead request;
+    ResponseHead response;
+    std::size_t consumed = 0;
+    std::string error;
+    const bool is_response = std::string(item.raw).rfind("HTTP/", 0) == 0;
+    const auto status = is_response
+                            ? ParseResponseHead(item.raw, &consumed, &response,
+                                                &error)
+                            : ParseRequestHead(item.raw, &consumed, &request,
+                                               &error);
+    Check(status == item.want, "malformed request/response head classification");
+    if (item.want == ParseStatus::kInvalid) {
+      Check(!error.empty(), "invalid head carries a stable error");
+    }
+  }
+  std::string oversized = "GET / HTTP/1.1\r\nX-Big: ";
+  oversized.append(70 * 1024, 'a');
+  oversized.append("\r\n\r\n");
+  RequestHead head;
+  std::size_t consumed = 0;
+  std::string error;
+  Check(ParseRequestHead(oversized, &consumed, &head, &error) ==
+                ParseStatus::kInvalid &&
+            error == "head_too_large",
+        "oversized head rejected before allocation of a parsed record");
+  const std::vector<std::string> overflow_lengths = {
+      "18446744073709551616", "999999999999999999999999999999"};
+  for (const auto& length : overflow_lengths) {
+    RequestHead length_head;
+    const std::string raw = "GET / HTTP/1.1\r\nContent-Length: " + length +
+                            "\r\n\r\n";
+    Check(ParseRequestHead(raw, &consumed, &length_head, &error) ==
+              ParseStatus::kInvalid &&
+            error == "invalid_content_length",
+          "overflowing Content-Length digits reject the head");
+    BodyFraming framing =
+        FramingFromHeaders({{"Content-Length", length}}, false);
+    Check(framing.kind == BodyKind::kNone,
+          "overflowing Content-Length never becomes UINT64_MAX");
+  }
+}
+
+void TestChunkedMalformed() {
+  const char* invalid[] = {
+      "ZZ\r\nbad\r\n",
+      "10000000000000000\r\n",  // strtoull overflow / terminator failure
+      "3\r\nabcXX",
+      "3\r\nabc\r\nZ\r\n",
+      "0\r\nno-colon\r\n\r\n",
+  };
+  for (const char* raw : invalid) {
+    const ChunkedResult result = DecodeChunked(raw);
+    Check(result.status != ParseStatus::kOk,
+          "malformed chunk stream never reports completion");
+  }
+  const ChunkedResult overflow = DecodeChunked("10000000000000000\r\n");
+  Check(overflow.status == ParseStatus::kInvalid,
+        "chunk size ERANGE is invalid rather than UINT64_MAX");
+  const std::string valid = "3\r\nabc\r\n0\r\n\r\n";
+  for (std::size_t cut = 0; cut < valid.size(); ++cut) {
+    const ChunkedResult result = DecodeChunked(valid.substr(0, cut));
+    Check(result.status != ParseStatus::kOk,
+          "every proper chunk prefix needs more bytes");
+  }
+  const ChunkedResult complete = DecodeChunked(valid);
+  Check(complete.status == ParseStatus::kOk && complete.consumed == valid.size(),
+        "chunked corpus control still completes");
+}
+
 }  // namespace
 
 int main() {
@@ -159,6 +271,8 @@ int main() {
   TestChunked();
   TestKeepAlive();
   TestSerialize();
+  TestMalformedHeads();
+  TestChunkedMalformed();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d http1 check(s) failed\n", g_failures);
     return 1;

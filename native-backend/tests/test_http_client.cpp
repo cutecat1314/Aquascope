@@ -1,5 +1,7 @@
 #include "http_client.h"
+#include "../src/net/stream.h"
 #include "../src/streams/ws.h"
+#include "../src/tls/cert_authority.h"
 
 #include <atomic>
 #include <chrono>
@@ -191,6 +193,69 @@ void TestWebSocket() {
         "ws echo payload");
 }
 
+void TestWebSocketBlockedBeforeConnect() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != -1, "ws block listener");
+  std::atomic<bool> accepted{false};
+  std::thread watch([&] {
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(listener, &set);
+    timeval wait{};
+    wait.tv_sec = 1;
+    wait.tv_usec = 0;
+    if (select(static_cast<int>(listener) + 1, &set, nullptr, nullptr, &wait) >
+        0) {
+      accepted.store(true);
+      const RawSocket client = accept(listener, nullptr, nullptr);
+      if (client != kInvalid) CloseRaw(client);
+    }
+  });
+  const auto outcome = aquascope::tools::ExecuteWebSocket(
+      "ws://localhost:" + std::to_string(port) + "/private", {}, 1500, "", "",
+      aquascope::tools::OutboundScope::kPublicOnly);
+  watch.join();
+  CloseRaw(listener);
+  Check(!outcome.ok && outcome.error == "blocked_address",
+        "websocket DNS answer in a private range is blocked");
+  Check(!accepted.load(), "blocked websocket never opens a socket");
+}
+
+void TestTlsFailureClassification() {
+  namespace tls = aquascope::tls;
+  tls::CertificateAuthority server_ca;
+  tls::CertificateAuthority trusted_ca;
+  std::string error;
+  if (!server_ca.Generate(&error) || !trusted_ca.Generate(&error)) {
+    Check(false, "tls classification CA generation");
+    return;
+  }
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  std::thread server([&] {
+    const RawSocket client = accept(listener, nullptr, nullptr);
+    if (client == kInvalid) return;
+    aquascope::net::Stream stream(client, true);
+    std::string why;
+    stream.StartServerTls(&server_ca, "localhost", false, &why);
+    CloseRaw(client);
+  });
+  tls::CertificateMaterial trusted;
+  trusted_ca.ExportMaterial(&trusted, &error);
+  aquascope::tools::HttpSpec spec;
+  spec.url = "https://localhost:" + std::to_string(port) + "/";
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  spec.timeout_ms = 3000;
+  // Trust a different CA than the one that signed the presented leaf.
+  spec.ca_pem = trusted.cert_pem;
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  server.join();
+  CloseRaw(listener);
+  Check(!outcome.ok && outcome.error == "tls_untrusted_chain",
+        "untrusted certificate chain maps to tls_untrusted_chain, not timeout");
+}
+
 void TestAddressClassification() {
   using aquascope::tools::ClassifyOutboundAddress;
   using aquascope::tools::OutboundScope;
@@ -220,6 +285,11 @@ void TestAddressClassification() {
       {"::1", OutboundScope::kLocalNetwork, ""},
       {"::ffff:127.0.0.1", OutboundScope::kPublicOnly, "loopback_address"},
       {"::ffff:10.0.0.1", OutboundScope::kPublicOnly, "private_address"},
+      {"::127.0.0.1", OutboundScope::kPublicOnly, "loopback_address"},
+      {"::10.0.0.1", OutboundScope::kPublicOnly, "private_address"},
+      {"2002:7f00:0001::1", OutboundScope::kPublicOnly, "loopback_address"},
+      {"2002:0a00:0001::1", OutboundScope::kPublicOnly, "private_address"},
+      {"2001:0000:0000:0000:0000:0000:80ff:fffe", OutboundScope::kPublicOnly, "loopback_address"},
       {"fd00::1", OutboundScope::kPublicOnly, "private_address"},
       {"fd00::1", OutboundScope::kLocalNetwork, ""},
       {"fe80::1", OutboundScope::kLocalNetwork, "link_local_address"},
@@ -375,6 +445,96 @@ void TestRedirectNotFollowed() {
   CloseRaw(second);
 }
 
+void TestRedirectFollowOptIn() {
+  int first_port = 0;
+  int second_port = 0;
+  const RawSocket first = CreateListener(&first_port);
+  const RawSocket second = CreateListener(&second_port);
+  Check(first != kInvalid && second != kInvalid, "follow redirect listeners");
+  std::atomic<bool> reached{false};
+  std::thread target([&] {
+    const RawSocket client = accept(second, nullptr, nullptr);
+    if (client == kInvalid) return;
+    const auto request = RecvUntil(client, "\r\n\r\n");
+    reached.store(request.find("Authorization:") == std::string::npos &&
+                  request.find("Cookie:") == std::string::npos);
+    const std::string body = "landed";
+    const std::string response =
+        "HTTP/1.1 200 OK\r\nContent-Length: " +
+        std::to_string(body.size()) +
+        "\r\nConnection: close\r\n\r\n" + body;
+    SendAll(client, response);
+    CloseRaw(client);
+  });
+  std::thread source([&] {
+    const RawSocket client = accept(first, nullptr, nullptr);
+    if (client == kInvalid) return;
+    RecvUntil(client, "\r\n\r\n");
+    const std::string response =
+        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" +
+        std::to_string(second_port) +
+        "/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    SendAll(client, response);
+    CloseRaw(client);
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(first_port) + "/start";
+  spec.timeout_ms = 3000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  spec.follow_redirects = true;
+  spec.headers = {{"Authorization", "Bearer secret"}, {"Cookie", "a=b"}};
+  auto outcome = aquascope::tools::ExecuteHttp(spec);
+  source.join();
+  target.join();
+  Check(outcome.ok && outcome.status == 200 && outcome.body == "landed",
+        "opted-in local redirect is followed within the shared budget");
+  Check(reached.load(), "cross-origin redirect strips Authorization/Cookie");
+
+  // Public/untrusted callers never follow even when the flag is set, and the
+  // first hop itself is blocked before any connection is attempted.
+  int unused_port = 0;
+  const RawSocket listener = CreateListener(&unused_port);
+  aquascope::tools::HttpSpec untrusted;
+  untrusted.url = "http://127.0.0.1:" + std::to_string(unused_port) + "/start";
+  untrusted.scope = aquascope::tools::OutboundScope::kPublicOnly;
+  untrusted.follow_redirects = true;
+  const auto blocked = aquascope::tools::ExecuteHttp(untrusted);
+  Check(!blocked.ok && blocked.error == "blocked_address",
+        "public scope stays blocked even with follow_redirects set");
+  CloseRaw(listener);
+  CloseRaw(first);
+  CloseRaw(second);
+}
+
+void TestRedirectHopLimit() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != kInvalid, "redirect limit listener");
+  std::thread server([&] {
+    for (int i = 0; i < 3; ++i) {
+      const RawSocket client = accept(listener, nullptr, nullptr);
+      if (client == kInvalid) return;
+      RecvUntil(client, "\r\n\r\n");
+      const std::string response =
+          "HTTP/1.1 302 Found\r\nLocation: /loop/" + std::to_string(i + 1) +
+          "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      SendAll(client, response);
+      CloseRaw(client);
+    }
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(port) + "/loop/0";
+  spec.timeout_ms = 5000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  spec.follow_redirects = true;
+  spec.max_redirects = 2;
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  server.join();
+  Check(!outcome.ok && outcome.error == "redirect_limit",
+        "redirect count is bounded by max_redirects");
+  CloseRaw(listener);
+}
+
 void TestBodyCap() {
   int port = 0;
   const RawSocket listener = CreateListener(&port);
@@ -405,6 +565,119 @@ void TestBodyCap() {
         "caller body cap is enforced");
 }
 
+void TestRequestInjectionRejected() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != -1, "injection listener");
+  std::atomic<bool> accepted{false};
+  std::thread server([&] {
+    const RawSocket client = accept(listener, nullptr, nullptr);
+    if (client != kInvalid) {
+      accepted.store(true);
+      CloseRaw(client);
+    }
+  });
+  const std::string base = "http://127.0.0.1:" + std::to_string(port);
+  aquascope::tools::HttpSpec control_url;
+  control_url.url = base + "/a\r\nX-Injected: 1";
+  control_url.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  control_url.timeout_ms = 300;
+  auto outcome = aquascope::tools::ExecuteHttp(control_url);
+  Check(!outcome.ok && outcome.error == "invalid_url",
+        "CRLF in URL rejected before connect");
+
+  aquascope::tools::HttpSpec bad_method;
+  bad_method.url = base + "/safe";
+  bad_method.method = "GET\r\nX-Injected: 1";
+  bad_method.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  outcome = aquascope::tools::ExecuteHttp(bad_method);
+  Check(!outcome.ok && outcome.error == "invalid_method",
+        "CRLF in method rejected before connect");
+
+  aquascope::tools::HttpSpec bad_header;
+  bad_header.url = base + "/safe";
+  bad_header.headers.push_back({"X-Test", "ok\r\nX-Injected: 1"});
+  bad_header.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  outcome = aquascope::tools::ExecuteHttp(bad_header);
+  Check(!outcome.ok && outcome.error == "invalid_header",
+        "CRLF in header value rejected before connect");
+
+  Check(!accepted.load(), "invalid request never reaches the listener");
+  ReleaseAccept(listener, port);
+  server.join();
+  CloseRaw(listener);
+}
+
+void TestUntilCloseBodyAndCap() {
+  for (bool oversized : {false, true}) {
+    int port = 0;
+    const RawSocket listener = CreateListener(&port);
+    Check(listener != -1, "until-close listener");
+    std::thread server([&] {
+      const RawSocket client = accept(listener, nullptr, nullptr);
+      if (client == kInvalid) return;
+      char buffer[1024];
+      recv(client, buffer, sizeof(buffer), 0);
+      const std::string payload(128, 'u');
+      const std::string response =
+          "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + payload;
+      SendAll(client, response);
+      CloseRaw(client);
+    });
+    aquascope::tools::HttpSpec spec;
+    spec.url = "http://127.0.0.1:" + std::to_string(port) + "/until-close";
+    spec.timeout_ms = 2000;
+    spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+    if (oversized) spec.max_body_bytes = 64;
+    const auto outcome = aquascope::tools::ExecuteHttp(spec);
+    server.join();
+    CloseRaw(listener);
+    if (oversized) {
+      Check(!outcome.ok && outcome.error == "response_body_too_large",
+            "until-close body obeys the size ceiling");
+    } else {
+      Check(outcome.ok && outcome.status == 200 &&
+                outcome.body == std::string(128, 'u'),
+            "until-close response is read through EOF");
+    }
+  }
+}
+
+void TestCancellationInterruptsWait() {
+  int port = 0;
+  const RawSocket listener = CreateListener(&port);
+  Check(listener != -1, "cancel listener");
+  std::thread server([&] {
+    const RawSocket client = accept(listener, nullptr, nullptr);
+    if (client == kInvalid) return;
+    char buffer[1024];
+    recv(client, buffer, sizeof(buffer), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    CloseRaw(client);
+  });
+  aquascope::tools::HttpSpec spec;
+  spec.url = "http://127.0.0.1:" + std::to_string(port) + "/wait";
+  spec.timeout_ms = 5000;
+  spec.scope = aquascope::tools::OutboundScope::kLocalNetwork;
+  std::atomic<bool> cancel{false};
+  spec.cancelled = [&] { return cancel.load(); };
+  std::thread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    cancel.store(true);
+  });
+  const auto started = std::chrono::steady_clock::now();
+  const auto outcome = aquascope::tools::ExecuteHttp(spec);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - started)
+                           .count();
+  canceller.join();
+  server.join();
+  CloseRaw(listener);
+  Check(!outcome.ok && outcome.error == "cancelled",
+        "active HTTP wait reports cancellation");
+  Check(elapsed < 1000, "cancellation wakes a blocking response read");
+}
+
 }  // namespace
 
 int main() {
@@ -418,12 +691,19 @@ int main() {
   TestHttp();
   TestHttpFailure();
   TestWebSocket();
+  TestWebSocketBlockedBeforeConnect();
+  TestTlsFailureClassification();
   TestAddressClassification();
   TestStrictScopeRejectsLoopback();
   TestMetadataBlockedInEveryScope();
   TestTotalDeadline();
   TestRedirectNotFollowed();
+  TestRedirectFollowOptIn();
+  TestRedirectHopLimit();
   TestBodyCap();
+  TestRequestInjectionRejected();
+  TestUntilCloseBodyAndCap();
+  TestCancellationInterruptsWait();
 #ifdef _WIN32
   WSACleanup();
 #endif

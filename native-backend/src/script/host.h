@@ -11,13 +11,17 @@
 
 namespace aquascope::script {
 
+using CancelCheck = std::function<bool()>;
+
 struct FetchResponse {
   int status_code = 0;
   std::map<std::string, std::string> headers;
   std::string body;
 };
 
-using FetchHandler = std::function<FetchResponse(const std::string& url)>;
+using FetchHandler = std::function<FetchResponse(
+    const std::string& url, const CancelCheck& cancelled,
+    uint32_t remaining_ms, std::string* error)>;
 
 struct ScriptLimits {
   uint32_t timeout_ms = 2000;
@@ -40,7 +44,7 @@ class ScriptHost {
              FetchHandler fetch = nullptr);
 
   ScriptResult Run(const std::string& source, const std::string& request_json,
-                   const std::atomic<bool>* cancel = nullptr);
+                   const CancelCheck& cancelled = {});
 
   void SetFetchHandler(FetchHandler fetch) { fetch_ = std::move(fetch); }
   const std::string& sandbox_root() const { return sandbox_root_; }

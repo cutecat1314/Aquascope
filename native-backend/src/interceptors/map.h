@@ -36,6 +36,7 @@ using RuleItemLoader =
 using MapScriptRunner =
     std::function<bool(const std::string& source,
                        const std::string& request_json,
+                       const std::function<bool()>& cancelled,
                        std::string* response_json, std::string* error)>;
 
 class MapTable {

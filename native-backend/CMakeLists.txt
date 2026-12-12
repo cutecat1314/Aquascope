@@ -13,6 +13,23 @@ option(AQUASCOPE_WITH_MCP "Build MCP server into the core" OFF)
 option(AQUASCOPE_BUILD_NAPI "Build the N-API binding target" OFF)
 option(AQUASCOPE_CROSS_OHOS "Cross compile the core for OHOS" OFF)
 option(AQUASCOPE_BUILD_QUICKJS "Build the QuickJS host library" OFF)
+option(AQUASCOPE_SANITIZE "Build host tests with ASan/UBSan (GCC/Clang only)" OFF)
+if(AQUASCOPE_SANITIZE)
+  if(MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR "AQUASCOPE_SANITIZE requires GCC or Clang")
+  endif()
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "-fsanitize=address,undefined")
+  check_cxx_source_compiles("int main() { return 0; }" AQUASCOPE_HAVE_SANITIZER)
+  unset(CMAKE_REQUIRED_FLAGS)
+  if(NOT AQUASCOPE_HAVE_SANITIZER)
+    message(FATAL_ERROR
+      "AQUASCOPE_SANITIZE requested but the toolchain lacks ASan/UBSan runtime; "
+      "install compiler-rt/libasan or use a toolchain that provides it")
+  endif()
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
 set(AQUASCOPE_NODE_API_INCLUDE_DIR "" CACHE PATH "Directory containing node_api.h")
 
 add_library(aquascope_core STATIC
@@ -150,6 +167,10 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
   target_link_libraries(aquascope_test_history_editor PRIVATE aquascope_core)
   target_include_directories(aquascope_test_history_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   add_test(NAME PRODUCTION.history COMMAND aquascope_test_history_editor)
+  add_executable(aquascope_test_settings_editor tests/test_settings_editor.cpp)
+  target_link_libraries(aquascope_test_settings_editor PRIVATE aquascope_core)
+  target_include_directories(aquascope_test_settings_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_test(NAME PRODUCTION.settings COMMAND aquascope_test_settings_editor)
   set_tests_properties(PRODUCTION.integration PROPERTIES TIMEOUT 90)
   add_executable(aquascope_test_production_protocol tests/test_production_protocol.cpp)
   target_link_libraries(aquascope_test_production_protocol PRIVATE aquascope_core)
@@ -564,6 +585,39 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/binding
     ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
   add_test(NAME PERF.p2 COMMAND aquascope_test_perf)
+
+  # Second performance suite: forwarding, decompression, history load, HAR
+  # export and combined rule matching. Brotli encoding is only needed to build
+  # the fixed decompression sample, so it is linked here and nowhere else.
+  find_package(ZLIB REQUIRED)
+  find_path(PERF3_ZSTD_INCLUDE zstd.h REQUIRED)
+  find_path(PERF3_BROTLI_INCLUDE brotli/encode.h REQUIRED)
+  find_library(PERF3_BROTLIENC_LIBRARY NAMES brotlienc REQUIRED)
+  add_executable(aquascope_test_perf_p3 tests/test_perf_p3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/export/zip.cpp)
+  target_link_libraries(aquascope_test_perf_p3 PRIVATE aquascope_core
+    ZLIB::ZLIB ${PERF3_BROTLIENC_LIBRARY})
+  target_include_directories(aquascope_test_perf_p3 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/net
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/http2
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/http1
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/query
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/capture
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/binding
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/storage
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/interceptors
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/export
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/codec
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tools
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/script
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/common
+    ${PERF3_ZSTD_INCLUDE}
+    ${PERF3_BROTLI_INCLUDE})
+  if(WIN32)
+    target_link_libraries(aquascope_test_perf_p3 PRIVATE ws2_32 psapi)
+  endif()
+  add_test(NAME PERF.p3 COMMAND aquascope_test_perf_p3)
 
   add_executable(aquascope_test_async tests/test_async.cpp)
   target_link_libraries(aquascope_test_async PRIVATE aquascope_core)

@@ -145,8 +145,19 @@ bool McpHttpServer::Start(const std::string& host, uint16_t port,
   config_ = config;
   limiter_.Reset();
   context_ = context;
+  {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    pending_.clear();
+    active_.clear();
+    connection_count_ = 0;
+    accepting_ = true;
+  }
   running_.store(true);
   state_ = ServerState::kRunning;
+  workers_.reserve(kWorkerThreads);
+  for (std::size_t index = 0; index < kWorkerThreads; ++index) {
+    workers_.emplace_back([this] { Worker(); });
+  }
   thread_ = std::thread([this] { Loop(); });
   return true;
 }
@@ -166,8 +177,21 @@ void McpHttpServer::Stop() {
     CloseSocket(static_cast<RawSocket>(listener_));
     listener_ = -1;
   }
+  CloseAllConnections();
   if (thread_.joinable()) {
     thread_.join();
+  }
+  for (auto& worker : workers_) {
+    if (worker.joinable()) {
+      worker.join();
+    }
+  }
+  workers_.clear();
+  {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    pending_.clear();
+    active_.clear();
+    connection_count_ = 0;
   }
   state_ = ServerState::kStopped;
 }
@@ -179,8 +203,8 @@ bool McpHttpServer::Reconfigure(const std::string& host, uint16_t port,
 }
 
 void McpHttpServer::Loop() {
+  const RawSocket listener = static_cast<RawSocket>(listener_);
   while (running_.load()) {
-    const RawSocket listener = static_cast<RawSocket>(listener_);
     const RawSocket client = accept(listener, nullptr, nullptr);
     if (client == kInvalid) {
       if (!running_.load()) {
@@ -188,8 +212,64 @@ void McpHttpServer::Loop() {
       }
       continue;
     }
-    HandleConnection(static_cast<intptr_t>(client));
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    if (!accepting_ || connection_count_ >= kMaxConnections) {
+      CloseSocket(client);
+      continue;
+    }
+    ++connection_count_;
+    pending_.push_back(static_cast<intptr_t>(client));
+    connections_cv_.notify_one();
   }
+}
+
+void McpHttpServer::Worker() {
+  for (;;) {
+    intptr_t client_handle = -1;
+    {
+      std::unique_lock<std::mutex> lock(connections_mutex_);
+      connections_cv_.wait(lock, [this] {
+        return !pending_.empty() || !accepting_;
+      });
+      if (pending_.empty()) {
+        if (!accepting_) {
+          return;
+        }
+        continue;
+      }
+      client_handle = pending_.front();
+      pending_.pop_front();
+      active_.insert(client_handle);
+    }
+
+    try {
+      HandleConnection(client_handle);
+    } catch (...) {
+      // The connection is closed below, after it leaves the active set.
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(connections_mutex_);
+      active_.erase(client_handle);
+      --connection_count_;
+      CloseSocket(static_cast<RawSocket>(client_handle));
+    }
+    connections_cv_.notify_all();
+  }
+}
+
+void McpHttpServer::CloseAllConnections() {
+  {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    accepting_ = false;
+    for (const intptr_t client : pending_) {
+      ShutdownSocket(static_cast<RawSocket>(client));
+    }
+    for (const intptr_t client : active_) {
+      ShutdownSocket(static_cast<RawSocket>(client));
+    }
+  }
+  connections_cv_.notify_all();
 }
 
 void McpHttpServer::HandleConnection(intptr_t client_handle) {
@@ -208,12 +288,10 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
   while (raw.find("\r\n\r\n") == std::string::npos) {
     const int received = recv(client, chunk, sizeof(chunk), 0);
     if (received <= 0) {
-      CloseSocket(client);
       return;
     }
     raw.append(chunk, static_cast<std::size_t>(received));
     if (raw.size() > kMaxRequestBytes) {
-      CloseSocket(client);
       return;
     }
   }
@@ -227,7 +305,6 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
     const std::string response =
         "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     SendAll(client, response);
-    CloseSocket(client);
     return;
   }
   std::string body = raw.substr(head_end);
@@ -235,7 +312,7 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
   const auto lengths = aquascope::http1::HeaderValues(head.headers, "Content-Length");
   if (!lengths.empty()) {
     try { std::size_t used;content_length=std::stoull(lengths.front(),&used);if(used!=lengths.front().size()||content_length>kMaxRequestBytes)throw std::runtime_error("invalid_length"); }
-    catch(...){SendAll(client,"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");CloseSocket(client);return;}
+    catch(...){SendAll(client,"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return;}
   }
   while (body.size() < content_length) {
     const int received = recv(client, chunk,
@@ -255,10 +332,13 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
   request.path = head.target;
   request.authorization = authorization.empty() ? std::string() : authorization.front();
   request.body = body;
-  const AuthResult auth =
-      limiter_.Authenticate(request.authorization, config_,
-          std::chrono::duration_cast<std::chrono::milliseconds>(
-              std::chrono::steady_clock::now().time_since_epoch()).count());
+  AuthResult auth;
+  {
+    std::lock_guard<std::mutex> lock(auth_mutex_);
+    auth = limiter_.Authenticate(request.authorization, config_,
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+  }
   Response response;
   if (auth.status != AuthStatus::kAuthorized) {
     if (context_ && context_->audit) context_->audit("authentication", false);
@@ -338,7 +418,6 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
   }
   wire.append("\r\n").append(response.body);
   SendAll(client, wire);
-  CloseSocket(client);
 }
 
 }  // namespace aquascope::mcp

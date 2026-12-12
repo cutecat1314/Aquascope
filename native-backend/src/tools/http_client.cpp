@@ -7,6 +7,8 @@
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 
@@ -61,13 +63,49 @@ struct UrlParts {
   bool valid = false;
 };
 
+bool IsToken(const std::string& value) {
+  if (value.empty()) {
+    return false;
+  }
+  for (const unsigned char ch : value) {
+    if (ch >= 0x80 || ch <= 0x20 || ch == 0x7f ||
+        std::string("()<>@,;:\\\"/[]?={} \t").find(static_cast<char>(ch)) !=
+            std::string::npos) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// URLs and header values are serialized into an HTTP request without further
+// escaping. Reject control characters up front so a caller cannot turn a
+// script/MCP supplied value into additional request lines.
+bool HasRequestControl(const std::string& value, bool allow_tab) {
+  for (const unsigned char ch : value) {
+    if (ch == '\t' && allow_tab) {
+      continue;
+    }
+    if (ch < 0x20 || ch == 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 UrlParts ParseUrl(const std::string& url) {
   UrlParts parts;
+  if (url.empty() || HasRequestControl(url, false) ||
+      url.find(' ') != std::string::npos) {
+    return parts;
+  }
   const std::size_t scheme = url.find("://");
-  if (scheme == std::string::npos) {
+  if (scheme == std::string::npos || scheme == 0) {
     return parts;
   }
   parts.scheme = url.substr(0, scheme);
+  for (char& ch : parts.scheme) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
   const bool secure = parts.scheme == "https" || parts.scheme == "wss";
   const std::size_t start = scheme + 3;
   std::size_t stop = url.find_first_of("/?#", start);
@@ -112,13 +150,17 @@ RawSocket Connect(const UrlParts& parts, uint32_t timeout_ms,
     // produced it: this is what makes decimal/octal literals and a rebinding
     // DNS answer fail the check too.
     char numeric[NI_MAXHOST] = {0};
-    if (getnameinfo(candidate->ai_addr, static_cast<socklen_t>(candidate->ai_addrlen),
-                    numeric, sizeof(numeric), nullptr, 0, NI_NUMERICHOST) == 0) {
-      const std::string reason = ClassifyOutboundAddress(numeric, scope);
-      if (!reason.empty()) {
-        blocked = reason;
-        continue;
-      }
+    if (getnameinfo(candidate->ai_addr,
+                    static_cast<socklen_t>(candidate->ai_addrlen), numeric,
+                    sizeof(numeric), nullptr, 0, NI_NUMERICHOST) != 0) {
+      // If the resolved address cannot be classified, do not connect to it.
+      blocked = "unclassified_address";
+      continue;
+    }
+    const std::string reason = ClassifyOutboundAddress(numeric, scope);
+    if (!reason.empty()) {
+      blocked = reason;
+      continue;
     }
     socket_handle = socket(candidate->ai_family, candidate->ai_socktype,
                            candidate->ai_protocol);
@@ -260,6 +302,37 @@ std::string ClassifyV6(const unsigned char* bytes, OutboundScope scope) {
     IsV4(bytes + 12, &embedded);
     return ClassifyV4(embedded, scope);
   }
+  // IPv4-compatible addresses (::a.b.c.d), excluding :: and ::1 which are
+  // handled below. They are obsolete but must not bypass the v4 policy.
+  bool compatible = true;
+  for (int index = 0; index < 12; ++index) {
+    if (bytes[index] != 0) {
+      compatible = false;
+      break;
+    }
+  }
+  if (compatible && (bytes[12] != 0 || bytes[13] != 0 || bytes[14] != 0 ||
+                     bytes[15] > 1)) {
+    uint32_t embedded = 0;
+    IsV4(bytes + 12, &embedded);
+    return ClassifyV4(embedded, scope);
+  }
+  // 6to4 2002::/16 embeds the IPv4 address in bits 16..47.
+  if (bytes[0] == 0x20 && bytes[1] == 0x02) {
+    uint32_t embedded = 0;
+    IsV4(bytes + 2, &embedded);
+    return ClassifyV4(embedded, scope);
+  }
+  // Teredo 2001:0000::/32 obfuscates the client IPv4 in the final 32 bits.
+  if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 &&
+      bytes[3] == 0x00) {
+    unsigned char raw[4];
+    for (int index = 0; index < 4; ++index)
+      raw[index] = static_cast<unsigned char>(bytes[12 + index] ^ 0xFF);
+    uint32_t embedded = 0;
+    IsV4(raw, &embedded);
+    return ClassifyV4(embedded, scope);
+  }
   static const unsigned char kEc2Metadata[16] = {0xFD, 0x00, 0x0E, 0xC2, 0,
                                                  0,    0,    0,    0,    0,
                                                  0,    0,    0,    0,    0x02,
@@ -332,12 +405,13 @@ std::string ClassifyOutboundAddress(const std::string& numeric_host,
 
 namespace {
 
-// WebSocket connections go through net::Stream, which resolves the name
-// itself, so the address is vetted here first. This leaves a short window
-// between the check and the connect; it is documented as a known boundary
-// because the only WebSocket caller is user-initiated.
-bool HostAllowed(const std::string& host, uint16_t port, OutboundScope scope,
-                 std::string* error) {
+// Resolves once and returns the first address that passes the scope check.
+// The caller connects to this exact numeric address via
+// net::Stream::ConnectResolved, so a DNS rebinding between check and connect
+// can no longer redirect the socket to a private address.
+bool ResolveAllowedAddress(const std::string& host, uint16_t port,
+                           OutboundScope scope, std::string* numeric_out,
+                           std::string* error) {
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -355,10 +429,12 @@ bool HostAllowed(const std::string& host, uint16_t port, OutboundScope scope,
     if (getnameinfo(candidate->ai_addr,
                     static_cast<socklen_t>(candidate->ai_addrlen), numeric,
                     sizeof(numeric), nullptr, 0, NI_NUMERICHOST) != 0) {
+      blocked = "unclassified_address";
       continue;
     }
     const std::string reason = ClassifyOutboundAddress(numeric, scope);
     if (reason.empty()) {
+      *numeric_out = numeric;
       allowed = true;
       break;
     }
@@ -373,7 +449,7 @@ bool HostAllowed(const std::string& host, uint16_t port, OutboundScope scope,
 
 }  // namespace
 
-HttpOutcome ExecuteHttp(const HttpSpec& spec) {
+static HttpOutcome ExecuteHttpOnce(const HttpSpec& spec) {
   HttpOutcome outcome;
   const auto started = std::chrono::steady_clock::now();
   const UrlParts parts = ParseUrl(spec.url);
@@ -381,10 +457,21 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
     outcome.error = "invalid_url";
     return outcome;
   }
+  if (!IsToken(spec.method)) {
+    outcome.error = "invalid_method";
+    return outcome;
+  }
+  for (const auto& header : spec.headers) {
+    if (!IsToken(header.name) || HasRequestControl(header.value, true)) {
+      outcome.error = "invalid_header";
+      return outcome;
+    }
+  }
   const bool secure = parts.scheme == "https";
   // timeout_ms bounds the whole exchange, not each recv.
   const auto deadline = started + std::chrono::milliseconds(spec.timeout_ms);
   const auto remaining_ms = [&]() -> long long {
+    if (spec.cancelled && spec.cancelled()) return 0;
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                deadline - std::chrono::steady_clock::now())
         .count();
@@ -394,6 +481,10 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
           ? kMaxBodyBytes
           : std::min<std::size_t>(spec.max_body_bytes, kMaxBodyBytes);
   std::string error;
+  if (spec.cancelled && spec.cancelled()) {
+    outcome.error = "cancelled";
+    return outcome;
+  }
   const RawSocket socket_handle =
       Connect(parts, spec.timeout_ms, spec.scope, &error);
   if (socket_handle == kInvalid) {
@@ -414,10 +505,36 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
     if(net::IsIpLiteral(parts.host))X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),parts.host.c_str());else SSL_set1_host(ssl,parts.host.c_str());
     SSL_set_fd(ssl, static_cast<int>(socket_handle));
     if (SSL_connect(ssl) != 1) {
+      const int ssl_error = SSL_get_error(ssl, -1);
+      const long verify_result = SSL_get_verify_result(ssl);
+      (void)ssl_error;
+      if (verify_result != X509_V_OK) {
+        switch (verify_result) {
+          case X509_V_ERR_CERT_HAS_EXPIRED:
+          case X509_V_ERR_CERT_NOT_YET_VALID:
+            outcome.error = "tls_certificate_expired";
+            break;
+          case X509_V_ERR_HOSTNAME_MISMATCH:
+          case X509_V_ERR_IP_ADDRESS_MISMATCH:
+            outcome.error = "tls_hostname_mismatch";
+            break;
+          case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+          case X509_V_ERR_CERT_SIGNATURE_FAILURE:
+          case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT:
+          case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
+          case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+            outcome.error = "tls_untrusted_chain";
+            break;
+          default:
+            outcome.error = "tls_certificate_invalid";
+            break;
+        }
+      } else {
+        outcome.error = "tls_handshake_failed";
+      }
       SSL_free(ssl);
       SSL_CTX_free(ssl_context);
       CloseSocket(socket_handle);
-      outcome.error = "tls_handshake_failed";
       return outcome;
     }
   }
@@ -428,22 +545,66 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
     return SendAll(socket_handle, data);
   };
   bool timed_out = false;
+  bool cancelled = false;
   const auto read_some = [&](char* buffer, int size) -> int {
+    if (spec.cancelled && spec.cancelled()) {
+      cancelled = true;
+      return -2;
+    }
     const long long left = remaining_ms();
     if (left <= 0) {
       timed_out = true;
       return -2;
     }
     // The socket timeout is refreshed from the remaining budget so a server
-    // that trickles bytes still hits the wall-clock deadline.
+    // that trickles bytes still hits the wall-clock deadline. A cancellable
+    // request uses small receive slices so an already-blocked recv can notice
+    // the flag instead of waiting for the full timeout.
+    const long long socket_budget =
+        spec.cancelled ? std::min<long long>(left, 100) : left;
     SetTimeout(socket_handle,
-               static_cast<uint32_t>(std::min<long long>(left, 600000)));
+               static_cast<uint32_t>(std::min<long long>(socket_budget, 600000)));
     const int received = ssl != nullptr ? SSL_read(ssl, buffer, size)
                                         : recv(socket_handle, buffer, size, 0);
+    if (received <= 0 && spec.cancelled && spec.cancelled()) {
+      cancelled = true;
+      return -2;
+    }
+    // A receive timeout in a short cancellation poll is not the overall
+    // deadline; loop and re-check the flag/budget.
+    if (received <= 0 && spec.cancelled && remaining_ms() > 0) {
+      bool poll_timeout = false;
+      if (ssl != nullptr) {
+        const int ssl_error = SSL_get_error(ssl, received);
+        poll_timeout = ssl_error == SSL_ERROR_WANT_READ ||
+                       ssl_error == SSL_ERROR_WANT_WRITE;
+        if (ssl_error == SSL_ERROR_SYSCALL) {
+#ifdef _WIN32
+          const int socket_error = WSAGetLastError();
+          poll_timeout = socket_error == WSAETIMEDOUT ||
+                         socket_error == WSAEWOULDBLOCK;
+#else
+          poll_timeout = errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+        }
+      } else if (received < 0) {
+#ifdef _WIN32
+        const int socket_error = WSAGetLastError();
+        poll_timeout = socket_error == WSAETIMEDOUT ||
+                       socket_error == WSAEWOULDBLOCK;
+#else
+        poll_timeout = errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+      }
+      if (poll_timeout) return -1;
+    }
     // The socket timeout is derived from the same budget, so a recv that
     // returns empty after the deadline is a timeout, not a closed peer.
     if (received <= 0 && remaining_ms() <= 0) {
-      timed_out = true;
+      if (spec.cancelled && spec.cancelled())
+        cancelled = true;
+      else
+        timed_out = true;
     }
     return received;
   };
@@ -455,6 +616,7 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
       }
       char chunk[8192];
       const int received = read_some(chunk, sizeof(chunk));
+      if (received == -1) continue;
       if (received <= 0) {
         return false;
       }
@@ -470,6 +632,7 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
       const std::size_t remaining = length - out->size();
       const int received =
           read_some(chunk, static_cast<int>(std::min(remaining, sizeof(chunk))));
+      if (received == -1) continue;
       if (received <= 0) {
         return false;
       }
@@ -529,7 +692,8 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
       SSL_CTX_free(ssl_context);
     }
     CloseSocket(socket_handle);
-    outcome.error = timed_out ? "timeout" : "response_head_incomplete";
+    outcome.error = cancelled ? "cancelled"
+                              : timed_out ? "timeout" : "response_head_incomplete";
     return outcome;
   }
   const std::size_t head_end = raw.find("\r\n\r\n") + 4;
@@ -558,9 +722,35 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
       std::string tail;
       if (body.size() < length) {
         if(recv_exact(length-body.size(),&tail))body.append(tail);
-        else outcome.error = timed_out ? "timeout" : "response_body_incomplete";
+        else outcome.error = cancelled ? "cancelled"
+                                      : timed_out ? "timeout"
+                                                  : "response_body_incomplete";
       }
       body = body.substr(0, length);
+    }
+  } else if (framing.kind == aquascope::http1::BodyKind::kUntilClose) {
+    // A response without Content-Length or chunked coding is delimited by the
+    // peer closing. Read to EOF while enforcing the same body ceiling; do not
+    // return just the bytes that happened to share the head packet.
+    if (body.size() > body_limit) {
+      outcome.error = "response_body_too_large";
+    }
+    while (outcome.error.empty()) {
+      char chunk[8192];
+      const int received = read_some(chunk, sizeof(chunk));
+      if (received == -1) continue;
+      if (received == 0) break;
+      if (received < 0) {
+        outcome.error = cancelled ? "cancelled"
+                                  : timed_out ? "timeout"
+                                              : "response_body_incomplete";
+        break;
+      }
+      body.append(chunk, static_cast<std::size_t>(received));
+      if (body.size() > body_limit) {
+        outcome.error = "response_body_too_large";
+        break;
+      }
     }
   } else if (framing.kind == aquascope::http1::BodyKind::kChunked) {
     while (true) {
@@ -575,8 +765,11 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
       }
       char chunk[8192];
       const int received = read_some(chunk, sizeof(chunk));
+      if (received == -1) continue;
       if (received <= 0) {
-        outcome.error = timed_out ? "timeout" : "response_chunked_incomplete";
+        outcome.error = cancelled ? "cancelled"
+                                  : timed_out ? "timeout"
+                                              : "response_chunked_incomplete";
         break;
       }
       body.append(chunk, static_cast<std::size_t>(received));
@@ -606,14 +799,132 @@ HttpOutcome ExecuteHttp(const HttpSpec& spec) {
   return outcome;
 }
 
+namespace {
+
+std::string LowerHeaderName(std::string value) {
+  for (char& ch : value)
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return value;
+}
+
+std::string ResolveRedirectUrl(const std::string& base,
+                               const std::string& location) {
+  const UrlParts current = ParseUrl(base);
+  if (location.rfind("http://", 0) == 0 ||
+      location.rfind("https://", 0) == 0)
+    return location;
+  if (location.rfind("//", 0) == 0) return current.scheme + ":" + location;
+  const std::size_t scheme_end = base.find("://");
+  const std::size_t path_start = base.find('/', scheme_end + 3);
+  const std::string origin =
+      path_start == std::string::npos ? base : base.substr(0, path_start);
+  if (!location.empty() && location[0] == '/') return origin + location;
+  const std::string base_path =
+      path_start == std::string::npos ? "/" : base.substr(path_start);
+  const std::size_t slash = base_path.rfind('/');
+  return origin + base_path.substr(0, slash + 1) + location;
+}
+
+}  // namespace
+
+HttpOutcome ExecuteHttp(const HttpSpec& spec) {
+  if (!spec.follow_redirects) return ExecuteHttpOnce(spec);
+  if (spec.scope != OutboundScope::kLocalNetwork) {
+    // Untrusted callers keep the no-follow guarantee even if they set the
+    // flag by mistake.
+    HttpSpec strict = spec;
+    strict.follow_redirects = false;
+    return ExecuteHttpOnce(strict);
+  }
+  const auto started = std::chrono::steady_clock::now();
+  const uint32_t budget = spec.timeout_ms == 0 ? 5000 : spec.timeout_ms;
+  const int max_hops = std::max(
+      0, std::min(spec.max_redirects, kMaxRedirectHops));
+  HttpSpec current = spec;
+  for (int hop = 0; hop <= max_hops; ++hop) {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    if (elapsed >= budget) {
+      HttpOutcome timeout;
+      timeout.error = "timeout";
+      return timeout;
+    }
+    current.timeout_ms = static_cast<uint32_t>(budget - elapsed);
+    HttpOutcome outcome = ExecuteHttpOnce(current);
+    if (!outcome.ok || (outcome.status != 301 && outcome.status != 302 &&
+                        outcome.status != 303 && outcome.status != 307 &&
+                        outcome.status != 308))
+      return outcome;
+    if (hop == max_hops) {
+      outcome.error = "redirect_limit";
+      outcome.ok = false;
+      return outcome;
+    }
+    const std::string location = HeaderValue(outcome.headers, "Location");
+    if (location.empty()) return outcome;
+    const std::string next_url = ResolveRedirectUrl(current.url, location);
+    const UrlParts next = ParseUrl(next_url);
+    const UrlParts before = ParseUrl(current.url);
+    if (!next.valid || (next.scheme != "http" && next.scheme != "https")) {
+      outcome.ok = false;
+      outcome.error = "redirect_scheme_rejected";
+      return outcome;
+    }
+    if (before.scheme == "https" && next.scheme != "https") {
+      outcome.ok = false;
+      outcome.error = "redirect_downgrade_rejected";
+      return outcome;
+    }
+    const std::string next_origin = next.scheme + "://" + next.host + ":" +
+                                    std::to_string(next.port);
+    const std::string current_origin =
+        before.scheme + "://" + before.host + ":" +
+        std::to_string(before.port);
+    const bool cross_origin = next_origin != current_origin;
+    current.url = next_url;
+    if (cross_origin) {
+      current.headers.erase(
+          std::remove_if(current.headers.begin(), current.headers.end(),
+                         [](const http1::Header& header) {
+                           const auto name = LowerHeaderName(header.name);
+                           return name == "authorization" ||
+                                  name == "cookie" ||
+                                  name == "proxy-authorization";
+                         }),
+          current.headers.end());
+    }
+    if (outcome.status == 303 ||
+        ((outcome.status == 301 || outcome.status == 302) &&
+         current.method != "GET" && current.method != "HEAD")) {
+      current.method = "GET";
+      current.body.clear();
+      current.headers.erase(
+          std::remove_if(current.headers.begin(), current.headers.end(),
+                         [](const http1::Header& header) {
+                           const auto name = LowerHeaderName(header.name);
+                           return name == "content-length" ||
+                                  name == "content-type";
+                         }),
+          current.headers.end());
+    }
+  }
+  HttpOutcome unreachable;
+  unreachable.error = "redirect_limit";
+  return unreachable;
+}
+
 WsOutcome ExecuteWebSocket(const std::string& url,
                            const std::vector<std::string>& send_messages,
                            uint32_t timeout_ms, const std::string& ca_directory,
                            const std::string& ca_pem, OutboundScope scope) {
   WsOutcome outcome; const auto parts=ParseUrl(url);
   if(!parts.valid || (parts.scheme!="ws" && parts.scheme!="wss")) {outcome.error="invalid_ws_url";return outcome;}
-  if(!HostAllowed(parts.host,parts.port,scope,&outcome.error)) return outcome;
-  auto stream=net::Stream::Connect(parts.host,parts.port,&outcome.error,timeout_ms);
+  std::string pinned_address;
+  if(!ResolveAllowedAddress(parts.host,parts.port,scope,&pinned_address,
+                            &outcome.error)) return outcome;
+  auto stream=net::Stream::ConnectResolved(pinned_address,parts.port,
+                                           &outcome.error,timeout_ms);
   if(!stream) return outcome;
   if(parts.scheme=="wss" && !stream->StartClientTls(parts.host,ca_pem,&outcome.error,false,ca_directory)) return outcome;
   unsigned char nonce[16]; if(RAND_bytes(nonce,sizeof(nonce))!=1){outcome.error="ws_random_failed";return outcome;}

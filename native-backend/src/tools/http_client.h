@@ -1,6 +1,7 @@
 #ifndef AQUASCOPE_TOOLS_HTTP_CLIENT_H
 #define AQUASCOPE_TOOLS_HTTP_CLIENT_H
 
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -40,7 +41,20 @@ struct HttpSpec {
   // local-network reach. Call sites that are user-initiated opt in explicitly.
   OutboundScope scope = OutboundScope::kPublicOnly;
   std::size_t max_body_bytes = kMaxBodyBytes;
+  // Optional cancellation observed between socket operations and while
+  // waiting for data. It reports true when the operation should stop. Null /
+  // empty keeps the ordinary timeout-only behavior.
+  std::function<bool()> cancelled;
+  // Redirects are never followed by default, including for local-network
+  // callers. A user-initiated caller may opt in; untrusted scopes still refuse
+  // to follow and every hop is resolved and classified again.
+  bool follow_redirects = false;
+  int max_redirects = 3;
 };
+
+// Upper bound for explicit redirect following. The wall-clock timeout and the
+// response body cap are shared by all hops and are never reset per redirect.
+constexpr int kMaxRedirectHops = 5;
 
 struct HttpOutcome {
   bool ok = false;

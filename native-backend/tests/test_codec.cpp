@@ -103,6 +103,25 @@ void TestRoundTrips() {
   Check(limited.limit_hit && limited.error == "preview_limit",
         "decompress preview limit reported");
 
+  // A highly repetitive payload expands beyond the default 512x ceiling;
+  // its final size stays under the byte ceiling so the ratio check is what
+  // stops decoding.
+  const std::string repetitive(16u * 1024u * 1024u, '\0');
+  const std::string bomb = GzipCompress(repetitive);
+  const auto ratio_limited =
+      DecompressPreview(CompressionKind::kGzip, bomb, 32u * 1024u * 1024u);
+  Check(ratio_limited.ratio_hit &&
+            ratio_limited.error == "compression_ratio_limit" &&
+            ratio_limited.data.size() < repetitive.size(),
+        "gzip expansion ratio rejected before full output");
+  const auto ratio_disabled =
+      DecompressPreview(CompressionKind::kGzip, bomb, 32u * 1024u * 1024u, 0);
+  Check(ratio_disabled.ok && ratio_disabled.data == repetitive,
+        "ratio opt-out preserves explicit full-preview behavior");
+  const auto ratio_generous = DecompressPreview(
+      CompressionKind::kGzip, GzipCompress(data), data.size() + 1024, 4096);
+  Check(ratio_generous.ok, "ordinary compression stays under ratio ceiling");
+
   std::string truncated = GzipCompress(data);
   truncated.resize(truncated.size() / 2);
   const auto broken = DecompressPreview(CompressionKind::kGzip, truncated,

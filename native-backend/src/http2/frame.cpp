@@ -77,6 +77,23 @@ FrameParseStatus ParseFrame(const std::string& buffer, std::size_t* consumed,
     *error = "settings_ack_with_payload";
     return FrameParseStatus::kInvalid;
   }
+  if ((type == FrameType::kPing || type == FrameType::kGoAway) &&
+      stream_id != 0) {
+    *error = "connection_frame_stream_must_be_zero";
+    return FrameParseStatus::kInvalid;
+  }
+  if (type == FrameType::kPing && length != 8) {
+    *error = "ping_payload_size";
+    return FrameParseStatus::kInvalid;
+  }
+  if (type == FrameType::kWindowUpdate && length != 4) {
+    *error = "window_update_payload_size";
+    return FrameParseStatus::kInvalid;
+  }
+  if (type == FrameType::kRstStream && length != 4) {
+    *error = "rst_stream_payload_size";
+    return FrameParseStatus::kInvalid;
+  }
   out->header.length = length;
   out->header.type = type;
   out->header.flags = flags;

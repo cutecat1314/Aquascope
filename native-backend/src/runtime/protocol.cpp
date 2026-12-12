@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 #include "../http2/connection.h"
 #include "../http2/translate.h"
@@ -17,6 +21,366 @@
 #include "json_helpers.h"
 
 namespace aquascope::runtime {
+class UpstreamH2Pool;
+
+// Ordinary request/response bodies are still buffered for interceptors and
+// capture. Keep that path bounded; SSE and other explicitly streamed response
+// paths never append to these strings and are governed by idle timeouts and
+// the capture body store instead. This matches http1::RunTransaction's 64 MiB
+// ceiling and is not a new UI error-code contract.
+constexpr std::size_t kMaxBufferedBodyBytes = 64u * 1024u * 1024u;
+
+#ifndef NDEBUG
+// Deterministic overflow tests do not allocate 64 MiB. This symbol exists in
+// Debug host/test builds only; OHOS Release keeps the fixed ceiling.
+std::size_t g_test_buffered_body_limit = kMaxBufferedBodyBytes;
+std::size_t BufferedBodyLimit() { return g_test_buffered_body_limit; }
+#else
+std::size_t BufferedBodyLimit() { return kMaxBufferedBodyBytes; }
+#endif
+
+bool AppendBoundedBody(std::string* body, const std::string& bytes,
+                       std::string* error, bool request = false) {
+  const std::size_t limit = BufferedBodyLimit();
+  if (bytes.size() > limit || body->size() > limit - bytes.size()) {
+    *error = request ? "request_body_too_large" : "response_body_too_large";
+    return false;
+  }
+  *body += bytes;
+  return true;
+}
+
+// Trailer HEADERS after the final response headers are consumed for HPACK and
+// connection state but are not forwarded as HTTP/1.1 trailer blocks yet. An
+// explicit response-header marker keeps the loss visible in capture/HAR
+// without changing existing HAR fields. Client serialization strips it.
+constexpr const char* kTrailerDroppedHeader = "X-Aquascope-H2-Trailers-Dropped";
+
+// One in-flight upstream stream. Frames for it are queued by whichever exchange
+// thread is currently pumping the socket; the owning exchange drains the queue
+// and runs response interceptors/SSE callbacks without holding the connection
+// lock.
+struct H2StreamCall {
+  uint32_t id = 0;
+  std::deque<http2::H2Event> events;
+  bool failed = false;
+  bool ended = false;
+  bool reserved_slot = false;
+  bool retry_safe = true;
+  uint32_t trailers_dropped = 0;
+  std::string error;
+  std::chrono::steady_clock::time_point last_activity;
+};
+
+// One origin TCP/TLS connection whose ALPN result was h2. The H2Connection
+// carries the HPACK encoder/decoder and flow-control windows, so it lives exactly
+// as long as the socket. Multiple exchanges share it and own independent odd
+// stream IDs. Lock order: pool mutex -> connection `mu`; `mu` -> `io_mutex`.
+// The blocking socket read is performed by a single designated reader without
+// holding `mu`, so slow consumers never block demultiplexing for other streams.
+struct PooledH2Connection {
+  std::unique_ptr<net::Stream> stream;
+  http2::H2Connection connection{false};
+  uint32_t next_stream_id = 1;
+  bool initialized = false;
+  std::atomic<bool> usable{true};
+  std::chrono::steady_clock::time_point idle_since;
+  std::string key;
+  UpstreamH2Pool* owner = nullptr;
+
+  std::mutex mu;
+  std::mutex io_mutex;
+  std::condition_variable changed;
+  bool reading = false;
+  static constexpr uint32_t kMaxStreamsPerOrigin = 100;
+  // Before the peer's first SETTINGS arrive, only one stream may be in
+  // flight. Once it is active, additional requests wait for the SETTINGS
+  // round trip instead of opening extra connections (see Acquire).
+  uint32_t max_concurrent = 1;
+  bool settings_received = false;
+  // Slots reserved by Acquire before the stream ID is assigned. Assigning IDs
+  // only once the preface has been written keeps wire order strictly
+  // increasing even when several exchanges race to start.
+  uint32_t reserved = 0;
+  std::map<uint32_t, std::shared_ptr<H2StreamCall>> calls;
+
+  // `mu` must be held. Encoding and writing happen under the same lock because
+  // HPACK dynamic-table insertion order must match the wire order of header
+  // blocks from different threads.
+  bool WriteLocked(const std::string& wire) {
+    std::lock_guard<std::mutex> io(io_mutex);
+    if (!stream || !stream->Write(wire)) {
+      usable.store(false);
+      return false;
+    }
+    return true;
+  }
+
+  void FailAllLocked(const std::string& why) {
+    usable.store(false);
+    for (auto& item : calls) {
+      if (!item.second->ended && !item.second->failed) {
+        item.second->failed = true;
+        item.second->error = why;
+      }
+    }
+  }
+
+  void Release(const std::shared_ptr<H2StreamCall>& call);
+};
+
+enum class H2AcquireStatus { kReused, kCreate, kExhausted };
+
+class UpstreamH2Pool {
+ public:
+  H2AcquireStatus Acquire(const std::string& key,
+                          std::shared_ptr<PooledH2Connection>* out,
+                          std::shared_ptr<H2StreamCall>* call,
+                          std::string* error) {
+    *out = nullptr;
+    *call = nullptr;
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto deadline = std::chrono::steady_clock::now() + kAcquireTimeout;
+    while (true) {
+      auto& list = entries_[key];
+      PruneLocked(list);
+      for (const auto& entry : list) {
+        if (!entry->usable.load()) continue;
+        std::lock_guard<std::mutex> entry_lock(entry->mu);
+        // Before SETTINGS, allow at most one stream but also admit waiters as
+        // soon as the first exchange is pumping: it reads the preface
+        // SETTINGS, after which the advertised capacity applies. Never open
+        // a second connection merely because the first is still negotiating.
+        const uint32_t used =
+            static_cast<uint32_t>(entry->calls.size() + entry->reserved);
+        const bool can_share =
+            entry->settings_received
+                ? used < entry->max_concurrent
+                : used == 0 || (used == 1 && !entry->calls.empty());
+        if (can_share && used < PooledH2Connection::kMaxStreamsPerOrigin) {
+          auto stream = std::make_shared<H2StreamCall>();
+          stream->last_activity = std::chrono::steady_clock::now();
+          stream->reserved_slot = true;
+          ++entry->reserved;
+          *out = entry;
+          *call = std::move(stream);
+          return H2AcquireStatus::kReused;
+        }
+      }
+      std::size_t global = 0;
+      for (const auto& origin : entries_) global += origin.second.size();
+      // Do not open parallel legs while an existing connection has not yet
+      // published its SETTINGS or still has stream slots that will become
+      // usable once they arrive. Waiters are woken by PumpH2Events.
+      bool negotiating = false;
+      for (const auto& entry : list) {
+        std::lock_guard<std::mutex> entry_lock(entry->mu);
+        if (!entry->settings_received) negotiating = true;
+      }
+      const bool first_connect_in_flight = list.empty() && pending_[key] > 0;
+      if (!negotiating && !first_connect_in_flight &&
+          list.size() + pending_[key] < kMaxPerOrigin &&
+          global + pending_global_ < kMaxGlobal) {
+        ++pending_[key];
+        ++pending_global_;
+        return H2AcquireStatus::kCreate;
+      }
+      if (global >= kMaxGlobal) EvictIdleOtherOriginsLocked(key);
+      if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+        if (error != nullptr) *error = "upstream_h2_pool_exhausted";
+        return H2AcquireStatus::kExhausted;
+      }
+    }
+  }
+
+  // Takes ownership of a freshly negotiated h2 connection. Connections beyond
+  // the hard per-origin/global caps are returned untracked: they serve this one
+  // exchange and are never retained, so pool occupancy can never exceed the
+  // limits. The returned entry is not checked out; streams are registered by
+  // UpstreamH2.
+  std::shared_ptr<PooledH2Connection> Adopt(const std::string& key,
+                                            std::unique_ptr<net::Stream> s,
+                                            bool reserved = false) {
+    auto entry = std::make_shared<PooledH2Connection>();
+    entry->stream = std::move(s);
+    entry->idle_since = std::chrono::steady_clock::now();
+    entry->key = key;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (reserved) ConsumeCreateLocked(key);
+    auto& list = entries_[key];
+    PruneLocked(list);
+    std::size_t global = 0;
+    for (const auto& origin : entries_) global += origin.second.size();
+    if (list.size() >= kMaxPerOrigin || global >= kMaxGlobal) return entry;
+    entry->owner = this;
+    list.push_back(entry);
+    cv_.notify_all();
+    return entry;
+  }
+
+  // A reserved connection was never established (connect/TLS failure).
+  void CancelCreate(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ConsumeCreateLocked(key);
+    cv_.notify_all();
+  }
+
+  // SETTINGS processed: capacity may have changed.
+  void NotifyCapacity() { cv_.notify_all(); }
+
+  void Retire(const std::shared_ptr<PooledH2Connection>& entry) {
+    if (entry == nullptr) return;
+    entry->usable.store(false);
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& origin : entries_) {
+      auto& list = origin.second;
+      list.erase(std::remove(list.begin(), list.end(), entry), list.end());
+    }
+    cv_.notify_all();
+  }
+
+  // Called after a stream releases its slot. `dead` means the connection can no
+  // longer carry another stream; remove it from the pool without requiring the
+  // caller to hold the connection lock.
+  void NotifyReleased(PooledH2Connection* raw, bool dead) {
+    if (dead) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (auto& origin : entries_) {
+        auto& list = origin.second;
+        list.erase(std::remove_if(
+                       list.begin(), list.end(),
+                       [raw](const std::shared_ptr<PooledH2Connection>& item) {
+                         return item.get() == raw;
+                       }),
+                   list.end());
+      }
+    }
+    cv_.notify_all();
+  }
+
+  // Configuration changes can invalidate the trust material a connection was
+  // opened with. Exchanges in flight keep their shared_ptr and fail or finish
+  // normally; nothing new is handed out.
+  std::size_t RetainedCount(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = entries_.find(key);
+    return found == entries_.end() ? 0 : found->second.size();
+  }
+
+  std::size_t RetainedForOrigin(const std::string& authority) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string prefix = "https://" + authority;
+    std::size_t total = 0;
+    for (const auto& origin : entries_) {
+      if (origin.first == prefix ||
+          origin.first.compare(0, prefix.size() + 1, prefix + "|") == 0)
+        total += origin.second.size();
+    }
+    return total;
+  }
+
+  void Invalidate() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& origin : entries_)
+      for (auto& entry : origin.second) entry->usable.store(false);
+    entries_.clear();
+    cv_.notify_all();
+  }
+
+ private:
+  static constexpr std::chrono::seconds kMaxIdle{60};
+  static constexpr std::chrono::seconds kAcquireTimeout{30};
+  static constexpr std::size_t kMaxPerOrigin = 4;
+  static constexpr std::size_t kMaxGlobal = 64;
+
+  // Pool mutex held; takes each entry's `mu` (pool -> entry order).
+  void PruneLocked(
+      std::vector<std::shared_ptr<PooledH2Connection>>& list) {
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = list.begin(); it != list.end();) {
+      auto& entry = *it;
+      std::lock_guard<std::mutex> entry_lock(entry->mu);
+      const bool idle = entry->calls.empty() && entry->reserved == 0;
+      const bool stale = idle && now - entry->idle_since >= kMaxIdle;
+      if (!entry->usable.load() || stale) {
+        entry->usable.store(false);
+        it = list.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  // Global cap pressure: drop idle legs of other origins before making callers
+  // wait for a slot. Only entries with no in-flight stream are removed.
+  void EvictIdleOtherOriginsLocked(const std::string& keep) {
+    for (auto& origin : entries_) {
+      if (origin.first == keep) continue;
+      auto& list = origin.second;
+      for (auto it = list.begin(); it != list.end();) {
+        auto& entry = *it;
+        std::lock_guard<std::mutex> entry_lock(entry->mu);
+        if (entry->calls.empty() && entry->reserved == 0) {
+          entry->usable.store(false);
+          it = list.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+  }
+
+  void ConsumeCreateLocked(const std::string& key) {
+    auto found = pending_.find(key);
+    if (found != pending_.end() && found->second > 0) {
+      --found->second;
+      if (found->second == 0) pending_.erase(found);
+      if (pending_global_ > 0) --pending_global_;
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::map<std::string, std::vector<std::shared_ptr<PooledH2Connection>>>
+      entries_;
+  std::map<std::string, std::size_t> pending_;
+  std::size_t pending_global_ = 0;
+};
+
+void PooledH2Connection::Release(
+    const std::shared_ptr<H2StreamCall>& call) {
+  bool dead = false;
+  {
+    std::lock_guard<std::mutex> lock(mu);
+    if (call->id != 0) calls.erase(call->id);
+    if (call->reserved_slot && reserved > 0) --reserved;
+    call->reserved_slot = false;
+    if (calls.empty() && reserved == 0)
+      idle_since = std::chrono::steady_clock::now();
+    dead = !usable.load();
+  }
+  changed.notify_all();
+  if (owner != nullptr) owner->NotifyReleased(this, dead);
+}
+
+std::shared_ptr<UpstreamH2Pool> MakeUpstreamH2Pool() {
+  return std::make_shared<UpstreamH2Pool>();
+}
+
+void ClearUpstreamH2Pool(UpstreamH2Pool* pool) {
+  if (pool != nullptr) pool->Invalidate();
+}
+
+std::size_t UpstreamH2PoolRetained(UpstreamH2Pool* pool,
+                                   const std::string& key) {
+  return pool == nullptr ? 0 : pool->RetainedCount(key);
+}
+
+std::size_t UpstreamH2PoolRetainedForOrigin(UpstreamH2Pool* pool,
+                                            const std::string& authority) {
+  return pool == nullptr ? 0 : pool->RetainedForOrigin(authority);
+}
+
 namespace {
 using http1::Header;
 std::string Lower(std::string text) {
@@ -145,130 +509,352 @@ bool SendResponse(net::Stream& client, const interceptors::Exchange& e) {
                            e.response_reason.empty() ? "OK" : e.response_reason,
                            e.response_headers};
   Remove(&head.headers, "Transfer-Encoding");
+  Remove(&head.headers, kTrailerDroppedHeader);
   Set(&head.headers, "Content-Length", std::to_string(e.response_body.size()));
   return client.Write(http1::SerializeResponseHead(head)) &&
          client.Write(e.response_body);
 }
 
-// Origin leg HTTP/2 for a single exchange. The caller has already negotiated
-// ALPN h2, so the request must not fall back to an HTTP/1.1 request line on
-// this connection (an h2-only origin answers that with 400). Interceptors,
-// capture and export still see one ordinary Exchange; only the wire framing
-// differs. Concurrency stays one stream per origin connection, matching the
-// existing per-request upstream model.
-bool UpstreamH2(net::Stream& upstream, const std::string& scheme,
-                const std::string& authority, const std::string& path,
-                const interceptors::Exchange& exchange,
-                http1::ResponseHead* response, std::string* body,
-                std::string* error) {
+// A negotiated h2 connection that is not registered with the pool. Used when
+// no pool is configured; it is never shared and is discarded after the
+// exchange.
+std::shared_ptr<PooledH2Connection> StandaloneH2(
+    std::unique_ptr<net::Stream> stream) {
+  auto entry = std::make_shared<PooledH2Connection>();
+  entry->stream = std::move(stream);
+  return entry;
+}
+
+// Retrying a request that the origin never answered is only harmless when the
+// method can be repeated without side effects.
+bool Idempotent(const std::string& method) {
+  return method == "GET" || method == "HEAD" || method == "OPTIONS" ||
+         method == "PUT" || method == "DELETE" || method == "TRACE";
+}
+
+// Performs at most one non-blocking read/demultiplex step. Only one thread
+// reads at a time; the blocking wait for readability happens without `mu`,
+// while H2Connection state and the per-stream queues are updated under it.
+// Control frames are answered immediately, and DATA is credited at connection
+// level here; the stream-level window update is sent by the owning exchange
+// after it consumes the payload.
+void PumpH2Events(const std::shared_ptr<PooledH2Connection>& pooled,
+                  const std::shared_ptr<H2StreamCall>& call) {
   using namespace http2;
-  H2Connection connection(false);
-  if (!upstream.Write(std::string(kH2Preface))) {
-    *error = "upstream_h2_preface_failed";
-    return false;
+  std::unique_lock<std::mutex> lock(pooled->mu);
+  if (!call->events.empty() || call->failed) return;
+  if (pooled->reading) {
+    pooled->changed.wait_for(lock, std::chrono::milliseconds(20));
+    return;
   }
-  if (!upstream.Write(SerializeSettings({}, false))) {
-    *error = "upstream_h2_settings_failed";
-    return false;
+  pooled->reading = true;
+  lock.unlock();
+
+  char data[16384];
+  int n = -1;
+  bool attempted = false;
+  std::string fatal_error;
+  {
+    // One SSL/BIO object serves both directions and its retry flags are
+    // shared, so reads and writes are serialised on the I/O lock as well.
+    std::lock_guard<std::mutex> io(pooled->io_mutex);
+    if (pooled->stream->Ready(50)) {
+      attempted = true;
+      n = pooled->stream->Read(data, sizeof(data));
+      if (n < 0 && !pooled->stream->LastReadRetryable())
+        fatal_error = "upstream_h2_closed";
+    }
   }
-  http1::RequestHead request;
-  request.method = exchange.method;
-  request.target = path;
-  request.headers = exchange.request_headers;
-  Remove(&request.headers, "Proxy-Connection");
-  Remove(&request.headers, "Proxy-Authorization");
-  Remove(&request.headers, "Transfer-Encoding");
-  Remove(&request.headers, "Expect");
-  const auto headers = FromH1Request(request, scheme, authority);
-  const bool request_done = exchange.request_body.empty();
-  if (!upstream.Write(connection.SendHeaders(1, headers, request_done))) {
-    *error = "upstream_h2_headers_failed";
-    return false;
+
+  std::vector<H2Event> events;
+  std::string receive_error;
+  // All H2Connection state, queue mutation and FailAllLocked below requires
+  // `mu`, including the EOF path.
+  lock.lock();
+  if (attempted && n == 0) {
+    fatal_error = "upstream_h2_closed";
+  } else if (n > 0) {
+    if (!pooled->connection.Receive(std::string(data, n), &events,
+                                   &receive_error)) {
+      fatal_error = receive_error.empty() ? "upstream_h2_protocol_error"
+                                          : receive_error;
+    }
   }
+
+  std::string control_wire;
+  for (const auto& event : events) {
+    if (event.kind == H2EventKind::kSettings) {
+      if (!event.ack) control_wire += pooled->connection.SendSettingsAck();
+      if (!event.ack) {
+        uint32_t advertised = 100;  // RFC 7540 initial default.
+        for (const auto& setting : event.settings) {
+          if (setting.id == 3) advertised = setting.value;
+        }
+        pooled->max_concurrent = std::max(
+            1u, std::min<uint32_t>(advertised,
+                                   PooledH2Connection::kMaxStreamsPerOrigin));
+        pooled->settings_received = true;
+      }
+    } else if (event.kind == H2EventKind::kPing) {
+      if (!event.ack) {
+        Frame frame;
+        frame.header.type = FrameType::kPing;
+        frame.header.flags = kFlagAck;
+        frame.payload = event.data;
+        control_wire += SerializeFrame(frame);
+      }
+    } else if (event.kind == H2EventKind::kGoAway) {
+      // RFC 7540 §6.8: streams above last_stream_id were not processed and
+      // may be retried; at/below it must not be replayed blindly. The pool is
+      // retired for new work either way.
+      for (auto& item : pooled->calls) {
+        if (item.first > event.stream_id) item.second->retry_safe = true;
+        if (item.first <= event.stream_id) item.second->retry_safe = false;
+      }
+      fatal_error = "upstream_h2_goaway";
+    } else if (event.kind == H2EventKind::kHeaders ||
+               event.kind == H2EventKind::kData ||
+               event.kind == H2EventKind::kRstStream) {
+      auto found = pooled->calls.find(event.stream_id);
+      if (found == pooled->calls.end()) {
+        // Late frame for a stream whose exchange already timed out or was
+        // cancelled. HPACK state has still been updated by Receive().
+        continue;
+      }
+      auto& target = found->second;
+      target->events.push_back(event);
+      target->last_activity = std::chrono::steady_clock::now();
+      if (event.kind == H2EventKind::kRstStream) {
+        target->failed = true;
+        target->error = "upstream_h2_reset";
+      } else if (event.kind == H2EventKind::kData && !event.data.empty() &&
+                 !event.end_stream) {
+        control_wire +=
+            pooled->connection.SendWindowUpdate(0, event.flow_control_bytes);
+      }
+    }
+  }
+  if (!fatal_error.empty()) pooled->FailAllLocked(fatal_error);
+  pooled->reading = false;
+  if (!control_wire.empty() && !pooled->WriteLocked(control_wire))
+    pooled->FailAllLocked("upstream_h2_write_failed");
+  // Release `mu` before taking the pool mutex: Acquire uses the opposite
+  // order (pool -> connection).
+  lock.unlock();
+  pooled->changed.notify_all();
+  if (pooled->owner != nullptr) pooled->owner->NotifyCapacity();
+}
+
+// Origin leg HTTP/2 for a single exchange. The caller has already negotiated
+// ALPN h2. `call` is non-null when the pool reserved a stream slot in Acquire();
+// otherwise it is registered here. Interceptors, capture and export still see
+// one ordinary Exchange; only the wire framing differs. Multiple exchanges may
+// run concurrently on the same connection, each with its own stream ID.
+bool UpstreamH2(
+    const std::shared_ptr<PooledH2Connection>& pooled,
+    std::shared_ptr<H2StreamCall> call, const std::string& scheme,
+    const std::string& authority, const std::string& path,
+    const interceptors::Exchange& exchange, http1::ResponseHead* response,
+    std::string* body, bool* streamed, bool* headers_seen,
+    const std::function<bool(http1::ResponseHead*)>& stream_head,
+    const std::function<bool(const std::string&)>& stream_bytes,
+    std::string* error) {
+  *streamed = false;
+  *headers_seen = false;
+  using namespace http2;
+
+  struct CallGuard {
+    std::shared_ptr<PooledH2Connection> connection;
+    std::shared_ptr<H2StreamCall>* call;
+    ~CallGuard() {
+      if (*call != nullptr) {
+        connection->Release(*call);
+      }
+    }
+  } guard{pooled, &call};
+
+  uint32_t stream_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(pooled->mu);
+    if (!pooled->usable.load()) {
+      *error = "upstream_h2_closed";
+      return false;
+    }
+    if (!pooled->initialized) {
+      if (!pooled->WriteLocked(std::string(kH2Preface)) ||
+          !pooled->WriteLocked(SerializeSettings({}, false))) {
+        *error = "upstream_h2_preface_failed";
+        pooled->FailAllLocked(*error);
+        return false;
+      }
+      pooled->initialized = true;
+    }
+    if (call == nullptr) {
+      call = std::make_shared<H2StreamCall>();
+      call->last_activity = std::chrono::steady_clock::now();
+    }
+    // Assign and register the ID after the preface, under the same lock that
+    // serialises HEADERS writes, so IDs reach the wire in strictly increasing
+    // order.
+    stream_id = pooled->next_stream_id;
+    pooled->next_stream_id += 2;
+    call->id = stream_id;
+    if (call->reserved_slot) {
+      call->reserved_slot = false;
+      if (pooled->reserved > 0) --pooled->reserved;
+    }
+    pooled->calls[stream_id] = call;
+    http1::RequestHead request;
+    request.method = exchange.method;
+    request.target = path;
+    request.headers = exchange.request_headers;
+    Remove(&request.headers, "Proxy-Connection");
+    Remove(&request.headers, "Proxy-Authorization");
+    Remove(&request.headers, "Transfer-Encoding");
+    Remove(&request.headers, "Expect");
+    const auto headers = FromH1Request(request, scheme, authority);
+    if (!pooled->WriteLocked(pooled->connection.SendHeaders(
+            stream_id, headers, exchange.request_body.empty()))) {
+      *error = "upstream_h2_headers_failed";
+      pooled->FailAllLocked(*error);
+      return false;
+    }
+  }
+
   bool headers_done = false;
   bool done = false;
   std::size_t sent = 0;
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  const auto started = std::chrono::steady_clock::now();
+  const auto deadline = started + std::chrono::seconds(30);
+
   auto flush_body = [&]() -> bool {
+    std::lock_guard<std::mutex> lock(pooled->mu);
     while (sent < exchange.request_body.size()) {
-      const uint32_t window = connection.SendWindow(1);
+      const uint32_t window = pooled->connection.SendWindow(stream_id);
       if (window == 0) break;
       const auto count =
           std::min<std::size_t>(window, exchange.request_body.size() - sent);
       const std::string chunk = exchange.request_body.substr(sent, count);
       sent += count;
-      if (!upstream.Write(connection.SendData(
-              1, chunk, sent == exchange.request_body.size()))) {
+      const std::string wire = pooled->connection.SendData(
+          stream_id, chunk, sent == exchange.request_body.size());
+      if (wire.empty() || !pooled->WriteLocked(wire)) {
         *error = "upstream_h2_write_failed";
+        pooled->FailAllLocked(*error);
         return false;
       }
     }
     return true;
   };
+
   if (!flush_body()) return false;
   while (!done) {
-    if (std::chrono::steady_clock::now() >= deadline) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!*streamed && now >= deadline) {
       *error = "upstream_h2_timeout";
       return false;
     }
-    if (!upstream.Ready(50)) continue;
-    char data[16384];
-    const int n = upstream.Read(data, sizeof(data));
-    if (n == 0) {
-      *error = "upstream_h2_closed";
-      return false;
-    }
-    if (n < 0) continue;
-    std::vector<H2Event> events;
-    if (!connection.Receive(std::string(data, n), &events, error)) return false;
-    for (const auto& event : events) {
-      if (event.kind == H2EventKind::kSettings) {
-        if (!event.ack && !upstream.Write(connection.SendSettingsAck())) {
-          *error = "upstream_h2_ack_failed";
-          return false;
-        }
-      } else if (event.kind == H2EventKind::kPing) {
-        if (!event.ack) {
-          Frame frame;
-          frame.header.type = FrameType::kPing;
-          frame.header.flags = kFlagAck;
-          frame.payload = event.data;
-          if (!upstream.Write(SerializeFrame(frame))) {
-            *error = "upstream_h2_write_failed";
-            return false;
-          }
-        }
-      } else if (event.kind == H2EventKind::kHeaders && event.stream_id == 1) {
-        http1::ResponseHead head;
-        if (!FromH2Response(event.headers, &head, error)) return false;
-        if (head.status >= 100 && head.status < 200) continue;
-        *response = head;
-        headers_done = true;
-        if (event.end_stream) done = true;
-      } else if (event.kind == H2EventKind::kData && event.stream_id == 1) {
-        *body += event.data;
-        // Never grant credit for the final frame: the peer may already have
-        // closed after END_STREAM and an extra write would look like failure.
-        if (!event.data.empty() && !event.end_stream &&
-            (!upstream.Write(connection.SendWindowUpdate(
-                 0, event.flow_control_bytes)) ||
-             !upstream.Write(connection.SendWindowUpdate(
-                 1, event.flow_control_bytes)))) {
-          *error = "upstream_h2_window_failed";
-          return false;
-        }
-        if (event.end_stream) done = true;
-      } else if (event.kind == H2EventKind::kRstStream &&
-                 event.stream_id == 1) {
-        *error = "upstream_h2_reset";
-        return false;
-      } else if (event.kind == H2EventKind::kGoAway && !done) {
-        *error = "upstream_h2_goaway";
+    {
+      std::lock_guard<std::mutex> lock(pooled->mu);
+      if (*streamed && now - call->last_activity >= std::chrono::seconds(60)) {
+        *error = "upstream_h2_stream_idle_timeout";
         return false;
       }
     }
+    if (exchange.cancelled && exchange.cancelled()) {
+      std::lock_guard<std::mutex> lock(pooled->mu);
+      pooled->WriteLocked(pooled->connection.SendRst(stream_id, 0x8));
+      *error = "response_stream_cancelled";
+      return false;
+    }
     if (!flush_body()) return false;
+    PumpH2Events(pooled, call);
+
+    std::deque<H2Event> events;
+    {
+      std::lock_guard<std::mutex> lock(pooled->mu);
+      events.swap(call->events);
+      if (events.empty() && call->failed) {
+        *error = call->error.empty() ? "upstream_h2_closed" : call->error;
+        return false;
+      }
+    }
+    for (const auto& event : events) {
+      if (event.kind == H2EventKind::kRstStream) {
+        *error = "upstream_h2_reset";
+        return false;
+      }
+      if (event.kind == H2EventKind::kHeaders) {
+        if (!headers_done) {
+          http1::ResponseHead head;
+          if (!FromH2Response(event.headers, &head, error)) return false;
+          if (head.status == 101) {
+            // HTTP/2 does not carry the HTTP/1.1 Upgrade handshake. Do not
+            // pretend a 101 switched protocols on this origin leg.
+            pooled->usable.store(false);
+            *error = "upstream_h2_upgrade_not_supported";
+            return false;
+          }
+          if (head.status >= 100 && head.status < 200) {
+            if (event.end_stream) done = true;
+            continue;
+          }
+          *headers_seen = true;
+          const bool sse =
+              Lower(HeaderOf(head.headers, "Content-Type"))
+                  .find("text/event-stream") != std::string::npos;
+          if (sse && stream_head && stream_bytes) {
+            *response = head;
+            if (!stream_head(response)) {
+              std::lock_guard<std::mutex> lock(pooled->mu);
+              pooled->WriteLocked(
+                  pooled->connection.SendRst(stream_id, 0x8));
+              *error = "response_stream_cancelled";
+              return false;
+            }
+            *streamed = true;
+          } else {
+            *response = head;
+          }
+          headers_done = true;
+        } else {
+          // A second HEADERS block after the final response head is trailers.
+          // HPACK state and END_STREAM still participate in the connection;
+          // the fields themselves are not forwarded yet.
+          ++call->trailers_dropped;
+        }
+        if (event.end_stream) done = true;
+      } else if (event.kind == H2EventKind::kData) {
+        if (!event.data.empty()) {
+          if (*streamed) {
+            if (!stream_bytes(event.data)) {
+              std::lock_guard<std::mutex> lock(pooled->mu);
+              pooled->WriteLocked(
+                  pooled->connection.SendRst(stream_id, 0x8));
+              *error = "response_stream_cancelled";
+              return false;
+            }
+          } else {
+            if (!AppendBoundedBody(body, event.data, error)) {
+              std::lock_guard<std::mutex> lock(pooled->mu);
+              pooled->WriteLocked(pooled->connection.SendRst(stream_id, 0x8));
+              return false;
+            }
+          }
+        }
+        // Never grant credit for the final frame: the peer may already have
+        // closed after END_STREAM and an extra write would look like failure.
+        if (!event.data.empty() && !event.end_stream) {
+          std::lock_guard<std::mutex> lock(pooled->mu);
+          if (!pooled->WriteLocked(pooled->connection.SendWindowUpdate(
+                  stream_id, event.flow_control_bytes))) {
+            *error = "upstream_h2_window_failed";
+            return false;
+          }
+        }
+        if (event.end_stream) done = true;
+      }
+    }
   }
   if (!headers_done) {
     *error = "upstream_h2_missing_headers";
@@ -277,6 +863,10 @@ bool UpstreamH2(net::Stream& upstream, const std::string& scheme,
   if (exchange.method == "HEAD" || response->status == 204 ||
       response->status == 304) {
     body->clear();
+  }
+  if (call->trailers_dropped > 0) {
+    Set(&response->headers, kTrailerDroppedHeader,
+        std::to_string(call->trailers_dropped));
   }
   return true;
 }
@@ -386,15 +976,28 @@ bool ProtocolSession::Http(net::Stream& client, const std::string& scheme,
       return false;
     if (!Body(client, http1::FramingFromHeaders(request.headers, false),
               [&](const std::string& bytes) {
-                body += bytes;
-                return true;
+                return AppendBoundedBody(&body, bytes, error, true);
               })) {
-      *error = "request_body_incomplete";
+      if (error->empty()) *error = "request_body_incomplete";
       return false;
     }
     interceptors::Exchange exchange;
     bool ok =
-        Exchange(&client, request, std::move(body), scheme, &exchange, error);
+        Exchange(&client, request, std::move(body), scheme, &exchange, error,
+                 [&client](const interceptors::Exchange& e) {
+                   http1::ResponseHead head{"HTTP/1.1", e.status,
+                                            e.response_reason,
+                                            e.response_headers};
+                   Remove(&head.headers, "Content-Length");
+                   Remove(&head.headers, "Transfer-Encoding");
+                   Set(&head.headers, "Transfer-Encoding", "chunked");
+                   return client.Write(http1::SerializeResponseHead(head));
+                 },
+                 [&client](const std::string& bytes) {
+                   std::ostringstream size;
+                   size << std::hex << bytes.size();
+                   return client.Write(size.str() + "\r\n" + bytes + "\r\n");
+                 });
     if (!ok) {
       if (!exchange.response_started) {
         exchange.status = 502;
@@ -408,6 +1011,10 @@ bool ProtocolSession::Http(net::Stream& client, const std::string& scheme,
         Lower(HeaderOf(request.headers, "Connection")) == "close" ||
         Lower(HeaderOf(exchange.response_headers, "Connection")) == "close")
       return true;
+    // A streaming response uses chunked framing; Exchange has already written
+    // the terminal chunk. Do not parse the next request from leftover bytes on
+    // a connection whose close semantics are controlled by the upstream path.
+    if (exchange.response_started) return true;
   }
   return true;
 }
@@ -417,6 +1024,9 @@ bool ProtocolSession::Exchange(
     std::function<bool(const interceptors::Exchange&)> stream_head,
     std::function<bool(const std::string&)> stream_bytes) {
   auto chain = chain_->Freeze();
+  if (running_ != nullptr) {
+    e->cancelled = [running = running_] { return !running->load(); };
+  }
   e->protocol = request.version == "HTTP/2" ? "HTTP/2" : "HTTP/1.1";
   e->request_id = capture_.next_id ? capture_.next_id() : 1;
   e->epoch = options_.epoch;
@@ -488,33 +1098,158 @@ bool ProtocolSession::Exchange(
     *error = "invalid_upstream_url";
     return false;
   }
-  auto upstream = Connect(endpoint.host, endpoint.port, error);
-  if (!upstream) return false;
   tls::ClientCertificate certificate;
   std::string client_cert_error;
   const bool matched = options_.client_certificates &&
                        options_.client_certificates->Match(
                            url.host, &certificate, &client_cert_error);
-  if (url.scheme == "https" &&
-      !upstream->StartClientTls(url.host, options_.upstream_ca_pem, error,
-                                options_.http2, options_.upstream_ca_directory,
-                                matched ? &certificate : nullptr))
-    return false;
-  ++e->upstream_connections;
-  // ALPN decides the origin framing. An h2-only origin must never receive an
-  // HTTP/1.1 request line on the negotiated connection; origins that select
-  // http/1.1 keep the existing serialization below.
-  if (url.scheme == "https" && upstream->Protocol() == "h2") {
+  // The key separates both origins and the two client certificate policies: a
+  // connection opened with a certificate must never be handed to a host that
+  // matched nothing.
+  // Only TLS origins can select h2 through ALPN, so cleartext requests never
+  // touch the pool.
+  UpstreamH2Pool* pool =
+      url.scheme == "https" ? options_.h2_pool.get() : nullptr;
+  const std::string pool_key =
+      url.scheme + "://" + url.authority + (matched ? "|client-cert" : "");
+  std::unique_ptr<net::Stream> upstream;
+  auto connect_upstream = [&]() -> bool {
+    upstream = Connect(endpoint.host, endpoint.port, error);
+    if (!upstream) return false;
+    if (url.scheme == "https" &&
+        !upstream->StartClientTls(url.host, options_.upstream_ca_pem, error,
+                                  options_.http2, options_.upstream_ca_directory,
+                                  matched ? &certificate : nullptr))
+      return false;
+    ++e->upstream_connections;
+    return true;
+  };
+  bool reused = false;
+  bool create_reserved = false;
+  std::shared_ptr<PooledH2Connection> pooled;
+  std::shared_ptr<H2StreamCall> call;
+  if (pool != nullptr) {
+    const H2AcquireStatus status =
+        pool->Acquire(pool_key, &pooled, &call, error);
+    if (status == H2AcquireStatus::kExhausted) return false;
+    reused = status == H2AcquireStatus::kReused;
+    create_reserved = status == H2AcquireStatus::kCreate;
+  }
+  if (pooled == nullptr) {
+    if (!connect_upstream()) {
+      if (create_reserved) pool->CancelCreate(pool_key);
+      return false;
+    }
+    if (url.scheme == "https" && upstream->Protocol() == "h2") {
+      pooled = pool != nullptr
+                    ? pool->Adopt(pool_key, std::move(upstream), create_reserved)
+                    : StandaloneH2(std::move(upstream));
+      create_reserved = false;
+    } else if (create_reserved) {
+      pool->CancelCreate(pool_key);
+      create_reserved = false;
+    }
+  }
+  if (pooled != nullptr) {
     http1::ResponseHead response;
     std::string body;
-    if (!UpstreamH2(*upstream, url.scheme, url.authority, url.path, *e,
-                    &response, &body, error))
+    bool streamed = false;
+    // Response interceptors must see the final head before it is forwarded.
+    // UpstreamH2 pauses at the first HEAD until this callback returns.
+    bool response_intercepted = false;
+    streams::SseParser sse_parser;
+    auto prepare_stream_head = [&](http1::ResponseHead* head) {
+      if (!response_intercepted) {
+        e->status = head->status;
+        e->response_reason = head->reason;
+        e->response_headers = head->headers;
+        chain->Run(interceptors::Hook::kOnResponse, e);
+        response_intercepted = true;
+        if (e->blocked_response) return false;
+        e->response_started = true;
+        head->status = e->status;
+        head->reason = e->response_reason;
+        head->headers = e->response_headers;
+        Remove(&head->headers, kTrailerDroppedHeader);
+      }
+      if (stream_head && !stream_head(*e)) return false;
+      return true;
+    };
+    auto stream_h2_bytes = [&](const std::string& bytes) {
+      if (capture_.bytes) capture_.bytes(e->request_id, 1, bytes);
+      std::vector<streams::SseEvent> events;
+      if (!sse_parser.Feed(bytes, &events, error)) return false;
+      for (const auto& event : events) {
+        if (capture_.frame)
+          capture_.frame(e->request_id, 1, event.data, 1);
+      }
+      if (stream_bytes && !stream_bytes(bytes)) return false;
+      return true;
+    };
+    bool headers_seen = false;
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+      ok = UpstreamH2(pooled, call, url.scheme, url.authority, url.path, *e,
+                      &response, &body, &streamed, &headers_seen,
+                      prepare_stream_head, stream_h2_bytes, error);
+      if (ok) break;
+      // An idle pooled connection can be closed by the origin without notice.
+      // Only a failure on a reused leg, before any response head arrived, on a
+      // method that is safe to send twice, is retried on a fresh connection.
+      const bool retry = reused && attempt == 0 && !headers_seen &&
+                         !e->response_started && call->retry_safe &&
+                         Idempotent(e->method);
+      if (!retry) break;
+      body.clear();
+      // UpstreamH2's guard released the failed stream on return, but keeps
+      // `call` set so diagnostics can see its ID. Drop it before acquiring a
+      // new slot; assigning a new shared_ptr below replaces it safely.
+      call.reset();
+      // The failed leg may still be marked usable (for example a response
+      // timeout); never hand the same questionable connection to the retry.
+      if (pool != nullptr) pool->Retire(pooled);
+      if (pool != nullptr) {
+        const H2AcquireStatus status =
+            pool->Acquire(pool_key, &pooled, &call, error);
+        if (status == H2AcquireStatus::kExhausted) return false;
+        create_reserved = status == H2AcquireStatus::kCreate;
+        if (pooled != nullptr) {
+          reused = true;
+          continue;
+        }
+      }
+      if (!connect_upstream()) {
+        if (create_reserved) pool->CancelCreate(pool_key);
+        return false;
+      }
+      if (upstream->Protocol() != "h2") {
+        if (create_reserved) pool->CancelCreate(pool_key);
+        *error = "upstream_h2_downgraded";
+        return false;
+      }
+      pooled = pool != nullptr
+                    ? pool->Adopt(pool_key, std::move(upstream), create_reserved)
+                    : StandaloneH2(std::move(upstream));
+      create_reserved = false;
+      reused = false;
+    }
+    if (!ok) {
+      if (e->blocked_response && !e->response_started) {
+        e->status = 403;
+        e->response_reason = "Blocked";
+        e->response_body.clear();
+        completed = true;
+        if (capture_.complete) capture_.complete(*e);
+        return !client || SendResponse(*client, *e);
+      }
       return false;
+    }
     e->status = response.status;
     e->response_reason = response.reason;
     e->response_headers = response.headers;
     e->response_body = std::move(body);
-    chain->Run(interceptors::Hook::kOnResponse, e);
+    if (!response_intercepted)
+      chain->Run(interceptors::Hook::kOnResponse, e);
     if (e->blocked_response) {
       e->status = 403;
       e->response_reason = "Blocked";
@@ -522,6 +1257,13 @@ bool ProtocolSession::Exchange(
     }
     completed = true;
     if (capture_.complete) capture_.complete(*e);
+    if (streamed) {
+      // The response head and DATA chunks have already crossed the client
+      // stream. HTTP/1.1 uses chunked framing; h2 has its own END_STREAM flag
+      // and receives no HTTP/1.1 terminator here.
+      if (client && !client->Write("0\r\n\r\n")) return false;
+      return true;
+    }
     return !client || SendResponse(*client, *e);
   }
   request.method = e->method;
@@ -584,6 +1326,7 @@ bool ProtocolSession::Exchange(
     if (capture_.complete) capture_.complete(*e);
     response.status = e->status;
     response.headers = e->response_headers;
+    Remove(&response.headers, kTrailerDroppedHeader);
     Remove(&response.headers, "Content-Length");
     Set(&response.headers, "Transfer-Encoding", "chunked");
     e->response_started = true;
@@ -594,7 +1337,7 @@ bool ProtocolSession::Exchange(
     bool ok = Body(*upstream, framing, [&](const std::string& bytes) {
       if (capture_.bytes) capture_.bytes(e->request_id, 1, bytes);
       std::vector<streams::SseEvent> events;
-      parser.Feed(bytes, &events);
+      if (!parser.Feed(bytes, &events, error)) return false;
       for (const auto& event : events)
         if (capture_.frame) capture_.frame(e->request_id, 1, event.data, 1);
       if (stream_bytes) return stream_bytes(bytes);
@@ -606,10 +1349,9 @@ bool ProtocolSession::Exchange(
     return ok;
   }
   if (!Body(*upstream, framing, [&](const std::string& bytes) {
-        e->response_body += bytes;
-        return true;
+        return AppendBoundedBody(&e->response_body, bytes, error);
       })) {
-    *error = "response_body_incomplete";
+    if (error->empty()) *error = "response_body_incomplete";
     return false;
   }
   chain->Run(interceptors::Hook::kOnResponse, e);
@@ -786,6 +1528,7 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
           auto& e = p.pipe->head;
           http1::ResponseHead head{"HTTP/2", e.status, e.response_reason,
                                    e.response_headers};
+          Remove(&head.headers, kTrailerDroppedHeader);
           Remove(&head.headers, "Transfer-Encoding");
           if (p.pipe->streaming)
             Remove(&head.headers, "Content-Length");
@@ -857,6 +1600,13 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
           continue;
         }
         it->second.body += event.data;
+        if (it->second.body.size() > BufferedBodyLimit()) {
+          // ENHANCE_YOUR_CALM: the request exceeded the proxy's bounded
+          // buffering ceiling. Do not grant more flow-control credit.
+          client.Write(connection.SendRst(event.stream_id, 0xb));
+          *error = "request_body_too_large";
+          return false;
+        }
         if (!event.data.empty()) {
           client.Write(
               connection.SendWindowUpdate(0, event.flow_control_bytes));

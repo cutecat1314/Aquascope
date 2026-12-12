@@ -241,6 +241,14 @@ bool HpackDecoder::Decode(const std::string& block,
       if (!DecodeInteger(block, &position, 5, &size, error)) {
         return false;
       }
+      if (size > max_table_size_) {
+        // A decoder may only shrink the table unless the peer was explicitly
+        // configured with a larger maximum. This decoder never advertises a
+        // larger SETTINGS_HEADER_TABLE_SIZE, so accepting a huge update would
+        // only let a malicious peer grow state before eviction.
+        *error = "hpack_table_size_too_large";
+        return false;
+      }
       max_table_size_ = static_cast<std::size_t>(size);
       Evict();
       continue;

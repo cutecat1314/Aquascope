@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 
 namespace aquascope::http1 {
 namespace {
 
 constexpr std::size_t kMaxHeadBytes = 64 * 1024;
+
+bool ParseUnsigned(const std::string& text, uint64_t* out);
 
 std::string Lower(std::string value) {
   std::transform(value.begin(), value.end(), value.begin(),
@@ -38,6 +41,10 @@ ParseStatus ParseHead(std::string_view buffer, std::size_t* consumed,
     }
     return ParseStatus::kNeedMore;
   }
+  if (end + 4 > kMaxHeadBytes) {
+    *error = "head_too_large";
+    return ParseStatus::kInvalid;
+  }
   const std::size_t line_end = buffer.find("\r\n");
   if (line_end == std::string_view::npos || line_end > end) {
     *error = "malformed_head";
@@ -63,12 +70,52 @@ ParseStatus ParseHead(std::string_view buffer, std::size_t* consumed,
       return ParseStatus::kInvalid;
     }
     std::string name = line.substr(0, colon);
-    if (name.find(' ') != std::string::npos) {
+    if (name.empty() || name.find(' ') != std::string::npos ||
+        name.find('\t') != std::string::npos) {
       *error = "malformed_header_name";
       return ParseStatus::kInvalid;
     }
+    bool valid_name = true;
+    for (const unsigned char ch : name) {
+      if (ch <= 0x20 || ch >= 0x7f ||
+          std::string("()<>@,;:\\\"/[]?={}").find(static_cast<char>(ch)) !=
+              std::string::npos) {
+        valid_name = false;
+        break;
+      }
+    }
+    if (!valid_name) {
+      *error = "malformed_header_name";
+      return ParseStatus::kInvalid;
+    }
+    for (const unsigned char ch : line.substr(colon + 1)) {
+      if ((ch < 0x20 && ch != '\t') || ch == 0x7f) {
+        *error = "malformed_header_value";
+        return ParseStatus::kInvalid;
+      }
+    }
     headers->push_back({std::move(name), Trim(line.substr(colon + 1))});
     position = next + 2;
+  }
+  // Multiple Content-Length fields are only safe when they all describe the
+  // same decimal length. Never let the last value silently win over a
+  // conflicting earlier one (request smuggling / response splitting).
+  std::string content_length;
+  bool have_content_length = false;
+  for (const auto& header : *headers) {
+    if (Lower(header.name) != "content-length") continue;
+    uint64_t length = 0;
+    if (!ParseUnsigned(header.value, &length)) {
+      *error = "invalid_content_length";
+      return ParseStatus::kInvalid;
+    }
+    (void)length;
+    if (have_content_length && header.value != content_length) {
+      *error = "conflicting_content_length";
+      return ParseStatus::kInvalid;
+    }
+    have_content_length = true;
+    content_length = header.value;
   }
   *consumed = end + 4;
   return ParseStatus::kOk;
@@ -83,7 +130,12 @@ bool ParseUnsigned(const std::string& text, uint64_t* out) {
       return false;
     }
   }
-  *out = std::strtoull(text.c_str(), nullptr, 10);
+  errno = 0;
+  const unsigned long long parsed = std::strtoull(text.c_str(), nullptr, 10);
+  if (errno == ERANGE) {
+    return false;
+  }
+  *out = parsed;
   return true;
 }
 
@@ -96,8 +148,9 @@ bool ParseChunkSize(const std::string& text, uint64_t* out) {
     return false;
   }
   char* end = nullptr;
+  errno = 0;
   const unsigned long long value = std::strtoull(hex.c_str(), &end, 16);
-  if (end == nullptr || *end != '\0') {
+  if (errno == ERANGE || end == nullptr || *end != '\0') {
     return false;
   }
   *out = value;
@@ -128,7 +181,7 @@ ParseStatus ParseRequestHead(std::string_view buffer, std::size_t* consumed,
   out->target = line.substr(first_space + 1, second_space - first_space - 1);
   out->version = line.substr(second_space + 1);
   if (out->method.empty() || out->target.empty() ||
-      out->version.rfind("HTTP/", 0) != 0) {
+      (out->version != "HTTP/1.1" && out->version != "HTTP/1.0")) {
     *error = "malformed_request_line";
     return ParseStatus::kInvalid;
   }
@@ -161,6 +214,10 @@ ParseStatus ParseResponseHead(std::string_view buffer, std::size_t* consumed,
     return ParseStatus::kInvalid;
   }
   out->version = line.substr(0, first_space);
+  if (out->version != "HTTP/1.1" && out->version != "HTTP/1.0") {
+    *error = "malformed_status_line";
+    return ParseStatus::kInvalid;
+  }
   out->status = static_cast<int>(status_code);
   out->reason = second_space == std::string::npos
                     ? std::string()

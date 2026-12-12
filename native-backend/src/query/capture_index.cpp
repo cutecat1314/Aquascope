@@ -26,6 +26,7 @@ QueryStatus CaptureIndex::Add(RecordSummary summary) {
   }
   order_.push_back(summary.record_id);
   records_[summary.record_id] = std::move(summary);
+  revision_.fetch_add(1, std::memory_order_release);
   return QueryStatus::kOk;
 }
 
@@ -43,22 +44,27 @@ QueryStatus CaptureIndex::Update(uint64_t record_id, int status,
   it->second.status = status;
   it->second.request_bytes = request_bytes;
   it->second.response_bytes = response_bytes;
+  revision_.fetch_add(1, std::memory_order_release);
   return QueryStatus::kOk;
 }
 
 QueryStatus CaptureIndex::UpdateIdentity(uint64_t id,const std::string& method,const std::string& url,const std::string& protocol){
   std::lock_guard<std::mutex> lock(mutex_);auto it=records_.find(id);if(it==records_.end())return QueryStatus::kNotFound;
-  it->second.method=method;it->second.url=url;it->second.protocol=protocol;return QueryStatus::kOk;
+  it->second.method=method;it->second.url=url;it->second.protocol=protocol;
+  revision_.fetch_add(1, std::memory_order_release);
+  return QueryStatus::kOk;
 }
 QueryStatus CaptureIndex::UpdateDetails(uint64_t id, const std::string& reason,
     const std::vector<http1::Header>& request, const std::vector<http1::Header>& response) {
   std::lock_guard<std::mutex> guard(mutex_);
   auto it=records_.find(id); if(it==records_.end()) return QueryStatus::kNotFound;
   it->second.reason=reason;it->second.request_headers=request;it->second.response_headers=response;
+  revision_.fetch_add(1, std::memory_order_release);
   return QueryStatus::kOk;
 }
 
-QueryStatus CaptureIndex::Find(uint64_t record_id, RecordSummary* out) const {
+QueryStatus CaptureIndex::Find(uint64_t record_id, RecordSummary* out,
+                               bool include_released) const {
   if (out == nullptr) {
     return QueryStatus::kInvalidArgument;
   }
@@ -67,11 +73,17 @@ QueryStatus CaptureIndex::Find(uint64_t record_id, RecordSummary* out) const {
   if (it == records_.end()) {
     return QueryStatus::kNotFound;
   }
-  if (it->second.released) {
+  if (it->second.released && !include_released) {
     return QueryStatus::kReleased;
   }
   CopySummary(it->second, out);
   return QueryStatus::kOk;
+}
+
+std::vector<uint64_t> CaptureIndex::SnapshotIds() const {
+  std::lock_guard<std::mutex> guard(mutex_);
+  // Match Query()'s newest-first order so paged HAR output stays byte-stable.
+  return std::vector<uint64_t>(order_.rbegin(), order_.rend());
 }
 
 QueryStatus CaptureIndex::Summary(uint32_t limit, QueryPage* out) const {
@@ -129,14 +141,19 @@ QueryStatus CaptureIndex::Release(uint64_t record_id) {
   }
   it->second.released = true;
   frames_.erase(record_id);
+  frames_capped_.erase(record_id);
+  revision_.fetch_add(1, std::memory_order_release);
   return QueryStatus::kOk;
 }
 
 void CaptureIndex::Clear() {
   std::lock_guard<std::mutex> guard(mutex_);
+  clear_generation_.fetch_add(1, std::memory_order_release);
   order_.clear();
   records_.clear();
   frames_.clear();
+  frames_capped_.clear();
+  revision_.fetch_add(1, std::memory_order_release);
 }
 
 QueryStatus CaptureIndex::AppendFrame(uint64_t record_id,
@@ -149,7 +166,33 @@ QueryStatus CaptureIndex::AppendFrame(uint64_t record_id,
   if (it->second.released) {
     return QueryStatus::kReleased;
   }
-  frames_[record_id].push_back(frame);
+  if (frames_capped_[record_id]) {
+    return QueryStatus::kOk;
+  }
+  auto& retained = frames_[record_id];
+  if (retained.size() >= kMaxRetainedFramesPerRecord) {
+    // Keep the first page stable and replace the tail with one explicit
+    // marker. No new DTO field is introduced; the existing clipped flag tells
+    // the UI that the frame list is incomplete.
+    json::Value marker = json::Value::Object();
+    marker.Set("index", json::Value::Integer(
+                            static_cast<int64_t>(kMaxRetainedFramesPerRecord)));
+    marker.Set("opcode", json::Value::Integer(1));
+    marker.Set("fin", json::Value::Bool(true));
+    marker.Set("fromClient", json::Value::Bool(false));
+    marker.Set("time", json::Value::String(""));
+    marker.Set("bytes", json::Value::Integer(0));
+    marker.Set("text", json::Value::String(
+                           "frame preview limit reached; body capture "
+                           "continues in the body store"));
+    marker.Set("clipped", json::Value::Bool(true));
+    retained.back() = json::Serialize(marker);
+    frames_capped_[record_id] = true;
+    revision_.fetch_add(1, std::memory_order_release);
+    return QueryStatus::kOk;
+  }
+  retained.push_back(frame);
+  revision_.fetch_add(1, std::memory_order_release);
   return QueryStatus::kOk;
 }
 
@@ -205,22 +248,28 @@ QueryStatus CaptureIndex::BodyPage(uint64_t record_id, uint32_t direction,
   if (data == nullptr || body_store_ == nullptr) {
     return QueryStatus::kInvalidArgument;
   }
-  std::lock_guard<std::mutex> guard(mutex_);
-  auto it = records_.find(record_id);
-  if (it == records_.end()) {
-    return QueryStatus::kNotFound;
+  uint64_t body_id = 0;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    auto it = records_.find(record_id);
+    if (it == records_.end()) {
+      return QueryStatus::kNotFound;
+    }
+    if (it->second.released) {
+      return QueryStatus::kReleased;
+    }
+    body_id = direction == 0 ? it->second.request_body_id
+                             : it->second.response_body_id;
   }
-  if (it->second.released) {
-    return QueryStatus::kReleased;
-  }
-  const uint64_t body_id =
-      direction == 0 ? it->second.request_body_id : it->second.response_body_id;
   if (body_id == 0) {
     return QueryStatus::kNotFound;
   }
   if (length > 4u * 1024u * 1024u) {
     return QueryStatus::kInvalidOffset;
   }
+  // BodyStore has its own mutex and may touch spool files. Never hold the
+  // capture-index lock across its metadata or read operations.
+  if (body_io_gate_for_test_) body_io_gate_for_test_();
   capture::BodyMeta meta;
   if (body_store_->Meta(body_id, &meta) != capture::BodyStatus::kOk) {
     return QueryStatus::kNotFound;

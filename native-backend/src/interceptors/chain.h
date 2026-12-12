@@ -1,7 +1,9 @@
 #ifndef AQUASCOPE_INTERCEPTORS_CHAIN_H
 #define AQUASCOPE_INTERCEPTORS_CHAIN_H
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +48,9 @@ struct Exchange {
   uint64_t epoch = 0;
   std::string error;
   std::vector<std::string> trace;
+  // Runtime-only cancellation for rule scripts/fetch. Never serialized into
+  // capture JSON, history, HAR or the contract catalog.
+  std::function<bool()> cancelled;
 };
 
 class Interceptor {

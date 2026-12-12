@@ -12,6 +12,7 @@ extern "C" {
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <string>
 
 namespace aquascope::script {
@@ -22,7 +23,7 @@ struct HostState {
   FetchHandler fetch;
   std::vector<std::string> logs;
   std::chrono::steady_clock::time_point deadline;
-  const std::atomic<bool>* cancel = nullptr;
+  CancelCheck cancelled;
 };
 
 HostState* State(JSContext* context) {
@@ -204,7 +205,32 @@ JSValue Fetch(JSContext* context, JSValueConst this_val, int argc,
   if (!state->fetch) {
     return JS_ThrowInternalError(context, "fetch_unavailable");
   }
-  const FetchResponse response = state->fetch(ToString(context, argv[0]));
+  const std::string url = ToString(context, argv[0]);
+  if (state->cancelled && state->cancelled()) {
+    return JS_ThrowInternalError(context, "cancelled");
+  }
+  FetchResponse response;
+  std::string fetch_error;
+  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             state->deadline -
+                             std::chrono::steady_clock::now())
+                             .count();
+  if (remaining <= 0) {
+    return JS_ThrowInternalError(context, "script_timeout");
+  }
+  try {
+    response = state->fetch(url, state->cancelled,
+                            static_cast<uint32_t>(remaining), &fetch_error);
+  } catch (const std::exception& error) {
+    // QuickJS is C. An exception must not propagate through JS_Call back into
+    // the rule engine; convert it into a script-visible stable message.
+    fetch_error = "fetch_failed";
+  } catch (...) {
+    fetch_error = "fetch_failed";
+  }
+  if (!fetch_error.empty()) {
+    return JS_ThrowInternalError(context, "%s", fetch_error.c_str());
+  }
   JSValue object = JS_NewObject(context);
   JS_SetPropertyStr(context, object, "statusCode",
                     JS_NewInt32(context, response.status_code));
@@ -249,7 +275,7 @@ JSValue Md5(JSContext* context, JSValueConst this_val, int argc,
 int InterruptHandler(JSRuntime* runtime, void* opaque) {
   (void)runtime;
   auto* state = static_cast<HostState*>(opaque);
-  if (state->cancel != nullptr && state->cancel->load()) {
+  if (state->cancelled && state->cancelled()) {
     return 1;
   }
   return std::chrono::steady_clock::now() >= state->deadline ? 1 : 0;
@@ -291,7 +317,7 @@ ScriptHost::ScriptHost(std::string sandbox_root, ScriptLimits limits,
 
 ScriptResult ScriptHost::Run(const std::string& source,
                              const std::string& request_json,
-                             const std::atomic<bool>* cancel) {
+                             const CancelCheck& cancelled) {
   ScriptResult result;
   JSRuntime* runtime = JS_NewRuntime();
   if (runtime == nullptr) {
@@ -312,7 +338,7 @@ ScriptResult ScriptHost::Run(const std::string& source,
   state.fetch = fetch_;
   state.deadline = std::chrono::steady_clock::now() +
                    std::chrono::milliseconds(limits_.timeout_ms);
-  state.cancel = cancel;
+  state.cancelled = cancelled;
   JS_SetContextOpaque(context, &state);
   JS_SetInterruptHandler(runtime, InterruptHandler, &state);
   RegisterHost(context);
@@ -374,8 +400,9 @@ ScriptResult ScriptHost::Run(const std::string& source,
 
   result.logs = state.logs;
   result.timed_out =
-      std::chrono::steady_clock::now() >= state.deadline && cancel == nullptr;
-  if (cancel != nullptr && cancel->load()) {
+      std::chrono::steady_clock::now() >= state.deadline &&
+      !(state.cancelled && state.cancelled());
+  if (state.cancelled && state.cancelled()) {
     result.cancelled = true;
     result.timed_out = false;
   }

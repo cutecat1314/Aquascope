@@ -1,9 +1,11 @@
 #ifndef AQUASCOPE_QUERY_CAPTURE_INDEX_H
 #define AQUASCOPE_QUERY_CAPTURE_INDEX_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -19,6 +21,10 @@ constexpr uint32_t kHeaderPageSize = 32;
 constexpr uint32_t kBodyPageBytes = 4096;
 constexpr uint32_t kFramePageSize = 50;
 constexpr std::size_t kSummaryWindow = 200;
+// Stream-frame previews are an in-memory index, not the authoritative body
+// log. Bound them so a long SSE/WebSocket session cannot retain every 4 KiB
+// preview forever. The body store still receives every chunk.
+constexpr std::size_t kMaxRetainedFramesPerRecord = 2000;
 
 struct RecordSummary {
   uint64_t record_id = 0;
@@ -67,7 +73,9 @@ class CaptureIndex {
   QueryStatus UpdateDetails(uint64_t record_id, const std::string& reason,
       const std::vector<http1::Header>& request_headers,
       const std::vector<http1::Header>& response_headers);
-  QueryStatus Find(uint64_t record_id, RecordSummary* out) const;
+  QueryStatus Find(uint64_t record_id, RecordSummary* out,
+                   bool include_released = false) const;
+  std::vector<uint64_t> SnapshotIds() const;
   QueryStatus Summary(uint32_t limit, QueryPage* out) const;
   QueryStatus Query(uint32_t offset, uint32_t limit, QueryPage* out) const;
   QueryStatus Release(uint64_t record_id);
@@ -82,15 +90,26 @@ class CaptureIndex {
 
   binding::BridgeEvent SnapshotEvent(uint64_t record_id) const;
   std::size_t Total() const;
+  uint64_t revision() const { return revision_.load(std::memory_order_acquire); }
+  uint64_t clear_generation() const {
+    return clear_generation_.load(std::memory_order_acquire);
+  }
+  void set_body_io_gate_for_test(std::function<void()> gate) const {
+    body_io_gate_for_test_ = std::move(gate);
+  }
 
  private:
   std::string SummaryJson(const RecordSummary& summary) const;
 
   mutable std::mutex mutex_;
+  std::atomic<uint64_t> revision_{0};
+  std::atomic<uint64_t> clear_generation_{0};
   capture::BodyStore* body_store_ = nullptr;
+  mutable std::function<void()> body_io_gate_for_test_;
   std::deque<uint64_t> order_;
   std::map<uint64_t, RecordSummary> records_;
   std::map<uint64_t, std::vector<std::string>> frames_;
+  std::map<uint64_t, bool> frames_capped_;
 };
 
 const char* QueryStatusString(QueryStatus status);

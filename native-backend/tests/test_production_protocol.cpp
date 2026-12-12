@@ -2,10 +2,12 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include "http2/connection.h"
@@ -17,6 +19,10 @@
 #include "streams/ws.h"
 
 using namespace aquascope;
+namespace aquascope::runtime {
+// Debug-only test hook defined in protocol.cpp; absent from Release/OHOS.
+extern std::size_t g_test_buffered_body_limit;
+}  // namespace aquascope::runtime
 namespace {
 int failures = 0;
 void Check(bool value, const char* name) {
@@ -96,6 +102,123 @@ std::string Response(net::Stream& stream) {
   if (!lengths.empty() && !stream.Exact(std::stoull(lengths.front()), &body))
     return "";
   return std::to_string(parsed.status) + ":" + body;
+}
+
+std::string ResponseHeadOnly(net::Stream& stream) {
+  std::string head;
+  return stream.Head(&head) ? head : std::string();
+}
+// Issues one GET on an already negotiated h2 client connection and returns the
+// response body, or an empty string when the exchange did not complete.
+std::string H2Fetch(net::Stream& client, http2::H2Connection& connection,
+                    uint32_t id, const std::string& authority) {
+  client.Write(connection.SendHeaders(
+      id, {{":method", "GET"},
+           {":scheme", "https"},
+           {":authority", authority},
+           {":path", "/" + std::to_string(id)}},
+      true));
+  std::string body;
+  while (true) {
+    if (!client.Ready(5000)) {
+      return std::string();
+    }
+    char bytes[16384];
+    const int n = client.Read(bytes, sizeof(bytes));
+    if (n <= 0) {
+      return std::string();
+    }
+    std::vector<http2::H2Event> events;
+    std::string error;
+    if (!connection.Receive(std::string(bytes, n), &events, &error)) {
+      return std::string();
+    }
+    bool done = false;
+    for (const auto& event : events) {
+      if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+        client.Write(connection.SendSettingsAck());
+      if (event.kind == http2::H2EventKind::kHeaders && event.stream_id == id) {
+        for (const auto& header : event.headers)
+          if (header.name == ":status" && header.value != "200") {
+            return std::string();
+          }
+        done = event.end_stream;
+      }
+      if (event.kind == http2::H2EventKind::kData && event.stream_id == id) {
+        body += event.data;
+        if (!event.data.empty())
+          client.Write(connection.SendWindowUpdate(0, event.flow_control_bytes));
+        if (event.end_stream) done = true;
+      }
+    }
+    if (done) return body;
+  }
+}
+// Issues several GET streams on one client h2 connection at once and reads
+// until every stream ends. Unlike calling H2Fetch from multiple threads, the
+// client-side H2Connection and socket stay owned by this one thread.
+std::map<uint32_t, std::string> H2FetchMany(net::Stream& client,
+                                            const std::string& authority,
+                                            int count) {
+  std::map<uint32_t, std::string> bodies;
+  std::map<uint32_t, bool> ended;
+  http2::H2Connection connection(false);
+  client.Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+               http2::SerializeSettings({}, false));
+  for (int i = 0; i < count; ++i) {
+    const uint32_t id = static_cast<uint32_t>(2 * i + 1);
+    bodies[id] = "";
+    ended[id] = false;
+    client.Write(connection.SendHeaders(
+        id, {{":method", "GET"},
+             {":scheme", "https"},
+             {":authority", authority},
+             {":path", "/" + std::to_string(id)}},
+        true));
+  }
+  int remaining = count;
+  while (remaining > 0) {
+    if (!client.Ready(10000)) return bodies;
+    char bytes[16384];
+    const int n = client.Read(bytes, sizeof(bytes));
+    if (n <= 0) return bodies;
+    std::vector<http2::H2Event> events;
+    std::string error;
+    if (!connection.Receive(std::string(bytes, n), &events, &error))
+      return bodies;
+    for (const auto& event : events) {
+      if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+        client.Write(connection.SendSettingsAck());
+      if (event.kind == http2::H2EventKind::kData && event.stream_id != 0) {
+        auto found = bodies.find(event.stream_id);
+        if (found != bodies.end()) found->second += event.data;
+        if (!event.data.empty())
+          client.Write(
+              connection.SendWindowUpdate(0, event.flow_control_bytes));
+      }
+      if ((event.kind == http2::H2EventKind::kHeaders ||
+           event.kind == http2::H2EventKind::kData) &&
+          event.end_stream && ended.count(event.stream_id) &&
+          !ended[event.stream_id]) {
+        ended[event.stream_id] = true;
+        --remaining;
+      }
+    }
+  }
+  return bodies;
+}
+// Windows turns "close with unread inbound bytes" into RST, which can discard
+// the last response DATA before the peer reads it. Origins that finish after a
+// fixed number of requests drain briefly before closing, like real servers
+// that half-close after their responses.
+void DrainBeforeClose(net::Stream& stream, int milliseconds = 300) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (!stream.Ready(20)) continue;
+    char bytes[16384];
+    if (stream.Read(bytes, sizeof(bytes)) <= 0) return;
+  }
 }
 }  // namespace
 int main() {
@@ -429,6 +552,93 @@ int main() {
     }
 
     {
+      // h2 origin SSE must forward HEAD/DATA before END_STREAM. The origin
+      // waits for the test to observe the first event before finishing.
+      const std::string preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+      std::promise<void> release_sse;
+      auto sse_released = release_sse.get_future().share();
+      std::atomic<bool> origin_finished{false};
+      Origin h2_sse([&](net::Stream& stream) {
+        std::string why, received;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(preface.size(), &received) || received != preface)
+          return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &received)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        bool request_done = false;
+        while (!request_done) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind == http2::H2EventKind::kHeaders &&
+                event.stream_id == 1 && event.end_stream)
+              request_done = true;
+          }
+        }
+        stream.Write(server.SendHeaders(
+            1, {{":status", "200"}, {"content-type", "text/event-stream"}},
+            false));
+        stream.Write(server.SendData(1, "data: first\n\n", false));
+        sse_released.wait_for(std::chrono::seconds(5));
+        stream.Write(server.SendData(1, "data: second\n\n", true));
+        origin_finished.store(true);
+        for (int i = 0; i < 20; ++i) {
+          if (!stream.Ready(50)) break;
+          char drain[16384];
+          if (stream.Read(drain, sizeof(drain)) <= 0) break;
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_sse.port(), pem);
+      client->Write("GET /h2-events HTTP/1.1\r\nHost: 127.0.0.1:" +
+                    std::to_string(h2_sse.port()) +
+                    "\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n");
+      std::string head;
+      auto pending_head = std::async(std::launch::async, [&] {
+        return client->Head(&head);
+      });
+      const bool early_head =
+          pending_head.wait_for(std::chrono::milliseconds(1500)) ==
+          std::future_status::ready;
+      if (!early_head) release_sse.set_value();
+      const bool head_ok = pending_head.get();
+      Check(early_head && head_ok &&
+                head.find("200") != std::string::npos &&
+                head.find("text/event-stream") != std::string::npos,
+            "h2 origin SSE response head arrives before upstream completes");
+      std::string event_body;
+      if (early_head && head_ok) {
+        std::string size_line, chunk, crlf;
+        const bool first_chunk =
+            client->Line(&size_line) &&
+            client->Exact(std::stoul(size_line, nullptr, 16), &chunk) &&
+            client->Exact(2, &crlf);
+        event_body = chunk;
+        Check(first_chunk && chunk == "data: first\n\n" &&
+                  !origin_finished.load(),
+              "h2 origin SSE first DATA is forwarded before END_STREAM");
+        release_sse.set_value();
+        // Consume the second event and the terminal zero chunk. The response
+        // head promised chunked HTTP/1.1 framing to this client.
+        for (int chunks = 0; chunks < 4; ++chunks) {
+          if (!client->Line(&size_line)) break;
+          const auto size = std::stoul(size_line, nullptr, 16);
+          if (size == 0) break;
+          if (!client->Exact(size, &chunk) || !client->Exact(2, &crlf)) break;
+          event_body += chunk;
+        }
+        Check(event_body == "data: first\n\ndata: second\n\n",
+              "h2 origin SSE preserves event bytes and terminates chunking");
+      }
+    }
+
+    {
       // A posted body must cross the h2 origin leg as DATA frames and the h2
       // response must still be buffered like any other Exchange.
       const std::string preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -484,6 +694,723 @@ int main() {
                     "\r\nConnection: close\r\n\r\n" + posted);
       Check(Response(*client) == "200:" + posted,
             "posted body crosses the negotiated h2 origin leg byte for byte");
+    }
+
+    {
+      // Two requests over one client connection must reuse the negotiated
+      // origin leg: the origin has to see exactly one TCP/TLS accept, and the
+      // second request has to arrive as a new stream on that connection.
+      std::atomic<int> accepts{0};
+      std::atomic<int> served{0};
+      Origin h2_reuse([&](net::Stream& stream) {
+        ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface) || preface != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+          return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        while (served.load() < 2) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind != http2::H2EventKind::kHeaders ||
+                event.stream_id == 0 || !event.end_stream)
+              continue;
+            const std::string body =
+                "origin-reuse-" + std::to_string(event.stream_id);
+            ++served;
+            stream.Write(server.SendHeaders(
+                event.stream_id,
+                {{":status", "200"},
+                 {"content-length", std::to_string(body.size())}},
+                false));
+            stream.Write(server.SendData(event.stream_id, body, true));
+          }
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_reuse.port(), pem, true);
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_reuse.port());
+      http2::H2Connection connection(false);
+      client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                    http2::SerializeSettings({}, false));
+      Check(H2Fetch(*client, connection, 1, authority) == "origin-reuse-1",
+            "first h2 request reaches the origin as stream 1");
+      Check(H2Fetch(*client, connection, 3, authority) == "origin-reuse-3",
+            "second h2 request reaches the origin as stream 3");
+      Check(accepts.load() == 1,
+            "sequential h2 requests reuse one negotiated origin connection");
+    }
+
+    {
+      // An origin that closes right after its response must not surface as a
+      // 502 on the next request: the stale pooled leg is dropped and the
+      // request is retried on a fresh connection.
+      std::atomic<int> accepts{0};
+      Origin h2_closing([&](net::Stream& stream) {
+        const int index = ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        const std::string body = "served-" + std::to_string(index);
+        while (true) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind != http2::H2EventKind::kHeaders ||
+                event.stream_id == 0 || !event.end_stream)
+              continue;
+            stream.Write(server.SendHeaders(
+                event.stream_id,
+                {{":status", "200"},
+                 {"content-length", std::to_string(body.size())}},
+                false));
+            stream.Write(server.SendData(event.stream_id, body, true));
+            // Let the proxy read the response before this handler closes the
+            // socket, then close it immediately: the pooled leg becomes stale
+            // for the next request.
+            for (int drain = 0; drain < 20; ++drain) {
+              if (!stream.Ready(50)) break;
+              char pending[16384];
+              if (stream.Read(pending, sizeof(pending)) <= 0) break;
+            }
+            return;
+          }
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_closing.port(), pem, true);
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_closing.port());
+      http2::H2Connection connection(false);
+      client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                    http2::SerializeSettings({}, false));
+      Check(H2Fetch(*client, connection, 1, authority) == "served-1",
+            "first request to a closing origin succeeds");
+      Check(H2Fetch(*client, connection, 3, authority) == "served-2",
+            "a closed idle origin leg is replaced instead of failing the request");
+      Check(accepts.load() == 2,
+            "the replacement uses a brand new origin connection");
+    }
+
+    {
+      // Concurrent client streams should share one origin connection. The
+      // origin holds a batch until all six request streams are visible (or a
+      // short batch window expires), and records the largest simultaneous
+      // in-flight set. A sequential pool would show max_inflight == 1.
+      constexpr int kConcurrent = 6;
+      std::atomic<int> accepts{0};
+      std::atomic<int> max_inflight{0};
+      std::atomic<int> total_served{0};
+      Origin h2_concurrent([&](net::Stream& stream) {
+        ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) {
+          return;
+        }
+        if (!stream.Exact(24, &preface)) {
+          return;
+        }
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        std::set<uint32_t> pending;
+        std::chrono::steady_clock::time_point first_pending;
+        int served = 0;
+        while (served < kConcurrent &&
+               total_served.load() < kConcurrent) {
+          if (stream.Ready(20)) {
+            char bytes[16384];
+            const int n = stream.Read(bytes, sizeof(bytes));
+            if (n <= 0) {
+              return;
+            }
+            std::vector<http2::H2Event> events;
+            if (!server.Receive(std::string(bytes, n), &events, &why)) {
+              return;
+            }
+            for (const auto& event : events) {
+              if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+                stream.Write(server.SendSettingsAck());
+              if (event.kind != http2::H2EventKind::kHeaders ||
+                  event.stream_id == 0 || !event.end_stream)
+                continue;
+              if (pending.empty()) first_pending = std::chrono::steady_clock::now();
+              pending.insert(event.stream_id);
+              max_inflight.store(std::max(max_inflight.load(),
+                                          static_cast<int>(pending.size())));
+            }
+          }
+          if (!pending.empty() &&
+              (pending.size() >= kConcurrent ||
+               std::chrono::steady_clock::now() - first_pending >=
+                   std::chrono::milliseconds(600))) {
+            for (uint32_t id : pending) {
+              const std::string body = "concurrent-" + std::to_string(id);
+              stream.Write(server.SendHeaders(
+                  id,
+                  {{":status", "200"},
+                   {"content-length", std::to_string(body.size())}},
+                  false));
+              stream.Write(server.SendData(id, body, true));
+              ++served;
+              ++total_served;
+            }
+            pending.clear();
+          }
+        }
+      });
+      std::vector<std::thread> callers;
+      std::mutex results_mutex;
+      std::map<int, std::string> results;
+      for (int i = 0; i < kConcurrent; ++i) {
+        callers.emplace_back([&, i] {
+          auto one = ConnectProxy(app.port(), h2_concurrent.port(), pem, true);
+          http2::H2Connection per_client(false);
+          one->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                     http2::SerializeSettings({}, false));
+          const std::string body =
+              H2Fetch(*one, per_client, 1,
+                      "127.0.0.1:" + std::to_string(h2_concurrent.port()));
+          std::lock_guard<std::mutex> lock(results_mutex);
+          results[i] = body;
+        });
+      }
+      for (auto& thread : callers) thread.join();
+      Check(results.size() == static_cast<std::size_t>(kConcurrent),
+            "concurrent h2 requests all complete");
+      for (const auto& item : results) {
+        Check(!item.second.empty() &&
+                  item.second.rfind("concurrent-", 0) == 0,
+              "concurrent h2 response body matches its stream");
+      }
+      Check(max_inflight.load() >= 2,
+            "multiple origin streams are in flight at the same time");
+      Check(accepts.load() == 1,
+            "six simultaneous requests share one origin h2 connection");
+    }
+
+    {
+      // RST_STREAM is scoped to one origin stream: the rejected exchange fails
+      // while its neighbour on the same connection completes.
+      std::atomic<int> accepts{0};
+      Origin h2_reset([&](net::Stream& stream) {
+        ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        int handled = 0;
+        while (handled < 2) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind != http2::H2EventKind::kHeaders ||
+                event.stream_id == 0 || !event.end_stream)
+              continue;
+            ++handled;
+            if (event.stream_id == 1) {
+              stream.Write(server.SendRst(event.stream_id, 0x8));
+              continue;
+            }
+            const std::string body = "neighbour-ok";
+            stream.Write(server.SendHeaders(
+                event.stream_id,
+                {{":status", "200"},
+                 {"content-length", std::to_string(body.size())}},
+                false));
+            stream.Write(server.SendData(event.stream_id, body, true));
+          }
+        }
+        DrainBeforeClose(stream);
+      });
+      auto client = ConnectProxy(app.port(), h2_reset.port(), pem, true);
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_reset.port());
+      http2::H2Connection connection(false);
+      client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                    http2::SerializeSettings({}, false));
+      std::string first;
+      std::thread rejected([&] {
+        auto one = ConnectProxy(app.port(), h2_reset.port(), pem, true);
+        http2::H2Connection per_client(false);
+        one->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                   http2::SerializeSettings({}, false));
+        first = H2Fetch(*one, per_client, 1, authority);
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      const std::string second = H2Fetch(*client, connection, 1, authority);
+      rejected.join();
+      Check(first.empty(), "a reset origin stream fails only its own request");
+      Check(second == "neighbour-ok",
+            "the neighbouring stream completes after RST_STREAM");
+      Check(accepts.load() == 1,
+            "RST_STREAM isolation keeps the shared origin connection");
+    }
+
+    {
+      // GOAWAY fails in-flight streams but the next request opens a fresh
+      // connection; no request is reported as a valid response.
+      std::atomic<int> accepts{0};
+      Origin h2_goaway([&](net::Stream& stream) {
+        const int index = ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        if (index == 1) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n > 0) {
+            std::vector<http2::H2Event> events;
+            server.Receive(std::string(bytes, n), &events, &why);
+          }
+          stream.Write(server.SendGoAway(0, 0));
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          return;
+        }
+        while (true) {
+          if (!stream.Ready(5000)) {
+            return;
+          }
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) {
+            return;
+          }
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) {
+            return;
+          }
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind != http2::H2EventKind::kHeaders ||
+                event.stream_id == 0 || !event.end_stream)
+              continue;
+            const std::string body = "after-goaway";
+            stream.Write(server.SendHeaders(
+                event.stream_id,
+                {{":status", "200"},
+                 {"content-length", std::to_string(body.size())}},
+                false));
+            stream.Write(server.SendData(event.stream_id, body, true));
+            DrainBeforeClose(stream);
+            return;
+          }
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_goaway.port(), pem, true);
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_goaway.port());
+      http2::H2Connection connection(false);
+      client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                    http2::SerializeSettings({}, false));
+      const std::string first = H2Fetch(*client, connection, 1, authority);
+      const std::string second = H2Fetch(*client, connection, 3, authority);
+      Check(first != "after-goaway",
+            "a request cut by GOAWAY is not reported as a valid response");
+      Check(second == "after-goaway",
+            "a request after GOAWAY succeeds on a fresh origin connection");
+      Check(accepts.load() >= 2,
+            "GOAWAY retires the old origin leg");
+    }
+
+    {
+      Origin h2_trailers([&](net::Stream& stream) {
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        stream.Write(http2::SerializeSettings({}, false));
+        bool request_done = false;
+        while (!request_done) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind == http2::H2EventKind::kHeaders &&
+                event.stream_id == 1 && event.end_stream)
+              request_done = true;
+          }
+        }
+        stream.Write(server.SendHeaders(
+            1, {{":status", "200"}, {"content-type", "application/grpc"}},
+            false));
+        stream.Write(server.SendData(1, "response-data", false));
+        // Trailer HEADERS carry no :status and END_STREAM. The proxy must
+        // consume the HPACK block and finish normally without forwarding the
+        // trailer fields as if they were the final response head.
+        stream.Write(server.SendHeaders(
+            1, {{"grpc-status", "0"}, {"grpc-message", "ok"}}, true));
+        DrainBeforeClose(stream);
+      });
+      auto client = ConnectProxy(app.port(), h2_trailers.port(), pem);
+      client->Write("GET /grpc HTTP/1.1\r\nHost: 127.0.0.1:" +
+                    std::to_string(h2_trailers.port()) +
+                    "\r\nConnection: close\r\n\r\n");
+      const std::string raw_head = ResponseHeadOnly(*client);
+      std::string body;
+      Check(raw_head.find("200") != std::string::npos &&
+                raw_head.find("X-Aquascope-H2-Trailers-Dropped") ==
+                    std::string::npos &&
+                raw_head.find("grpc-status") == std::string::npos,
+            "internal trailer marker and trailer fields stay off the wire");
+      Check(client->Exact(13, &body) && body == "response-data",
+            "h2 response DATA followed by trailers completes normally");
+      query::QueryPage page;
+      app.index().Query(0, 200, &page);
+      bool recorded = false;
+      for (const auto& row : page.items) {
+        for (const auto& header : row.response_headers) {
+          if (header.name == "X-Aquascope-H2-Trailers-Dropped" &&
+              header.value == "1") {
+            recorded = true;
+          }
+        }
+      }
+      Check(recorded,
+            "dropped h2 trailers remain visible as capture response metadata");
+    }
+
+    {
+      // Response HEADERS with END_STREAM and no DATA, plus a zero-length DATA
+      // frame before END_STREAM, must both finish as valid empty bodies.
+      for (int variant = 0; variant < 2; ++variant) {
+        Origin empty_h2([&](net::Stream& stream) {
+          std::string why, preface;
+          if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+          if (!stream.Exact(24, &preface)) return;
+          http2::H2Connection server(true);
+          if (!stream.Exact(9, &preface)) return;
+          stream.Write(http2::SerializeSettings({}, false));
+          bool request_done = false;
+          while (!request_done) {
+            if (!stream.Ready(5000)) return;
+            char bytes[16384];
+            const int n = stream.Read(bytes, sizeof(bytes));
+            if (n <= 0) return;
+            std::vector<http2::H2Event> events;
+            if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+            for (const auto& event : events) {
+              if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+                stream.Write(server.SendSettingsAck());
+              if (event.kind == http2::H2EventKind::kHeaders &&
+                  event.stream_id == 1 && event.end_stream)
+                request_done = true;
+            }
+          }
+          if (variant == 0) {
+            stream.Write(server.SendHeaders(
+                1, {{":status", "204"}}, true));
+          } else {
+            stream.Write(server.SendHeaders(
+                1, {{":status", "200"}, {"content-length", "0"}}, false));
+            stream.Write(server.SendData(1, "", false));
+            stream.Write(server.SendData(1, "", true));
+          }
+          DrainBeforeClose(stream);
+        });
+        auto client = ConnectProxy(app.port(), empty_h2.port(), pem);
+        client->Write("GET /empty HTTP/1.1\r\nHost: 127.0.0.1:" +
+                      std::to_string(empty_h2.port()) +
+                      "\r\nConnection: close\r\n\r\n");
+        const std::string result = Response(*client);
+        Check(result == (variant == 0 ? "204:" : "200:"),
+              variant == 0 ? "h2 HEADERS END_STREAM completes empty response"
+                           : "zero-length h2 DATA before END_STREAM completes");
+      }
+    }
+
+    {
+      Origin rst_h2([&](net::Stream& stream) {
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        stream.Write(http2::SerializeSettings({}, false));
+        bool request_done = false;
+        while (!request_done) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind == http2::H2EventKind::kHeaders &&
+                event.stream_id == 1 && event.end_stream)
+              request_done = true;
+          }
+        }
+        stream.Write(server.SendHeaders(
+            1, {{":status", "200"}, {"content-type", "text/event-stream"}},
+            false));
+        stream.Write(server.SendData(1, "data: partial\n\n", false));
+        stream.Write(server.SendRst(1, 0x8));
+        DrainBeforeClose(stream);
+      });
+      auto client = ConnectProxy(app.port(), rst_h2.port(), pem);
+      client->Write("GET /rst-events HTTP/1.1\r\nHost: 127.0.0.1:" +
+                    std::to_string(rst_h2.port()) +
+                    "\r\nConnection: close\r\n\r\n");
+      std::string raw;
+      char chunk[4096];
+      while (true) {
+        const int n = client->Read(chunk, sizeof(chunk));
+        if (n <= 0) break;
+        raw.append(chunk, static_cast<std::size_t>(n));
+      }
+      Check(raw.find("data: partial") != std::string::npos &&
+                raw.find("0\r\n\r\n") == std::string::npos,
+            "RST-interrupted SSE is not terminated as a clean chunked EOF");
+    }
+
+    {
+      std::promise<void> client_gone;
+      auto client_gone_future = client_gone.get_future().share();
+      std::atomic<bool> origin_saw_eof{false};
+      Origin sse_disconnect([&](net::Stream& stream) {
+        std::string why, head;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", false, &why) ||
+            !stream.Head(&head))
+          return;
+        stream.Write(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            "Transfer-Encoding: chunked\r\n\r\nd\r\ndata: first\n\n\r\n");
+        client_gone_future.wait_for(std::chrono::seconds(5));
+        // Trigger one downstream write after the client is gone, then wait
+        // for the proxy to close its upstream leg instead of retaining it.
+        stream.Write("2\r\n:)\r\n\r\n0\r\n\r\n");
+        char bytes[1024];
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+          if (!stream.Ready(100)) continue;
+          if (stream.Read(bytes, sizeof(bytes)) <= 0) {
+            origin_saw_eof.store(true);
+            break;
+          }
+        }
+      });
+      auto client = ConnectProxy(app.port(), sse_disconnect.port(), pem);
+      client->Write("GET /disconnect-events HTTP/1.1\r\nHost: 127.0.0.1:" +
+                    std::to_string(sse_disconnect.port()) +
+                    "\r\nAccept: text/event-stream\r\n\r\n");
+      std::string head;
+      Check(client->Head(&head) && head.find("200") != std::string::npos,
+            "early-disconnect SSE response head arrives");
+      char chunk[1024];
+      const int first = client->Read(chunk, sizeof(chunk));
+      Check(first > 0 && std::string(chunk, static_cast<std::size_t>(first))
+                                 .find("data: first") != std::string::npos,
+            "early-disconnect SSE first event arrives");
+      client.reset();
+      client_gone.set_value();
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      Check(origin_saw_eof.load(),
+            "client disconnect during SSE closes the upstream exchange");
+    }
+
+    {
+      // Opt-in 60 s idle boundary: RUN_SSE_IDLE_60S=1. Kept out of the default
+      // gate so ordinary runs stay fast; this is a real wall-clock idle test,
+      // not a simulated timeout or a device-power measurement.
+      if (std::getenv("RUN_SSE_IDLE_60S") != nullptr) {
+        std::promise<void> finish_idle;
+        auto idle_finish = finish_idle.get_future().share();
+        Origin sse_idle([&](net::Stream& stream) {
+          std::string why, received;
+          if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+          if (!stream.Exact(24, &received)) return;
+          http2::H2Connection server(true);
+          if (!stream.Exact(9, &received)) return;
+          stream.Write(http2::SerializeSettings({}, false));
+          bool request_done = false;
+          while (!request_done) {
+            if (!stream.Ready(5000)) return;
+            char bytes[16384];
+            const int n = stream.Read(bytes, sizeof(bytes));
+            if (n <= 0) return;
+            std::vector<http2::H2Event> events;
+            if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+            for (const auto& event : events) {
+              if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+                stream.Write(server.SendSettingsAck());
+              if (event.kind == http2::H2EventKind::kHeaders &&
+                  event.stream_id == 1 && event.end_stream)
+                request_done = true;
+            }
+          }
+          stream.Write(server.SendHeaders(
+              1, {{":status", "200"}, {"content-type", "text/event-stream"}},
+              false));
+          stream.Write(server.SendData(1, "data: start\n\n", false));
+          idle_finish.wait_for(std::chrono::seconds(75));
+          stream.Write(server.SendData(1, "data: end\n\n", true));
+          DrainBeforeClose(stream);
+        });
+        auto client = ConnectProxy(app.port(), sse_idle.port(), pem);
+        client->Write("GET /idle-events HTTP/1.1\r\nHost: 127.0.0.1:" +
+                      std::to_string(sse_idle.port()) +
+                      "\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n");
+        std::string raw;
+        const auto started = std::chrono::steady_clock::now();
+        auto first_at = started;
+        bool saw_start = false;
+        bool saw_timeout_close = false;
+        while (std::chrono::steady_clock::now() - started <
+               std::chrono::seconds(70)) {
+          if (!client->Ready(250)) continue;
+          char bytes[8192];
+          const int n = client->Read(bytes, sizeof(bytes));
+          if (n <= 0) {
+            saw_timeout_close = true;
+            break;
+          }
+          raw.append(bytes, static_cast<std::size_t>(n));
+          if (!saw_start && raw.find("data: start") != std::string::npos) {
+            saw_start = true;
+            first_at = std::chrono::steady_clock::now();
+          }
+        }
+        const double idle_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - first_at)
+                .count();
+        std::cerr << "SSE_H2_IDLE_MS=" << idle_ms << '\n';
+        Check(saw_start, "60s SSE idle: initial h2 event was forwarded");
+        Check(saw_timeout_close && idle_ms >= 50000 && idle_ms <= 70000,
+              "60s SSE idle: h2 stream closes at its idle boundary");
+        finish_idle.set_value();
+      }
+    }
+
+    {
+      // GOAWAY last-stream-id=1: stream 1 was processed and must not be
+      // replayed; a new request on a fresh connection still succeeds.
+      std::atomic<int> accepts{0};
+      std::atomic<int> first_requests{0};
+      Origin h2_goaway_processed([&](net::Stream& stream) {
+        const int index = ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        stream.Write(http2::SerializeSettings({}, false));
+        if (index == 1) {
+          int seen = 0;
+          while (seen < 2) {
+            if (!stream.Ready(5000)) return;
+            char bytes[16384];
+            const int n = stream.Read(bytes, sizeof(bytes));
+            if (n <= 0) return;
+            std::vector<http2::H2Event> events;
+            if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+            for (const auto& event : events) {
+              if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+                stream.Write(server.SendSettingsAck());
+              if (event.kind != http2::H2EventKind::kHeaders ||
+                  event.stream_id == 0 || !event.end_stream)
+                continue;
+              ++seen;
+              if (seen == 1) {
+                const std::string body = "warm";
+                stream.Write(server.SendHeaders(
+                    event.stream_id,
+                    {{":status", "200"},
+                     {"content-length", std::to_string(body.size())}},
+                    false));
+                stream.Write(server.SendData(event.stream_id, body, true));
+              } else {
+                ++first_requests;
+                stream.Write(server.SendGoAway(event.stream_id, 0));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return;
+              }
+            }
+          }
+          return;
+        }
+        while (true) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind == http2::H2EventKind::kHeaders &&
+                event.stream_id != 0 && event.end_stream) {
+              const std::string body = "fresh-connection";
+              stream.Write(server.SendHeaders(
+                  event.stream_id,
+                  {{":status", "200"},
+                   {"content-length", std::to_string(body.size())}},
+                  false));
+              stream.Write(server.SendData(event.stream_id, body, true));
+              DrainBeforeClose(stream);
+              return;
+            }
+          }
+        }
+      });
+      auto client = ConnectProxy(app.port(), h2_goaway_processed.port(), pem,
+                                 true);
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_goaway_processed.port());
+      http2::H2Connection connection(false);
+      client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                    http2::SerializeSettings({}, false));
+      const std::string warm = H2Fetch(*client, connection, 1, authority);
+      const std::string first = H2Fetch(*client, connection, 3, authority);
+      const std::string second = H2Fetch(*client, connection, 5, authority);
+      Check(warm == "warm", "GOAWAY test warms the pooled h2 connection");
+      Check(first != "fresh-connection",
+            "GOAWAY at/below last-stream-id is not replayed");
+      Check(first_requests.load() == 1,
+            "processed stream is not retried after GOAWAY");
+      Check(second == "fresh-connection",
+            "new stream after GOAWAY uses a fresh origin connection");
     }
 
     {
@@ -667,6 +1594,41 @@ int main() {
       Check(client->Exact(2, &pong) && pong == std::string("\xd0\x00", 2),
             "MQTT packets relay through CONNECT tunnel");
     }
+    {
+      // Bounded buffering: lower the Debug-only ceiling so a tiny deterministic
+      // response proves overflow is rejected before unbounded accumulation.
+      // Release/OHOS always uses 64 MiB and does not export this symbol.
+      struct RestoreLimit {
+        std::size_t saved = aquascope::runtime::g_test_buffered_body_limit;
+        ~RestoreLimit() {
+          aquascope::runtime::g_test_buffered_body_limit = saved;
+        }
+      } restore;
+      aquascope::runtime::g_test_buffered_body_limit = 4096;
+      Origin oversized([](net::Stream& stream) {
+        std::string head;
+        if (!stream.Head(&head)) return;
+        const std::string body(8192, 'x');
+        stream.Write(
+            "HTTP/1.1 200 OK\r\nContent-Length: " +
+            std::to_string(body.size()) +
+            "\r\nConnection: close\r\n\r\n" + body);
+        DrainBeforeClose(stream);
+      });
+      auto client = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      client->Write(
+          "GET http://127.0.0.1:" + std::to_string(oversized.port()) +
+          "/oversized HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+      std::string response;
+      char chunk[4096];
+      while (true) {
+        const int received = client->Read(chunk, sizeof(chunk));
+        if (received <= 0) break;
+        response.append(chunk, static_cast<std::size_t>(received));
+      }
+      Check(response.find("200 OK") == std::string::npos,
+            "buffered response over ceiling is not forwarded as success");
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     query::QueryPage page;
     app.index().Query(0, 200, &page);
@@ -678,6 +1640,72 @@ int main() {
     }
     Check(page.total >= 6 && frames >= 5,
           "HTTP/TLS/H2 and stream frames share the production index");
+    {
+      // SETTINGS_MAX_CONCURRENT_STREAMS=1 forces one stream per origin
+      // connection. Eight concurrent client streams must all succeed; the
+      // pool retains at most four legs for the origin and serves overflow
+      // connections untracked.
+      constexpr int kBurst = 8;
+      std::atomic<int> accepts{0};
+      std::atomic<int> served{0};
+      Origin h2_capped([&](net::Stream& stream) {
+        ++accepts;
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface)) return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        http2::Frame settings;
+        settings.header.type = http2::FrameType::kSettings;
+        const http2::Setting only_one{3, 1};
+        settings.payload.push_back(0);
+        settings.payload.push_back(only_one.id);
+        settings.payload.push_back(0);
+        settings.payload.push_back(0);
+        settings.payload.push_back(0);
+        settings.payload.push_back(only_one.value);
+        if (!stream.Write(http2::SerializeFrame(settings))) return;
+        int handled = 0;
+        while (handled < 8 && served.load() < kBurst) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind != http2::H2EventKind::kHeaders ||
+                event.stream_id == 0 || !event.end_stream)
+              continue;
+            ++handled;
+            ++served;
+            const std::string body = "capped-ok";
+            stream.Write(server.SendHeaders(
+                event.stream_id,
+                {{":status", "200"},
+                 {"content-length", std::to_string(body.size())}},
+                false));
+            stream.Write(server.SendData(event.stream_id, body, true));
+          }
+        }
+        DrainBeforeClose(stream);
+      });
+      auto client = ConnectProxy(app.port(), h2_capped.port(), pem, true);
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_capped.port());
+      const auto bodies = H2FetchMany(*client, authority, kBurst);
+      int ok = 0;
+      for (const auto& item : bodies) ok += item.second == "capped-ok" ? 1 : 0;
+      Check(ok == kBurst,
+            "all requests complete with max_concurrent_streams=1");
+      const std::size_t retained = runtime::UpstreamH2PoolRetainedForOrigin(
+          app.h2_pool_for_test().get(), authority);
+      Check(retained <= 4,
+            "per-origin pool retains at most four connections");
+    }
+
     app.Stop();
     capture::HistoryCoordinator histories(root, root + "/history");
     capture::HistoryIndex saved;

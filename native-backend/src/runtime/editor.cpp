@@ -869,14 +869,20 @@ std::string NativeBackend::Editor(const std::string& payload) {
             Number(normalized.normalized, "port") != Number(config_, "port");
         if (changed && capture_.capturing())
           throw std::runtime_error("stop_capture_before_changing_port");
-        auto before = config_;
-        config_ = normalized.normalized;
-        std::string error;
-        if (!CommitDocuments(documents_, &error)) {
-          config_ = before;
-          throw std::runtime_error(error);
+        // Settings own one document. Re-committing every rule document,
+        // re-validating the rule snapshot and re-syncing MCP rules for a port
+        // or theme change is pure work: only persist when the normalized
+        // configuration actually differs from the live one.
+        if (json::Serialize(normalized.normalized) != json::Serialize(config_)) {
+          auto before = config_;
+          config_ = normalized.normalized;
+          std::string error;
+          if (!CommitConfig(&error)) {
+            config_ = before;
+            throw std::runtime_error(error);
+          }
+          if (changed && capture_.listening()) capture_.Stop();
         }
-        if (changed && capture_.listening()) capture_.Stop();
       } else if (!get && action != "export")
         throw std::runtime_error("unknown_config_action");
       Field(&state, "document", Pretty(config_), "json");
@@ -901,12 +907,13 @@ std::string NativeBackend::Editor(const std::string& payload) {
           try { SavePreferences(); }
           catch (...) { preferences_ = before; throw; }
           data = preferences_;
-        } else if (!storage::AtomicWriteFile(root_ + "/" + file,
-                                             json::Serialize(candidate), false)
-                        .ok())
-          throw std::runtime_error("settings_write_failed");
-        else
+        } else if (json::Serialize(candidate) != json::Serialize(data)) {
+          if (!storage::AtomicWriteFile(root_ + "/" + file,
+                                        json::Serialize(candidate), false)
+                   .ok())
+            throw std::runtime_error("settings_write_failed");
           data = candidate;
+        }
       } else if (!get && action != "export")
         throw std::runtime_error("unknown_settings_action");
       Field(&state, "document", Pretty(data), "json");

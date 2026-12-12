@@ -17,6 +17,8 @@
 #include "query/capture_index.h"
 #include "protocol.h"
 
+namespace aquascope::json { struct Value; }
+
 namespace aquascope::runtime {
 
 class CaptureSession {
@@ -32,8 +34,13 @@ class CaptureSession {
   bool capturing() const { return capturing_.load(); }
   bool listening() const;
   uint16_t port() const { return port_; }
+  std::shared_ptr<UpstreamH2Pool> h2_pool() const {
+    std::lock_guard<std::mutex> lock(options_mutex_);
+    return h2_pool_;
+  }
   uint64_t recorded() const { return recorded_.load(); }
 
+  json::Value SnapshotValue() const;
   std::string Snapshot() const;
   void Configure(ProtocolOptions options);
   void Clear();
@@ -52,6 +59,7 @@ class CaptureSession {
   std::vector<Worker> workers_;
   mutable std::mutex options_mutex_;
   std::unique_ptr<ProtocolOptions> options_;
+  std::shared_ptr<UpstreamH2Pool> h2_pool_;
 
   std::function<void(uint64_t)> finished_;
   capture::BodyStore* bodies_ = nullptr;

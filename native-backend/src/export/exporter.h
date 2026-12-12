@@ -8,6 +8,7 @@
 
 #include "../capture/body_store.h"
 #include "../query/capture_index.h"
+#include "../storage/sha256.h"
 
 namespace aquascope::exporting {
 
@@ -36,7 +37,8 @@ struct ExportReport {
 };
 
 ExportReport WriteHarRecord(std::FILE* file, const query::RecordSummary& summary,
-                             capture::BodyStore* store, const CancelToken* cancel = nullptr);
+                             capture::BodyStore* store, const CancelToken* cancel = nullptr,
+                             crypto::Sha256* hasher = nullptr);
 
 ExportReport ExportBody(capture::BodyStore* store, uint64_t body_id,
                         const std::string& target_path,

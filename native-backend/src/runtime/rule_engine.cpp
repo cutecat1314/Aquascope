@@ -107,9 +107,10 @@ bool RuleEngine::Apply(const json::Value& docs, uint64_t version,
   auto env = environment::ParseConfig(Document(docs, "environment"));
   auto map_script = [root = root_, fetch = fetch_](
                         const std::string& source, const std::string& request,
+                        const std::function<bool()>& cancelled,
                         std::string* response, std::string* why) {
     script::ScriptHost host(root, {}, fetch);
-    auto result = host.Run(source, request);
+    auto result = host.Run(source, request, cancelled);
     *response = result.output;
     *why = result.error;
     return result.ok;
@@ -248,7 +249,8 @@ bool RuleEngine::Apply(const json::Value& docs, uint64_t version,
                                     : "") +
                     "):__request);})()";
           script::ScriptHost host(root, {}, fetch);
-          auto result = host.Run(source, json::Serialize(ExchangeJson(*e)));
+          auto result = host.Run(source, json::Serialize(ExchangeJson(*e)),
+                                  e->cancelled);
           if (!result.ok) {
             *why = result.error;
             continue;

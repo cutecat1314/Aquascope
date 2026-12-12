@@ -150,6 +150,25 @@ void TestSse() {
   events.clear();
   parser.Feed(": comment\n\n", &events);
   Check(events.empty(), "sse comment ignored");
+
+  SseParser bounded;
+  std::string error;
+  const std::string oversized(1024 * 1024 + 1, 'x');
+  Check(!bounded.Feed("data: " + oversized, &events, &error) &&
+            error == "sse_event_too_large",
+        "sse unterminated event is bounded before unbounded growth");
+  SseParser split;
+  Check(split.Feed("data: a\ndata: b\n\n", &events),
+        "sse ordinary multi-line event remains accepted");
+  for (int index = 0; index < 1025; ++index) {
+    std::vector<SseEvent> ignored;
+    const std::string line = "data: " + std::string(1024, 'x') + "\n";
+    if (!split.Feed(line, &ignored, &error)) {
+      Check(index >= 1020, "sse cumulative event data ceiling trips");
+      break;
+    }
+    Check(index < 1024, "sse cumulative event data ceiling eventually trips");
+  }
 }
 
 std::string MqttConnectPacket() {
