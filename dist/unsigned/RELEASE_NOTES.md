@@ -1,4 +1,4 @@
-# Aquascope 1.0.0 · 未签名 HAP
+# Aquascope 1.0.1 · 未签名 HAP
 
 本页由 `tool/publish_unsigned.ps1` 生成，产物在本地用 DevEco 工具链构建，GitHub Actions 只负责校验并发布。
 
@@ -6,14 +6,14 @@
 | --- | --- |
 | 应用 | Aquascope |
 | Bundle | `com.aquascope.app` |
-| 版本 | 1.0.0（versionCode 1000000） |
+| 版本 | 1.0.1（versionCode 1000001） |
 | 目标 SDK | HarmonyOS 26.0.1.120 (Beta1) |
 | 构建模式 | release |
-| 产物 | `Aquascope-1.0.0-unsigned.hap` |
-| 大小 | 9.4 MB |
-| SHA-256 | `d319347b79c87a5a9229dbfcf6ce51cc046db3919b900b549fb83ef23cc94ecf` |
-| 构建时间（UTC） | 2026-12-09T10:38:47Z |
-| 源码提交 | `157c88c` |
+| 产物 | `Aquascope-1.0.1-unsigned.hap` |
+| 大小 | 9.5 MB |
+| SHA-256 | `14ac05272f238af336bdc09ec0f8d93e35b0485bf0a037462fc726cd0de6062c` |
+| 构建时间（UTC） | 2026-12-12T15:34:41Z |
+| 源码提交 | `7952863` |
 
 ## 这是未签名包
 
@@ -24,12 +24,12 @@
 ## 校验
 
 ```bash
-sha256sum -c Aquascope-1.0.0-unsigned.hap.sha256
+sha256sum -c Aquascope-1.0.1-unsigned.hap.sha256
 # 或
-sha256sum Aquascope-1.0.0-unsigned.hap
+sha256sum Aquascope-1.0.1-unsigned.hap
 ```
 
-期望值：`d319347b79c87a5a9229dbfcf6ce51cc046db3919b900b549fb83ef23cc94ecf`
+期望值：`14ac05272f238af336bdc09ec0f8d93e35b0485bf0a037462fc726cd0de6062c`
 
 ## 包内容
 
