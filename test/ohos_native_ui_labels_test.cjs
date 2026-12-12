@@ -90,6 +90,59 @@ test('every schema field has a localized title and no raw JSON form kind', () =>
     'only user-authored script fields may use the code editor');
 });
 
+test('empty states and selection semantics offer a recovery action across list screens', () => {
+  const expected = {
+    'NativeCaptureHome.ets': ['native_filter_reset', 'NativeSegmentButton'],
+    'NativeHistoryPage.ets': ['native_history_empty_title', "this.run('history_import')"],
+    'NativeFavoritesPage.ets': ['native_favorites_empty_hint', "openFeature('records')"],
+    'NativePausedPage.ets': ['native_paused_empty_hint', "openFeature('breakpoint')"],
+    'NativeReplayPage.ets': ['native_replay_empty_hint', "this.run('new')"],
+    'NativeRulePage.ets': ['native_form_rules_empty', "this.run('new')"],
+    'NativeToolsPage.ets': ['native_tool_search_empty_hint', "this.query = ''"]
+  };
+  for (const [file, markers] of Object.entries(expected)) {
+    const source = read(path.join(ets, file));
+    assert.match(source, /NativeEmptyState|this\.emptyState/, `${file}: shared empty state required`);
+    for (const marker of markers) assert.ok(source.includes(marker), `${file}: missing ${marker}`);
+  }
+  const navigation = read(path.join(ets, 'NativeNavigation.ets'));
+  assert.match(navigation, /accessibilitySelected\(this\.selected === id\)/);
+  const index = read(path.join(root, 'ohos/entry/src/main/ets/pages/Index.ets'));
+  assert.match(index, /setKeyboardAvoidMode\(KeyboardAvoidMode\.RESIZE_WITH_CARET\)/);
+  assert.doesNotMatch(index, /WithEnv|WritableEnvKey/);
+  const ability = read(path.join(root, 'ohos/entry/src/main/ets/entryability/EntryAbility.ets'));
+  assert.match(ability, /onConfigurationUpdate\(newConfig: Configuration\)/);
+  assert.match(ability, /getApplicationContext\(\)\.setFontSizeScale\(scale\)/);
+});
+
+test('text, status and syntax colors stay at WCAG AA contrast on every surface', () => {
+  function colors(mode) {
+    const folder = mode === 'dark' ? 'dark' : 'base';
+    const data = JSON.parse(read(path.join(resources, folder, 'element/color.json')));
+    return Object.fromEntries(data.color.map(entry => [entry.name, entry.value]));
+  }
+  function luminance(value) {
+    const channels = [1, 3, 5].map(offset => parseInt(value.slice(offset, offset + 2), 16) / 255)
+      .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  }
+  const ratio = (foreground, background) => {
+    const first = luminance(foreground), second = luminance(background);
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+  };
+  const foregrounds = ['native_text', 'native_muted', 'native_success', 'native_error',
+    'native_code_comment', 'native_code_string', 'native_code_number', 'native_code_keyword'];
+  for (const mode of ['light', 'dark']) {
+    const palette = colors(mode);
+    for (const foreground of foregrounds) {
+      for (const background of ['native_surface', 'native_track', 'native_tint']) {
+        assert.ok(ratio(palette[foreground], palette[background]) >= 4.5,
+          `${mode}: ${foreground} on ${background} is below 4.5:1`);
+      }
+    }
+  }
+});
+
 test('base, zh_CN and en_US resources expose the same keys', () => {
   const base = localeKeys('base');
   const zh = localeKeys('zh_CN');

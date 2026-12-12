@@ -466,6 +466,15 @@ test('HTTPS with ALPN h2 is decrypted and captured per stream', async () => {
     cert: fs.readFileSync(hello.originCert),
     key: fs.readFileSync(hello.originKey),
   });
+  // The proxy keeps the negotiated upstream h2 connection in its pool after
+  // the exchange. Server.close() waits for every session to end, so an idle
+  // pooled leg would otherwise hang the suite forever; destroy the sessions
+  // the proxy opened before closing the origin.
+  const sessions = new Set();
+  origin.on('session', session => {
+    sessions.add(session);
+    session.on('close', () => sessions.delete(session));
+  });
   // The proxy terminates the client h2 leg and negotiates ALPN h2 upstream, so
   // this origin must answer on the h2 surface; allowHTTP1 keeps the handler
   // usable for a downgraded client.
@@ -522,6 +531,7 @@ test('HTTPS with ALPN h2 is decrypted and captured per stream', async () => {
         served.get(row.url.slice(row.url.indexOf('/h2tls'))).toString('utf8'));
     }
   } finally {
+    for (const session of sessions) session.destroy();
     await new Promise(resolve => origin.close(resolve));
   }
 });

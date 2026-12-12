@@ -1,4 +1,5 @@
 """Inspect native HarmonyOS delivery, using only C++/ArkTS source contracts."""
+import json
 import os
 from pathlib import Path
 import re
@@ -14,10 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 class OhosNativeBuildTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        properties_path = ROOT / 'ohos/local.properties'
-        properties = properties_path.read_text() if properties_path.exists() else ''
-        match = re.search(r'^hwsdk.dir=(.+)$', properties, re.M)
-        sdk = os.environ.get('DEVECO_SDK_HOME') or (match[1].strip().replace('\\\\', '\\') if match else None)
+        sdk = os.environ.get('DEVECO_SDK_HOME')
+        if not sdk:
+            properties_path = ROOT / 'ohos/local.properties'
+            properties = properties_path.read_text() if properties_path.exists() else ''
+            match = re.search(r'^hwsdk.dir=(.+)$', properties, re.M)
+            sdk = match[1].strip().replace('\\\\', '\\') if match else None
         if not sdk:
             raise RuntimeError('Set DEVECO_SDK_HOME for native package verification')
         cls.readelf = Path(sdk) / 'default/openharmony/native/llvm/bin/llvm-readelf.exe'
@@ -35,6 +38,21 @@ class OhosNativeBuildTest(unittest.TestCase):
                 symbols = subprocess.check_output([str(cls.readelf), '--dyn-syms', '--wide', str(path)], text=True)
                 cls.exports[name] = {line.split()[-1] for line in symbols.splitlines()
                     if re.search(r'\b(?:GLOBAL|WEAK)\s+DEFAULT\s+(?!UND)\d+\s+', line)}
+
+    def test_api26_baseline_and_harmonyos6_floor(self):
+        template = (ROOT / 'ohos/build-profile.example.json5').read_text(encoding='utf-8')
+        self.assertIn('"compatibleSdkVersion": "6.0.0(20)"', template)
+        self.assertIn('"targetSdkVersion": "26.0.1"', template)
+        with ZipFile(self.hap) as package:
+            module = json.loads(package.read('module.json'))
+        app = module.get('app', module.get('module', {}))
+        expected_minimum = int(os.environ.get('AQUASCOPE_EXPECTED_MIN_API', '60000020'))
+        self.assertGreaterEqual(expected_minimum, 60000020,
+                                 'API 12-19 is outside the compatibility range')
+        self.assertEqual(int(app['minAPIVersion']), expected_minimum,
+                         'Unexpected minimum API for the selected compatibility package')
+        self.assertEqual(int(app['targetAPIVersion']), 260001026,
+                         'API 26.0.1 / 260001026 remains the baseline target')
 
     def test_packaged_libraries_are_arm64_elf_shared_objects(self):
         for name, path in self.libs.items():

@@ -1,30 +1,180 @@
 {
-  "suite": "p2",
-  "generatedAt": "2026-12-10T03:04:41Z",
-  "metrics": {
-    "P2-PERF-01": {
-      "add1000": 0.945,
-      "summary": 0.109,
-      "queryAll": 0.237
+  "format": 3,
+  "note": "Host-only reference medians. Regenerate with tool/bench_native.py --suite all --write-baseline.",
+  "suites": {
+    "p2": {
+      "generatedAt": "2026-12-10T11:24:51Z",
+      "metrics": {
+        "P2-PERF-01": {
+          "add1000": {
+            "min": 0.941,
+            "median": 0.946
+          },
+          "summary": {
+            "min": 0.117,
+            "median": 0.117
+          },
+          "queryAll": {
+            "min": 0.231,
+            "median": 0.236
+          }
+        },
+        "P2-PERF-02": {
+          "connect200": {
+            "min": 23.594,
+            "median": 24.241
+          },
+          "accept200": {
+            "min": 0.012,
+            "median": 0.018
+          }
+        },
+        "P2-PERF-03": {
+          "append1MiB": {
+            "min": 8.674,
+            "median": 8.827
+          },
+          "flush1MiB": {
+            "min": 3.836,
+            "median": 4.133
+          }
+        },
+        "P2-PERF-04": {
+          "push300": {
+            "min": 0.307,
+            "median": 0.314
+          },
+          "popLatencyAvg": {
+            "min": 0.0,
+            "median": 0.0
+          }
+        },
+        "P6-PERF-01": {
+          "wildcard200k": {
+            "min": 100.864,
+            "median": 101.663
+          },
+          "regex20k": {
+            "min": 64.416,
+            "median": 64.52
+          }
+        },
+        "P6-PERF-02": {
+          "encodeDecode2000": {
+            "min": 30.418,
+            "median": 30.594
+          }
+        }
+      }
     },
-    "P2-PERF-02": {
-      "connect200": 11.339,
-      "accept200": 0.015
-    },
-    "P2-PERF-03": {
-      "append1MiB": 8.737,
-      "flush1MiB": 2.045
-    },
-    "P2-PERF-04": {
-      "push300": 0.321,
-      "popLatencyAvg": 0.0
-    },
-    "P6-PERF-01": {
-      "wildcard200k": 1742.857,
-      "regex20k": 64.642
-    },
-    "P6-PERF-02": {
-      "encodeDecode2000": 29.819
+    "p3": {
+      "generatedAt": "2026-12-10T11:26:05Z",
+      "metrics": {
+        "P3-PERF-01": {
+          "total": {
+            "min": 2814.261,
+            "median": 3175.873
+          },
+          "perRequest": {
+            "min": 14.071,
+            "median": 15.879
+          },
+          "requestsPerSecond": {
+            "min": 59.09,
+            "median": 62.975
+          },
+          "responseBytes": {
+            "min": 218200.0,
+            "median": 218200.0
+          },
+          "keepAliveTotal": {
+            "min": 298.123,
+            "median": 455.963
+          },
+          "keepAlivePerRequest": {
+            "min": 5.962,
+            "median": 9.119
+          }
+        },
+        "P3-PERF-02": {
+          "total": {
+            "min": 6229.735,
+            "median": 6235.374
+          },
+          "perStream": {
+            "min": 62.297,
+            "median": 62.354
+          },
+          "streamsPerSecond": {
+            "min": 16.032,
+            "median": 16.038
+          }
+        },
+        "P3-PERF-03": {
+          "gzipMiBPerSecond": {
+            "min": 879.786,
+            "median": 913.609
+          },
+          "gzipCompressedBytes": {
+            "min": 1010.0,
+            "median": 1010.0
+          },
+          "brMiBPerSecond": {
+            "min": 806.985,
+            "median": 821.747
+          },
+          "brCompressedBytes": {
+            "min": 91.0,
+            "median": 91.0
+          },
+          "zstdMiBPerSecond": {
+            "min": 737.866,
+            "median": 888.636
+          },
+          "zstdCompressedBytes": {
+            "min": 114.0,
+            "median": 114.0
+          }
+        },
+        "P3-PERF-04": {
+          "commit": {
+            "min": 13.255,
+            "median": 13.441
+          },
+          "load": {
+            "min": 12.242,
+            "median": 12.396
+          },
+          "loadPerEntry": {
+            "min": 6.121,
+            "median": 6.198
+          }
+        },
+        "P3-PERF-05": {
+          "export": {
+            "min": 174.316,
+            "median": 177.263
+          },
+          "perRecord": {
+            "min": 871.582,
+            "median": 886.314
+          }
+        },
+        "P3-PERF-06": {
+          "apply": {
+            "min": 0.587,
+            "median": 0.607
+          },
+          "run": {
+            "min": 81.317,
+            "median": 81.43
+          },
+          "perRequest": {
+            "min": 162.634,
+            "median": 162.86
+          }
+        }
+      }
     }
   }
 }

@@ -111,6 +111,89 @@ test('failed native startup stops polling and retryStart recovers without duplic
   }
 });
 
+test('background polling slows without dropping MCP commands and foreground restores 500ms', async () => {
+  const f = setup();
+  const intervals = [];
+  const receipts = [];
+  const commandHandled = deferredReceipt();
+  let stops = 0;
+  f.ui.bindPlatform({
+    running: () => false,
+    startCapture: async () => true,
+    stopCapture: async () => { stops++; return true; },
+  });
+  const originalDispatch = f.native.dispatch;
+  f.native.dispatch = (method, payload) => {
+    if (method === 'platformState') {
+      const receipt = JSON.parse(payload);
+      receipts.push(receipt);
+      if (receipt.id === 7) commandHandled.resolve();
+    }
+    return originalDispatch(method, payload);
+  };
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  global.setInterval = (callback, delay) => {
+    const id = intervals.length + 1;
+    intervals.push({ id, callback, delay, cleared: false });
+    return id;
+  };
+  global.clearInterval = (id) => {
+    const interval = intervals.find(item => item.id === id);
+    if (interval) interval.cleared = true;
+  };
+  try {
+    f.ui.start('/sandbox-foreground');
+    assert.equal(intervals.length, 1);
+    assert.equal(intervals[0].delay, 500);
+    const first = intervals[0];
+    f.ui.onBackground();
+    assert.equal(first.cleared, true);
+    assert.equal(intervals.length, 2);
+    assert.equal(intervals[1].delay, 2000);
+    f.ui.onBackground();
+    assert.equal(intervals.length, 2, 'duplicate background events do not create timers');
+
+    f.native.dispatch = (method, payload) => {
+      if (method === 'getSnapshot') {
+        const state = { ...snapshot(), platformCommand: { id: 7, enabled: false } };
+        return JSON.stringify({ ok: true, output: JSON.stringify(state), error: '' });
+      }
+      if (method === 'platformState') {
+        const receipt = JSON.parse(payload);
+        receipts.push(receipt);
+        if (receipt.id === 7) commandHandled.resolve();
+      }
+      return originalDispatch(method, payload);
+    };
+    intervals[1].callback();
+    await commandHandled.promise;
+    assert.equal(stops, 1, 'background MCP capture command still reaches platform');
+    assert.equal(receipts.some(item => item.id === 7 && item.error === ''), true,
+      JSON.stringify(receipts));
+
+    f.ui.onForeground();
+    assert.equal(intervals.length, 3);
+    assert.equal(intervals[2].delay, 500);
+    assert.equal(intervals[1].cleared, true);
+    f.ui.onForeground();
+    assert.equal(intervals.length, 3, 'duplicate foreground events do not duplicate polling');
+    f.ui.stop();
+    assert.equal(intervals[2].cleared, true);
+  } finally {
+    f.ui.onForeground();
+    f.ui.stop();
+    global.setInterval = originalSetInterval;
+    global.clearInterval = originalClearInterval;
+  }
+});
+
+function deferredReceipt() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 test('native commands preserve the typed payload contract', async () => {
   const f = setup(); f.core.initialize('/sandbox');
   for (const value of [true, false]) await f.ui.invoke('setCapture', value);
@@ -140,6 +223,85 @@ test('native snapshots update existing rows and reject malformed data atomically
   assert.throws(() => f.ui.apply(JSON.stringify(invalid)));
   assert.equal(original.bytes, 20);
 });
+
+test('unchanged snapshots do not republish the observed traffic list', () => {
+  const f = setup();
+  const initial = snapshot();
+  f.ui.apply(JSON.stringify(initial));
+  const rows = f.storage.get('nativeUiItems');
+  let writes = 0;
+  const originalSet = f.storage.set;
+  f.storage.set = (key, value) => {
+    if (key === 'nativeUiItems') writes++;
+    return originalSet(key, value);
+  };
+  const idle = snapshot();
+  idle.total = 2;
+  idle.running = true;
+  f.ui.apply(JSON.stringify(idle));
+  assert.equal(writes, 0, 'totals and capture state alone must not reload rows');
+  assert.equal(f.storage.get('nativeUiItems'), rows);
+  const reordered = snapshot();
+  reordered.items.push({ ...reordered.items[0], id: '2' });
+  reordered.total = 2;
+  reordered.items.reverse();
+  f.ui.apply(JSON.stringify(reordered));
+  assert.equal(writes, 1, 'request order must reach the lazy data source');
+  assert.deepEqual(f.storage.get('nativeUiItems').map(row => row.id), ['2', '1']);
+  f.storage.set = originalSet;
+});
+
+test('a polling snapshot is parsed once for UI state and platform commands', () => {
+  const f = setup();
+  const payload = JSON.stringify(snapshot());
+  const intervals = [];
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  const originalParse = JSON.parse;
+  let snapshotParses = 0;
+  global.setInterval = (callback, delay) => {
+    intervals.push({ callback, delay });
+    return intervals.length;
+  };
+  global.clearInterval = () => {};
+  global.JSON.parse = function(text, reviver) {
+    if (text === payload) snapshotParses++;
+    return originalParse.call(this, text, reviver);
+  };
+  try {
+    f.ui.start('/sandbox-single-parse');
+    f.native.dispatch = (method) => {
+      if (method === 'getSnapshot') {
+        return JSON.stringify({ ok: true, output: payload, error: '' });
+      }
+      return JSON.stringify({ ok: true, output: '', error: '' });
+    };
+    intervals[0].callback();
+    assert.equal(snapshotParses, 1);
+    assert.equal(f.storage.get('nativeUiTotal'), 1);
+  } finally {
+    f.ui.stop();
+    global.JSON.parse = originalParse;
+    global.setInterval = originalSetInterval;
+    global.clearInterval = originalClearInterval;
+  }
+});
+
+test('traffic snapshots carry the real protocol marker for opaque tunnels', () => {
+  const f = setup();
+  const state = snapshot();
+  state.items[0].protocol = 'TCP tunnel';
+  f.ui.apply(JSON.stringify(state));
+  assert.equal(f.storage.get('nativeUiItems')[0].protocol, 'TCP tunnel');
+  const legacy = snapshot();
+  delete legacy.items[0].protocol;
+  f.ui.apply(JSON.stringify(legacy));
+  assert.equal(f.storage.get('nativeUiItems')[0].protocol, '');
+  const invalid = snapshot();
+  invalid.items[0].protocol = 42;
+  assert.throws(() => f.ui.apply(JSON.stringify(invalid)), /Invalid traffic summary/);
+});
+
 test('native detail and advanced editor navigation retain request identity', () => {
   const f = setup(); f.core.initialize('/sandbox');
   f.ui.openDetails('stable-id');
@@ -184,6 +346,18 @@ test('platform clipboard, image and file exports reach SDK ports and preserve ca
   assert.equal(await f.ui.invoke('exportBody',{id:'123',side:'response'}),false);
   assert.deepEqual(calls,['native-text',[1,2,3],['exportBody',{id:'123',side:'response'}]]);
   assert.equal(f.calls.filter(call=>['copyText','saveNativeImage','exportBody'].includes(call[0])).length,0);
+  f.ui.stop();
+});
+
+test('about links reach the platform URL opener without native dispatch', async () => {
+  const f=setup();f.core.initialize('/sandbox');const opened=[];
+  f.ui.bindPlatform({startCapture:async()=>true,stopCapture:async()=>true,running:()=>false,
+    copyText:async()=>true,saveImage:async()=>true,exportFile:async()=>null,
+    openUrl:async url=>{opened.push(url);return true;}});
+  assert.equal(await f.ui.invoke('openUrl','https://github.com/cutecat1314/Aquascope'),true);
+  assert.equal(await f.ui.invoke('openUrl','https://github.com/cutecat1314/Aquascope/issues'),true);
+  assert.deepEqual(opened,['https://github.com/cutecat1314/Aquascope','https://github.com/cutecat1314/Aquascope/issues']);
+  assert.equal(f.calls.filter(call=>call[0]==='openUrl').length,0);
   f.ui.stop();
 });
 
@@ -299,12 +473,19 @@ test('display palette keeps accent text readable on dark surfaces and selects re
   }
   const ratio = (first, second) => (Math.max(luminance(first), luminance(second)) + .05) /
     (Math.min(luminance(first), luminance(second)) + .05);
-  for (const saved of ['#FF4A6CF7', '#FF000000', '#FFFF0000', '#FFFFFF00', '#FFFFFFFF']) {
-    // The track is the lightest dark surface the accent is drawn on, so it binds the ratio.
-    assert.ok(ratio(NativeUiPalette.accent(saved, true), '#FF262B33') >= 4.5, saved);
-    assert.ok(ratio(NativeUiPalette.accent(saved, true), '#FF17191E') >= 4.5, saved);
-    assert.equal(NativeUiPalette.accent(saved, false), saved);
-    assert.ok(ratio(NativeUiPalette.onAction(saved), saved) >= 4.5, saved);
+  const rgb = color => color.slice(-6).match(/../g).map(value => parseInt(value, 16));
+  const hex = channels => '#' + channels.map(value => value.toString(16).padStart(2, '0')).join('');
+  for (const dark of [false, true]) {
+    const track = dark ? '#FF262B33' : '#FFECF0F6';
+    const background = rgb(track);
+    for (const saved of ['#FF4A6CF7', '#FF000000', '#FFFF0000', '#FFFFFF00', '#FFFFFFFF']) {
+      const accent = NativeUiPalette.accent(saved, dark);
+      assert.ok(ratio(accent, track) >= 4.5, `${saved} on ${track}`);
+      assert.ok(ratio(accent, dark ? '#FF17191E' : '#FFFFFFFF') >= 4.5, `${saved} on card`);
+      const tint = hex(rgb(accent).map((value, index) => Math.round(value * .1 + background[index] * .9)));
+      assert.ok(ratio(accent, tint) >= 4.5, `${saved} on its 10% accent tint ${tint}`);
+      assert.ok(ratio(NativeUiPalette.onAction(accent), accent) >= 4.5, `${saved} action text`);
+    }
   }
 });
 
@@ -323,8 +504,38 @@ test('theme display changes survive snapshot refresh without modifying the saved
   assert.equal(f.storage.get('nativeUiConfiguredAccent'), appearance.accent);
   assert.equal(JSON.parse(f.storage.get('nativeUiAppearance')).accent, appearance.accent);
   f.ui.setSurfaceColor(0xFFF7F8FA);
-  assert.equal(f.storage.get('nativeUiAccent'), appearance.accent);
-  assert.equal(f.storage.get('nativeUiAction'), appearance.accent);
+  const lightAccent = f.storage.get('nativeUiAccent');
+  assert.notEqual(lightAccent, appearance.accent);
+  assert.equal(f.storage.get('nativeUiConfiguredAccent'), appearance.accent);
+  // The filled action uses the same accessible light-mode display color.
+  assert.equal(f.storage.get('nativeUiAction'), lightAccent);
+});
+
+test('row search and metadata caches survive reads and invalidate when visible fields change', () => {
+  const f = setup();
+  f.ui.apply(JSON.stringify(snapshot()));
+  const row = f.storage.get('nativeUiItems')[0];
+  const originalIndex = row.searchIndex();
+  assert.match(originalIndex, /get example\.test \/ http:\/\/example\.test\/ 200/);
+  assert.equal(row.searchIndex(), originalIndex);
+  const originalMetadata = row.metadataText();
+  assert.equal(originalMetadata, '10 B');
+  assert.equal(row.metadataText(), originalMetadata);
+
+  const updated = snapshot();
+  updated.items[0].path = '/changed';
+  updated.items[0].bytes = 2048;
+  f.ui.apply(JSON.stringify(updated));
+  assert.match(row.searchIndex(), /^get example\.test \/changed http:\/\/example\.test\/ 200 ok/);
+  assert.notEqual(row.searchIndex(), originalIndex);
+  assert.match(row.metadataText(), /2\.0 KB/);
+  assert.notEqual(row.metadataText(), originalMetadata);
+
+  const untouched = snapshot();
+  untouched.total = 99;
+  f.ui.apply(JSON.stringify(untouched));
+  assert.equal(row.searchIndex(), row.searchIndex());
+  assert.equal(row.metadataText(), row.metadataText());
 });
 
 test('traffic timestamps show local clock time and preserve legacy display strings', () => {

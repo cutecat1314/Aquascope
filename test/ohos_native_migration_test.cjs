@@ -36,7 +36,10 @@ test('reactive route observers see the destination screen before a restored feat
 test('persisted appearance and pending breakpoint count reach native reactive state',()=>{
   const f=setup();
   f.ui.apply(JSON.stringify({...state(),presentation:{theme:'dark',locale:'pt-BR',accent:'#FF009988',bottomNavigation:false,pausedCount:3}}));
-  assert.equal(f.storage.get('nativeUiAccent'),'#FF009988');assert.equal(f.storage.get('nativeUiTint'),'#1A009988');
+  assert.notEqual(f.storage.get('nativeUiAccent'),'#FF009988');
+  assert.equal(f.storage.get('nativeUiConfiguredAccent'),'#FF009988');
+  assert.match(f.storage.get('nativeUiAccent'),/^#FF[0-9A-F]{6}$/);
+  assert.equal(f.storage.get('nativeUiTint'),'#1A'+f.storage.get('nativeUiAccent').slice(3));
   assert.equal(f.storage.get('nativeUiBottomNavigation'),false);assert.equal(f.storage.get('nativeUiPausedCount'),3);
   assert.equal(JSON.parse(f.storage.get('nativeUiAppearance')).locale,'pt-BR');f.ui.dispose();
 });

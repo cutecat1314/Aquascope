@@ -79,12 +79,45 @@ test('a protectProcessNet failure never tears down a running tunnel', async () =
   f.tunnel.stop();
 });
 
+test('missing protectProcessNet on API20-21 keeps the tunnel running with app-filter fallback', async () => {
+  const f = fixture();
+  f.tunnel.params.ownBundleName = 'com.aquascope.app';
+  f.stubs['@kit.NetworkKit'].vpnExtension.createVpnConnection = () => ({
+    async create() { return 22; },
+    async destroy() {},
+  });
+  await f.tunnel.start();
+  assert.equal(f.state.running, true);
+  assert.equal(f.state.error, '');
+  assert.deepEqual(f.tunnel.buildVpnConfigForTest().blockedApplications, ['com.aquascope.app']);
+  f.tunnel.stop();
+});
+
 test('a non-retryable create error is reported without extra attempts', async () => {
   const s = setup([2200001]);
   await s.f.tunnel.start();
   assert.equal(s.attempts.length, 1);
   assert.equal(s.f.state.running, false);
   assert.match(s.f.state.error, /vpn create failed/);
+});
+
+test('VPN application filters never route Aquascope itself through its own tunnel', () => {
+  const f = fixture();
+  f.tunnel.params.ownBundleName = 'com.aquascope.app';
+  f.tunnel.params.disallowApps = ['com.example.blocked', 'com.aquascope.app'];
+  const blocked = f.tunnel.buildVpnConfigForTest();
+  assert.deepEqual(blocked.blockedApplications,
+    ['com.aquascope.app', 'com.example.blocked']);
+  assert.equal(blocked.trustedApplications, undefined);
+
+  f.tunnel.params.disallowApps = [];
+  f.tunnel.params.allowApps = ['com.example.browser', 'com.aquascope.app'];
+  const trusted = f.tunnel.buildVpnConfigForTest();
+  assert.deepEqual(trusted.trustedApplications, ['com.example.browser']);
+  assert.equal(trusted.blockedApplications, undefined);
+
+  f.tunnel.params.allowApps = ['com.aquascope.app'];
+  assert.throws(() => f.tunnel.buildVpnConfigForTest(), /whitelist must include/);
 });
 
 test('idle TUN polling backs off geometrically and is capped', () => {

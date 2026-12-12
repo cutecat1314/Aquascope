@@ -88,6 +88,7 @@ function fixture() {
     '@kit.LocalizationKit': { i18n: {} },
     '@kit.ImageKit': { image: {} },
   };
+  stubs['@ohos.net.vpnExtension'] = stubs['@kit.NetworkKit'];
   const cache = new Map();
   const values = new Map();
   const storage = {

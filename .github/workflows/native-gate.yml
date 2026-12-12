@@ -37,14 +37,26 @@ env:
 jobs:
   gate:
     name: Native gate (self-hosted Windows)
+    # Signing configuration lives only in this workspace. Do not run code from
+    # untrusted forks on a runner that can read it; fork PRs stay unexecuted.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, windows, x64, aquascope]
     timeout-minutes: 90
     defaults:
       run:
-        shell: pwsh
+        # tool/ci_native.ps1 supports Windows PowerShell 5.1; requiring pwsh
+        # would add an unnecessary runner prerequisite.
+        shell: powershell
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          # ohos/build-profile.json5 and .sign are intentionally untracked and
+          # provisioned on this runner. The default clean=true would delete
+          # them before preflight; preserve all untracked runner-local files.
+          clean: false
 
       - name: Preflight toolchain
         run: |
@@ -53,14 +65,38 @@ jobs:
           foreach ($name in @('python', 'node')) {
             if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { $missing += $name }
           }
+          $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
+          if ($pythonCommand) {
+            $pythonMinor = [int](& python -c "import sys; print(sys.version_info.minor)")
+            if ($LASTEXITCODE -ne 0 -or $pythonMinor -ne 12) {
+              $missing += 'Python 3.12 (CTest gzip byte fixture uses 3.12)'
+            }
+          }
           if (-not $env:DEVECO_SDK_HOME -or -not (Test-Path -LiteralPath $env:DEVECO_SDK_HOME)) {
             $missing += 'DEVECO_SDK_HOME (set the repository variable)'
+          } else {
+            # Fail before a long build if the runner has the wrong API/SDK.
+            $previous = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & python tool/sdk_version_check.py --sdk-root $env:DEVECO_SDK_HOME
+            if ($LASTEXITCODE -ne 0) {
+              $missing += 'SDK 26.0.1.120 / API26 Beta1 (see mismatch above)'
+            }
+            $ErrorActionPreference = $previous
+          }
+          $drive = Get-PSDrive -Name ([System.IO.Path]::GetPathRoot((Get-Location).Path).TrimEnd(':')) -ErrorAction SilentlyContinue
+          if (-not $drive -or $drive.Free -lt 20GB) {
+            $missing += 'at least 20 GB free on the workspace drive'
+          }
+          $longPaths = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
+          if ($longPaths -ne 1) {
+            $missing += 'Windows long paths enabled (LongPathsEnabled=1)'
           }
           foreach ($tool in @('perl', 'make', 'dash')) {
             $path = Join-Path $env:MSYS2_ROOT "usr\bin\$tool.exe"
             if (-not (Test-Path -LiteralPath $path)) { $missing += "MSYS2:usr/bin/$tool" }
           }
-          foreach ($tool in @('cmake', 'ninja')) {
+          foreach ($tool in @('cmake', 'ninja', 'ctest')) {
             $path = Join-Path $env:MSYS2_ROOT "ucrt64\bin\$tool.exe"
             if (-not (Test-Path -LiteralPath $path)) { $missing += "MSYS2:ucrt64/bin/$tool" }
           }
@@ -69,7 +105,6 @@ jobs:
             $missing += 'ohos/build-profile.json5 (runner-local)'
           }
           python --version
-          python -c "import sys; print('python minor:', sys.version_info.minor); print('note: CTest gzip bytes require the pinned 3.12 interpreter')"
           node --version
           if ($missing.Count -gt 0) {
             Write-Error ("Missing prerequisites: " + ($missing -join ', '))
@@ -97,6 +132,14 @@ jobs:
           New-Item -ItemType Directory -Force build/ci | Out-Null
           python tool/audit_coverage.py 2>&1 | Tee-Object -FilePath build/ci/audit.log
           $lines = @()
+          $sdkInfo = & python tool/sdk_version_check.py --sdk-root $env:DEVECO_SDK_HOME 2>&1
+          $lines += "SDK: $sdkInfo"
+          $module = 'ohos/entry/build/default/intermediates/merge_profile/default/module.json'
+          if (Test-Path -LiteralPath $module) {
+            $json = Get-Content -LiteralPath $module -Raw | ConvertFrom-Json
+            $app = $json.app
+            $lines += "API: min=$($app.minAPIVersion) target=$($app.targetAPIVersion) compile=$($app.compileSdkVersion) release=$($app.apiReleaseType)"
+          }
           Get-ChildItem -LiteralPath build/native-delivery -Recurse -Filter *.hap -ErrorAction SilentlyContinue |
             Sort-Object FullName |
             ForEach-Object {
@@ -112,7 +155,7 @@ jobs:
           $log = if (Test-Path build/ci/gate.log) { Get-Content build/ci/gate.log -Raw } else { '' }
           $audit = if (Test-Path build/ci/audit.log) { (Get-Content build/ci/audit.log -Raw).Trim() } else { 'audit log unavailable' }
           $ctest = if ($log -match '(\d+% tests passed out of \d+)') { $Matches[1] } else { 'not available' }
-          $node = if ($log -match 'tests (\d+)\s*\r?\nℹ pass (\d+)') { "tests $($Matches[1]) / pass $($Matches[2])" } else { 'not available' }
+          $node = if ($log -match 'tests (\d+)\s*\r?\n(?:ℹ|i) pass (\d+)') { "tests $($Matches[1]) / pass $($Matches[2])" } else { 'not available' }
           $hap = if (Test-Path build/ci/hap-sha256.txt) { Get-Content build/ci/hap-sha256.txt -Raw } else { 'not available' }
           $summary = @(
             '### Native gate conclusions',

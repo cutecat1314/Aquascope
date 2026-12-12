@@ -114,6 +114,27 @@ test('UDP parser validates its declared size and ignores trailing padding', () =
   assert.deepEqual([...reader.readBytes(reader.remaining())], [65]);
 });
 
+test('TCP parser accepts every truncated prefix without throwing or inventing a header', () => {
+  const f = fixture();
+  const bytes = tcpPacket(f, 'payload');
+  for (let cut = 0; cut < 20; cut += 1) {
+    const truncated = bytes.subarray(20, 20 + cut);
+    let header = null;
+    assert.doesNotThrow(() => {
+      header = f.packet.TCPPacketFactory.createTCPHeader(new f.packet.VpnByteReader(truncated));
+    });
+    assert.equal(header, null, `truncated TCP header at ${cut} bytes`);
+  }
+});
+
+test('UDP declared length larger than the datagram is rejected', () => {
+  const f = fixture();
+  for (const length of [10, 11, 65535]) {
+    const bytes = Uint8Array.from([0, 1, 0, 53, 0, length, 0, 0, 65]);
+    assert.equal(f.packet.UDPPacketFactory.createUDPHeader(new f.packet.VpnByteReader(bytes)), null);
+  }
+});
+
 test('empty UDP datagrams preserve packet boundaries in the relay queue', () => {
   const f = fixture();
   const { VpnSession, VpnProtocol } = f.load('VpnSession');
@@ -152,4 +173,158 @@ test('TCP options validate lengths, skip extensions, and stop at END before padd
   assert.ok(header);
   assert.equal(header.maxSegmentSize, 1460);
   assert.ok(parse([0,30,0,0]), 'bytes after END are not parsed as options');
+});
+
+function v6Packet(next, payload, declaredLength) {
+  const bytes = new Uint8Array(40 + payload.length);
+  bytes[0] = 0x60;
+  const length = declaredLength === undefined ? payload.length : declaredLength;
+  bytes[4] = (length >>> 8) & 0xff;
+  bytes[5] = length & 0xff;
+  bytes[6] = next;
+  bytes[7] = 64;
+  for (let i = 0; i < 16; i += 1) {
+    bytes[8 + i] = i + 1;
+    bytes[24 + i] = 0xf0 + i;
+  }
+  bytes.set(payload, 40);
+  return bytes;
+}
+
+test('IPv6 extension chains validate bounds and never become TCP headers', () => {
+  const f = fixture();
+  const icmp = f.packet.ICMPPacketFactory;
+  const hbh = Uint8Array.from([59, 0, 0, 0, 0, 0, 0, 0]);
+  const routing = Uint8Array.from([59, 0, 0, 0, 0, 0, 0, 0]);
+  const dest = Uint8Array.from([6, 0, 0, 0, 0, 0, 0, 0]);
+  const fragment = Uint8Array.from([59, 0, 0, 0, 0, 0, 0, 0]);
+  const ah = Uint8Array.from([59, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(icmp.v6ChainStatus(v6Packet(0, hbh)), 0, 'hop-by-hop');
+  assert.equal(icmp.v6ChainStatus(v6Packet(43, routing)), 0, 'routing');
+  assert.equal(icmp.v6ChainStatus(v6Packet(60, dest)), 0, 'destination');
+  assert.equal(icmp.v6ChainStatus(v6Packet(44, fragment)), 0, 'fragment header');
+  assert.equal(icmp.v6ChainStatus(v6Packet(51, ah)), 0, 'authentication header');
+  assert.equal(icmp.v6ChainStatus(v6Packet(59, new Uint8Array(0))), 0, 'no next header');
+  assert.equal(icmp.v6ChainStatus(v6Packet(50, new Uint8Array(24))), 0, 'ESP stops before opaque payload');
+
+  const chain = new Uint8Array(hbh.length + routing.length + dest.length);
+  chain.set([43, 0, 0, 0, 0, 0, 0, 0], 0);
+  chain.set([60, 0, 0, 0, 0, 0, 0, 0], 8);
+  chain.set(dest, 16);
+  assert.equal(icmp.v6ChainStatus(v6Packet(0, chain)), 0, 'nested chain');
+
+  for (const bytes of [
+    new Uint8Array(0),
+    v6Packet(6, new Uint8Array(0)).slice(0, 39),
+    v6Packet(6, new Uint8Array(0), 1),
+    v6Packet(0, new Uint8Array([59])),
+    v6Packet(0, new Uint8Array([59, 0, 0, 0, 0, 0, 0])),
+    v6Packet(44, new Uint8Array([59, 0, 0, 0, 0, 0, 0])),
+    v6Packet(51, new Uint8Array([59, 1, 0, 0])),
+    v6Packet(43, Uint8Array.from([59, 255, 0, 0, 0, 0, 0, 0])),
+    v6Packet(44, Uint8Array.from([59, 0, 0, 2, 0, 0, 0, 0])),
+  ]) {
+    assert.equal(icmp.v6ChainStatus(bytes), 1, 'malformed/truncated chain rejected');
+    assert.equal(icmp.createV6Unreachable(bytes), null,
+      'malformed packet does not generate an ICMPv6 reply');
+  }
+
+  const deep = new Uint8Array(17 * 8);
+  for (let i = 0; i < 17; i += 1) {
+    deep[i * 8] = i === 16 ? 59 : 0;
+    deep[i * 8 + 1] = 0;
+  }
+  assert.equal(icmp.v6ChainStatus(v6Packet(0, deep)), 1, 'chain depth bounded');
+});
+
+test('IPv6 fragments are counted and dropped without reassembly or a reply', () => {
+  const f = fixture();
+  const icmp = f.packet.ICMPPacketFactory;
+  const base = [59, 0, 0, 0, 0, 0, 0, 0];
+  for (const flags of [0x0001, 0x0008, 0x1238]) {
+    const fragment = Uint8Array.from(base);
+    fragment[2] = (flags >>> 8) & 0xff;
+    fragment[3] = flags & 0xff;
+    const packet = v6Packet(44, fragment);
+    assert.equal(icmp.isV6Fragment(packet), true);
+    const before = f.packets.length;
+    assert.doesNotThrow(() => f.tunnel.handlePacket(packet));
+    assert.equal(f.packets.length, before, 'fragment produces no packet or session');
+  }
+  const whole = v6Packet(59, new Uint8Array(0));
+  assert.equal(icmp.isV6Fragment(whole), false);
+  const reply = icmp.createV6Unreachable(whole);
+  assert.ok(reply && (reply[0] >>> 4) === 6, 'valid unsupported v6 packet can be rejected');
+});
+
+function clientHello(host, options = {}) {
+  const hostBytes = Buffer.from(host, 'ascii');
+  const sniName = Buffer.alloc(3 + hostBytes.length);
+  sniName[0] = 0;
+  sniName.writeUInt16BE(hostBytes.length, 1);
+  hostBytes.copy(sniName, 3);
+  const list = Buffer.alloc(2 + sniName.length);
+  list.writeUInt16BE(sniName.length + (options.listDelta || 0), 0);
+  sniName.copy(list, 2);
+  const extension = Buffer.alloc(4 + list.length);
+  extension.writeUInt16BE(0, 0);
+  extension.writeUInt16BE(list.length + (options.extensionDelta || 0), 2);
+  list.copy(extension, 4);
+  const extensionsLength = Buffer.alloc(2);
+  extensionsLength.writeUInt16BE(extension.length, 0);
+  const body = Buffer.concat([
+    Buffer.from([0x03, 0x03]), Buffer.alloc(32, 7),
+    Buffer.from([0]), Buffer.from([0, 2, 0x13, 0x01]),
+    Buffer.from([1, 0]), extensionsLength, extension,
+  ]);
+  if (options.invalidHost) {
+    const at = body.indexOf(hostBytes);
+    if (at >= 0) body[at] = 0x01;
+  }
+  const handshake = Buffer.alloc(4 + body.length);
+  handshake[0] = 1;
+  handshake[1] = (body.length >>> 16) & 0xff;
+  handshake[2] = (body.length >>> 8) & 0xff;
+  handshake[3] = body.length & 0xff;
+  body.copy(handshake, 4);
+  const record = Buffer.alloc(5 + handshake.length);
+  record[0] = 0x16;
+  record[1] = 0x03;
+  record[2] = 0x01;
+  record.writeUInt16BE(handshake.length, 3);
+  handshake.copy(record, 5);
+  return record;
+}
+
+test('TLS ClientHello SNI parser accepts valid host and rejects malformed records', () => {
+  const f = fixture();
+  const { VpnHost } = f.load('VpnHost');
+  const valid = clientHello('api.example.test');
+  assert.equal(VpnHost.read(valid).host, 'api.example.test');
+  assert.equal(VpnHost.read(clientHello('')).host, '');
+  assert.equal(VpnHost.read(clientHello('bad', { invalidHost: true })).host, '');
+  assert.equal(VpnHost.read(clientHello('bad', { listDelta: 1 })).host, '');
+  assert.equal(VpnHost.read(clientHello('bad', { extensionDelta: 1 })).host, '');
+
+  for (let cut = 0; cut < valid.length; cut += 1) {
+    const prefix = valid.subarray(0, cut);
+    let result = null;
+    assert.doesNotThrow(() => { result = VpnHost.read(prefix); },
+      `ClientHello prefix ${cut} must not throw`);
+    assert.equal(result.host, '', `incomplete ClientHello ${cut} has no host`);
+  }
+  const badVersion = Buffer.from(valid);
+  badVersion[1] = 0x02;
+  assert.equal(VpnHost.read(badVersion).host, '');
+  const zeroLength = Buffer.from(valid);
+  zeroLength.writeUInt16BE(0, 3);
+  assert.equal(VpnHost.read(zeroLength).host, '');
+  const oversizedRecord = Buffer.from(valid);
+  oversizedRecord.writeUInt16BE(16385, 3);
+  assert.equal(VpnHost.read(oversizedRecord).host, '');
+  const declaredBeyondInput = Buffer.from(valid);
+  declaredBeyondInput.writeUInt16BE(valid.length, 3);
+  const pending = VpnHost.read(declaredBeyondInput);
+  assert.equal(pending.host, '');
+  assert.equal(pending.incomplete, true);
 });

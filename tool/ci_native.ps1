@@ -2,11 +2,41 @@ param(
   [string]$SdkRoot = $env:DEVECO_SDK_HOME,
   [switch]$HostOnly,
   [switch]$Perf,
-  [switch]$PerfCheck
+  [switch]$PerfCheck,
+  # Skip the isolated API 20 downlevel-compatibility package only for local
+  # debugging; release evidence must keep this gate enabled. API 26 remains
+  # the compile/target baseline and API 27+ requires forward adaptation.
+  [switch]$SkipCompatBuild,
+  # Local exploration only. Release evidence must use the recorded SDK.
+  [switch]$AllowSdkMismatch
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
+$ciStarted = [Diagnostics.Stopwatch]::StartNew()
+if (-not $env:CTEST_PARALLEL_LEVEL -and -not $env:AQUASCOPE_CTEST_JOBS) {
+  $env:CTEST_PARALLEL_LEVEL = '4'
+}
+if ($env:AQUASCOPE_CTEST_JOBS -match '^\d+$' -and [int]$env:AQUASCOPE_CTEST_JOBS -gt 0) {
+  $env:CTEST_PARALLEL_LEVEL = $env:AQUASCOPE_CTEST_JOBS
+}
+$stageTimings = [System.Collections.Generic.List[object]]::new()
+$stageWatch = [Diagnostics.Stopwatch]::new()
+$stageName = ''
+function Start-CiStage([string]$Name) {
+  $script:stageName = $Name
+  $script:stageWatch.Restart()
+}
+function Stop-CiStage() {
+  if ($script:stageName.Length -eq 0) { return }
+  $script:stageWatch.Stop()
+  $script:stageTimings.Add([pscustomobject]@{
+    stage = $script:stageName
+    seconds = [math]::Round($script:stageWatch.Elapsed.TotalSeconds, 2)
+  })
+  Write-Output ("CI_STAGE {0} {1:N2}s" -f $script:stageName, $script:stageWatch.Elapsed.TotalSeconds)
+  $script:stageName = ''
+}
 
 function Invoke-Checked([string]$Program, [string[]]$Arguments) {
   # Python and node write progress and warnings to stderr. Windows PowerShell
@@ -22,14 +52,26 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "Native check failed: $Program $($Arguments -join ' ')" }
 }
 
+Start-CiStage 'contracts'
 Invoke-Checked python @('tool/contract_extract.py', '--check')
 Invoke-Checked python @('tool/storage_inventory.py', '--check')
 Invoke-Checked python @('tool/check_native_only.py')
 # Vendored dependencies must keep their provenance, pins and license material,
 # and the build files must not grow an unpinned network fetch.
-Invoke-Checked python @('tool/deps_inventory.py', '--check')
+$dependencyArgs = @('tool/deps_inventory.py', '--check')
+if ($SdkRoot) {
+  # Pass the resolved root explicitly: CI may call this script with -SdkRoot
+  # without exporting DEVECO_SDK_HOME to the child process.
+  $dependencyArgs += @('--sdk-root', $SdkRoot)
+  if ($AllowSdkMismatch) { $dependencyArgs += '--allow-sdk-mismatch' }
+}
+Invoke-Checked python $dependencyArgs
+Stop-CiStage
+Start-CiStage 'native-host'
 & "$PSScriptRoot/build_ohos_native.ps1" -Mode Host
 if ($LASTEXITCODE -ne 0) { throw 'Native host build/tests failed' }
+Stop-CiStage
+Start-CiStage 'arkts-node'
 # Every top-level ArkTS test is part of the gate. Discovering them instead of
 # listing them keeps new suites from silently dropping out of CI. Obsolete
 # Flutter-era suites live in test/legacy and are intentionally not run.
@@ -37,15 +79,32 @@ $nodeTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'test') -Filter '
   Sort-Object Name | ForEach-Object { "test/$($_.Name)" })
 if ($nodeTests.Count -eq 0) { throw 'No ArkTS test files were found' }
 Invoke-Checked node (@('--test') + $nodeTests)
+Stop-CiStage
+Start-CiStage 'shadow-and-entry'
 # Host binaries require the same compiler runtime as the CMake build process.
 $compilerBin = 'C:/msys64/ucrt64/bin'
 if (Test-Path -LiteralPath $compilerBin) { $env:PATH = "$compilerBin;$env:PATH" }
 Invoke-Checked python @('tool/shadow_compare.py')
 & "$PSScriptRoot/check_ohos_entry.ps1" -Module ohos/entry
 if ($LASTEXITCODE -ne 0) { throw 'Native entry check failed' }
+Stop-CiStage
 if (-not $HostOnly) {
+  Start-CiStage 'harmony-packages'
   $previousHap = $env:AQUASCOPE_TEST_HAP
   try {
+    if (-not $SkipCompatBuild) {
+      $opensslRoot = Join-Path $repoRoot 'build/openssl-src/openssl-openssl-3.0.15'
+      if (-not (Test-Path (Join-Path $opensslRoot 'libssl.a')) -or
+        -not (Test-Path (Join-Path $opensslRoot 'libcrypto.a'))) {
+        & "$PSScriptRoot/build_openssl_ohos.ps1" -SdkRoot $SdkRoot
+        if ($LASTEXITCODE -ne 0) { throw 'OpenSSL OHOS dependency build failed' }
+      }
+      & "$PSScriptRoot/build_sdk_compat.ps1" -Api 20 -SdkRoot $SdkRoot -Configuration Debug
+      if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS 6.0 / API 20 compatibility build failed' }
+      $compatHap = Join-Path $repoRoot 'build/sdk-compat/artifacts/Aquascope-api20-debug-unsigned.hap'
+      $env:AQUASCOPE_TEST_HAP = $compatHap
+      Invoke-Checked python @('test/ohos_native_build_test.py')
+    }
     foreach ($configuration in @('Debug', 'Release')) {
       & "$PSScriptRoot/build_ohos_native.ps1" -Mode FullHap -SdkRoot $SdkRoot -Configuration $configuration
       if ($LASTEXITCODE -ne 0) { throw "$configuration HAP failed" }
@@ -54,26 +113,50 @@ if (-not $HostOnly) {
       if (-not $hap) { throw 'Native delivery artifact missing' }
       $env:AQUASCOPE_TEST_HAP = $hap.FullName
       Invoke-Checked python @('test/ohos_native_build_test.py')
+      # Non-blocking evidence: hashes are expected to change with timestamps,
+      # signing and linker order, so they are never compared to a baseline.
+      $previous = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        & python tool/artifact_hashes.py --configuration $configuration --sdk-root $SdkRoot
+        if ($LASTEXITCODE -ne 0) {
+          Write-Warning "Artifact fingerprint collection failed for $configuration (non-blocking)"
+        }
+      } finally { $ErrorActionPreference = $previous }
     }
   } finally { $env:AQUASCOPE_TEST_HAP = $previousHap }
+  Stop-CiStage
 }
 Write-Output 'Native build and regression checks completed. Evaluating functional completeness.'
+Start-CiStage 'audit'
 Invoke-Checked python @('tool/audit_coverage.py')
+Stop-CiStage
 
 # Performance stays an independent, non-blocking stage unless -PerfCheck is
 # explicit. The first baseline is recorded, never silently retuned.
 if ($Perf -or $PerfCheck) {
-  $perf = @('tool/bench_native.py', '--suite', 'p2', '--iterations', '3',
-            '--out', 'build/perf/ci/host-p2.json')
-  if ($PerfCheck) { $perf += '--check' }
+  Start-CiStage 'performance'
   $previous = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  try { & python @perf } finally { $ErrorActionPreference = $previous }
-  $perfCode = $LASTEXITCODE
+  $perfCode = 0
+  try {
+    foreach ($suite in @('p2', 'p3', 'p3x')) {
+      $perf = @('tool/bench_native.py', '--suite', $suite, '--iterations', '3',
+                '--out', "build/perf/ci/host-$suite.json")
+      if ($PerfCheck) { $perf += '--check' }
+      & python @perf
+      if ($LASTEXITCODE -ne 0 -and $perfCode -eq 0) { $perfCode = $LASTEXITCODE }
+    }
+  } finally { $ErrorActionPreference = $previous }
   if ($PerfCheck -and $perfCode -ne 0) {
     throw 'Performance baseline check failed'
   }
   if (-not $PerfCheck -and $perfCode -ne 0) {
     Write-Warning 'Performance benchmark failed (non-blocking; rerun with -PerfCheck to gate)'
   }
+  Stop-CiStage
 }
+$ciStarted.Stop()
+$slowest = $stageTimings | Sort-Object seconds -Descending | Select-Object -First 5
+Write-Output ("CI_TOTAL {0:N2}s" -f $ciStarted.Elapsed.TotalSeconds)
+$slowest | Format-Table -AutoSize | Out-String -Width 200 | Write-Output

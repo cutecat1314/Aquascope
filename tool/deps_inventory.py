@@ -14,6 +14,7 @@ Run with --json for machine-readable output, --check for the gate.
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -236,7 +237,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--sdk-root', default='',
+                        help='when set with --check, assert the installed SDK '
+                             'matches the recorded API 26 Beta1 versions')
+    parser.add_argument('--allow-sdk-mismatch', action='store_true')
     args = parser.parse_args()
+    sdk_root = args.sdk_root or os.environ.get('DEVECO_SDK_HOME', '')
+    if args.check and sdk_root:
+        checker = Path(__file__).with_name('sdk_version_check.py')
+        command = [sys.executable, str(checker), '--sdk-root', sdk_root]
+        if args.allow_sdk_mismatch:
+            command.append('--allow-mismatch')
+        result = subprocess.run(command, cwd=ROOT)
+        if result.returncode != 0:
+            raise SystemExit(result.returncode)
     if args.check:
         errors = check()
         for error in errors:

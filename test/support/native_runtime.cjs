@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
 const propertiesPath = path.join(root, 'ohos/local.properties');
-const properties = fs.existsSync(propertiesPath) ? fs.readFileSync(propertiesPath, 'utf8') : '';
+// CI supplies the SDK explicitly; never read local.properties in that case.
+const properties = !process.env.DEVECO_SDK_HOME && fs.existsSync(propertiesPath)
+  ? fs.readFileSync(propertiesPath, 'utf8') : '';
 const sdk = process.env.DEVECO_SDK_HOME || properties.match(/^hwsdk.dir=(.+)$/m)?.[1].trim().replace(/\\\\/g, '\\');
 if (!sdk) throw new Error('Set DEVECO_SDK_HOME to run ArkTS SDK tests');
 const ts = require(require.resolve('typescript', {

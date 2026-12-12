@@ -2,6 +2,9 @@
   [string]$Version = "3.0.15",
   [string]$SdkRoot = $env:DEVECO_SDK_HOME,
   [string]$WorkDir = "build/openssl-src",
+  [string]$CacheDir = "build/deps-cache",
+  [switch]$AllowDownload,
+  [switch]$PrepareOnly,
   [switch]$Verify
 )
 
@@ -73,7 +76,18 @@ if ($Verify) {
 }
 
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
+if (-not [System.IO.Path]::IsPathRooted($CacheDir)) {
+  $CacheDir = Join-Path $repoRoot $CacheDir
+}
+$cachedArchive = Join-Path $CacheDir "openssl-$Version.tar.gz"
+if (-not (Test-Path $archive) -and (Test-Path $cachedArchive)) {
+  Copy-Item -LiteralPath $cachedArchive -Destination $archive -Force
+  Write-Output "Using cached OpenSSL archive: $cachedArchive"
+}
 if (-not (Test-Path $archive)) {
+  if (-not $AllowDownload) {
+    throw "OpenSSL archive missing. Offline build requires $cachedArchive with SHA-256 $expectedSha256 (or pass -AllowDownload once to fetch it)."
+  }
   $url = "https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/openssl-$Version"
   # Windows PowerShell 5.1 aliases `curl` to Invoke-WebRequest, which rejects curl flags.
   # Resolve the native binary explicitly so the download works under both pwsh and 5.1.
@@ -89,10 +103,19 @@ $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
 if ($hash -ne $expectedSha256) {
   throw "OpenSSL archive hash mismatch: $hash"
 }
+if (-not (Test-Path $cachedArchive)) {
+  New-Item -ItemType Directory -Force $CacheDir | Out-Null
+  Copy-Item -LiteralPath $archive -Destination $cachedArchive -Force
+  Write-Output "Cached verified OpenSSL archive: $cachedArchive"
+}
 
 if (-not (Test-Path $sourceDir)) {
   & tar xzf "$($archive.Replace('\','/'))" --force-local -C "$($WorkDir.Replace('\','/'))"
   if ($LASTEXITCODE -ne 0) { throw "OpenSSL extract failed" }
+}
+if ($PrepareOnly) {
+  Write-Output "OpenSSL archive verified and source prepared: $sourceDir"
+  exit 0
 }
 
 Push-Location $sourceDir

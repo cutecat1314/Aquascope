@@ -63,6 +63,30 @@ class NativeOnlyTest(unittest.TestCase):
         (root / 'contracts/test.json').write_text(json.dumps({'prefix': 'flutter.'}))
         self.assertEqual(check_native_only.check(root), [])
 
+    def test_self_hosted_gate_preserves_runner_local_signing_files(self):
+        text = (ROOT / '.github/workflows/native-gate.yml').read_text(
+            encoding='utf-8')
+        for token in (
+            'runs-on: [self-hosted, windows, x64, aquascope]',
+            'shell: powershell',
+            'clean: false',
+            'github.event.pull_request.head.repo.full_name == github.repository',
+            "if: always()",
+            "uses: actions/upload-artifact@v4",
+            "'ctest'",
+            'sys.version_info.minor',
+            'ohos/build-profile.json5',
+            'tool/ci_native.ps1',
+        ):
+            self.assertIn(token, text)
+        run_gate = text.split('- name: Run full gate', 1)[1].split(
+            '- name: Collect evidence', 1)[0]
+        self.assertNotIn('continue-on-error', run_gate)
+        # The release workflow is intentionally outside this CI change.
+        self.assertNotEqual(
+            (ROOT / '.github/workflows/publish-unsigned.yml').read_text(
+                encoding='utf-8'), '')
+
 
 if __name__ == '__main__':
     unittest.main()
