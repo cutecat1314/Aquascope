@@ -2,7 +2,7 @@
 
 [中文](README_CN.md) · [Build and verification](README_OHOS.md) · [Project structure](docs/project-structure.md) · [Documentation](docs/README.md)
 
-Aquascope (Chinese name: 观澜) is an independent HarmonyOS application built with ArkTS/ArkUI and C/C++. Its original cross-platform source trees and toolchain are no longer part of this checkout.
+Aquascope (Chinese name: 观澜) is an independent HarmonyOS application built with ArkTS/ArkUI and C/C++. **API 26 is the compile/target/acceptance baseline; API 20–25 (HarmonyOS 6.0+) are the downlevel compatibility range; API 27+ is the forward-adaptation range and requires separate SDK/device verification.** The release gate also builds an API 20 compatibility HAP. Its original cross-platform source trees and toolchain are no longer part of this checkout.
 
 The application provides native capture views, request inspection, traffic rules, tools, certificate management, history and MCP integration. Implementation and device acceptance are tracked separately; a successful build does not establish complete device or protocol acceptance.
 

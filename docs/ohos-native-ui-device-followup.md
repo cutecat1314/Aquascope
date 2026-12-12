@@ -45,3 +45,24 @@
 - 功能门禁 blocking=0、contract_mismatch=0、integration_errors=0；23 个 UI 方法、42 个功能、13 个操作及 43 个 MCP 工具保持不变。
 
 未把全量 HTTPS/浏览器 TUN、长期后台稳定性、全部高级工具、主题切换、字体放大和剩余 11 项设备验收统一标记完成。
+
+## R4 状态（2026-12-11）
+
+`hdc list targets` 为空，本轮没有新增设备截图/录屏，因此字体缩放、暗色、横竖屏/分屏、2000+ 长列表 A/B、键盘避让与系统保存面板仍为 **blocked: no device**，上面的历史 21 项通过不覆盖这些维度。完整矩阵、API 26 长列表配置、证据命名与回滚要求见 [R4 实机 UI 执行单](ohos-native-form-coverage.md#r4-实机-ui-执行单2026-12-11blocked-no-device)；设备授权与 11 项功能验收见[设备矩阵](ohos-device-acceptance-matrix.md)。本轮未修改 UI 或标签期望，审计 `unverified=11` 不变。
+
+## R4 后续 UI 收口（2026-12-12，本地完成、设备未验证）
+
+> 版本边界：API 26 是基线；这些 UI 改动在 API 20–25 属于向下兼容验证范围，在 API 27+ 属于向上适配复核范围。编译通过不代表各版本设备上的视觉、键盘、字体和列表行为已经验收。
+
+本轮按“保持现有设计系统、先结构与可访问性”的原则完成：
+
+- 抓包页搜索范围、匹配模式与最近/域名分段统一为 `NativeSegmentButton`，通过 `@Prop` 驱动高亮及 `accessibilitySelected`；底部导航同步选中语义。
+- 新增 `NativeEmptyState`，历史、收藏、暂停、重放、规则、工具箱在空列表时显示说明和可执行的恢复动作；抓包空态增加启动或全部记录入口，筛选无结果可一键重置。
+- 请求行朗读补充状态、时间、大小、耗时及长按提示；主要头部操作、表单增删/排序、规则操作和工具操作的触控高度提升至 44vp。
+- 浅色 `native_muted`、成功、代码语法色在静态 surface/track/tint 上至少 4.5:1；派生 accent 同时校验 track 与其自身 10% 混合底色（亮/暗两套均至少 4.5:1），用户保存的 accent 原值不变。暗色静态资源保持原值。
+- 根页面使用 `KeyboardAvoidMode.RESIZE_WITH_CARET`，列表/表单继续自行滚动；实际焦点跟随和键盘回弹仍需设备确认。
+- 快照行增加逐字段等价判断。只有新增、删除、顺序或请求字段变化才重新发布 `nativeUiItems`，避免 500ms 空闲快照触发过滤及 `LazyForEach` 全量重载；选中行对象仍原地更新。
+
+验证：`build/ci-r4-ui-final2.log` 与 `build/ci-r4-ui-final2.exit.txt` 为 `CI_EXIT=0`，CTest 64/64、Node 165/165，Debug/Release HAP 均通过；审计仍为 `blocking=0`、`unverified=11`、`stable_error=53`、`runtime_error=46`。`ohos_native_ui_labels_test.cjs` 为 11/11，新增空态/语义/键盘及三语资源检查；`ohos_native_backend_ui_test.cjs` 新增相同快照不重复发布和重排必达断言。
+
+设备复核：2026-12-12 `hdc list targets=[Empty]`，`tool/device_acceptance.py --dry-run` 退出 2、`{"blocked":11}`，报告位于 `build/device-test/2026-12-12/acceptance-044933.json`。因此上述改动只证明编译、资源、状态契约与主机行为，不证明实机视觉、帧率、触感、键盘或保存面板；`unverified` 未减少。

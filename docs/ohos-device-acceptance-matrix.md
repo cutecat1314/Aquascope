@@ -138,3 +138,49 @@ python tool/device_acceptance.py --hdc <hdc> --device <target> --manual build/de
 
 - 这些条目在获得设备证据前保持 `unverified`；本工具不会把 `blocked`、主机测试或 HAP 构建结果写入通过。
 - 通过证据应保留在 `build/device-test/`（已忽略），只提交状态、计数、哈希与步骤说明。
+
+## R4 执行单：无设备阻塞与解锁步骤（2026-12-11）
+
+> **当前版本策略（2026-12-12 更新）**：**API 26 是编译、目标和验收基线；API 20–25 是向下兼容范围，最低 HarmonyOS 6.0 / API 20；API 27+ 是向上适配范围。** API 20/21/22 已完成完整 native HAP 编译和 ArkTS 高版本警告检查，但没有对应旧 SDK/真机运行证据。以下“API 26 才继续”是 R4 当时的历史执行条件，不再是新的版本门槛。API 20–25 设备可按本矩阵验收，结果必须按实际 API 单独记录，不能沿用 API 26 的通过结论；API 27+ 设备还需先完成对应 SDK 的适配与行为评审。
+
+**状态：`blocked: no authorized device`。** 实测 `<SDK>/default/openharmony/toolchains/hdc.exe list targets` 输出 `[Empty]`（退出码 0 不代表有设备）；`python tool/device_acceptance.py --dry-run` 退出 2，报告 `{"blocked": 11}`，最新 JSON 在 `build/device-test/2026-12-11/`。没有安装 APK/HAP、没有操作 VPN、CA 或设备数据；审计 `unverified=11` 不变。
+
+### 需要用户提供/授权
+
+1. 一台 API 26（`minAPIVersion=260001026`；当时低于 26 直接 blocked）的 HarmonyOS 设备、可用 USB 线与开发者模式/USB 调试授权。
+2. 明确允许安装测试 HAP、创建/停止 VPN、安装并信任**测试 CA**、建立 hdc 端口转发；5.16 还需要可恢复的旧数据副本与覆盖安装许可。
+3. 测试期间保持解锁、不休眠；5.6 需要允许 VPN 后台运行至少 10 分钟并观察系统取消。
+
+### 解锁后的固定顺序与命令
+
+当前解锁设备可以是 API 20–24 或 26；必须按设备实际 API 选择对应 HAP，不得再沿用“低于 26 全部 blocked”的旧条件。API 25/27+ 没有已验证映射或适配结论，单独标记。先把实际 `hdc`、target、型号、系统版本、API 写入 `build/device-test/preflight-r4.json`（脱敏，不含 token/证书/正文）：
+
+```powershell
+$hdc = 'D:\Appdata\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
+& $hdc list targets
+& $hdc -t <target> shell param get const.product.model
+& $hdc -t <target> shell param get const.ohos.apiversion
+# 只有 target 非空且 API 属于已验证范围才继续；否则对应项保持 blocked。
+python tool/device_acceptance.py --hdc $hdc --device <target> `
+  --manual build/device-test/manual-r4.json
+
+# 安装与日志示例；HAP 必须与设备 API、构建哈希匹配。
+& $hdc -t <target> install -r <signed.hap>
+& $hdc -t <target> shell hilog -r
+# 复现后导出到 build/device-test/<case>-hilog.txt，再脱敏掉正文、Cookie、token、证书与地址。
+& $hdc -t <target> shell hilog -x > build/device-test/<case>-hilog.txt
+```
+
+按依赖顺序执行：5.1 → 5.3 → 5.2 → 5.4 → 5.5 → 5.6 → 5.7 → 5.10 → 5.13 → 5.14 → 5.16。某项前置不满足记 `blocked` 并跳到下一项；环境问题（弹窗未完成、休眠、断连）记 `inconclusive`，产品错误记 `fail`，不得用重跑掩盖不稳定。
+
+每项证据必须含：case id、时间戳、构建提交与 HAP SHA-256、前置条件、执行命令/人工步骤、期望、实际、判定、日志/截图/录屏相对路径、脱敏说明。截图命名 `5.x-<step>-<timestamp>.png`；录屏同理。`build/device-test/` 已忽略，只把报告 JSON 的哈希与判定摘要写入 `review.md`。
+
+### API 26 观测点与回滚
+
+- 5.1：`createVpnObserver().onAuthorizationResult` 区分“用户拒绝授权”和真正启动失败；拒绝记 inconclusive/用户决定，不记产品 fail。快速重启后确认旧 tun fd/session 不串流。另需回归 2026-12-12 的 `THREAD_BLOCK_6S`：隧道建立后保持前台并触发空闲 GC（切换页面、输入、等待），连续启停 ≥5 次，确认 `hilog` 中 `NETMANAGER_EXT: finalize VpnObserver` 不再出现在主线程、无 `THREAD_BLOCK_3S/6S`，且每次会话复用同一观察者；出现任一卡死记 fail 并附 `appfreeze` 报告。
+- 5.2/5.6：验收人员可使用设备系统已有的网络诊断工具辅助确认流量接管与恢复；本轮没有在应用内新增 `getSystemNetPortStates()`、`queryTraceRoute()` 页面或调用，不将其记为已适配功能。
+- 5.4/5.7：优先 `@ohos.UiTest` 的笔/键/速度参数和显式等待，不用固定 sleep 猜状态。
+- 5.10：验证系统保存面板保存与取消；取消不得显示成功或留下暂存文件。
+- 5.16：只在数据副本上覆盖安装；失败时按备份恢复，不删除用户数据。
+
+**审计边界**：即使设备证据通过，也不得手改 `tool/audit_coverage.py` 或 `unverified`；先在 `review.md` 记录“该项已验收”，等代码/审计映射同步后由工具更新。当前 11 项全部 blocked，不是 pass。

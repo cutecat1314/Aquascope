@@ -1,0 +1,143 @@
+# API 兼容性分析（API 20–26）
+
+本文回答一个问题：**当前源码在 API 20（HarmonyOS 6.0.0，`minAPIVersion=60000020`）到 API 26 之间，哪些地方真正依赖了高于下限的系统 API，这些依赖是否安全。**
+
+结论分三层：静态声明层（`@since`）、构建层（低 `compatibleSdkVersion` 编译）、运行层（源码守卫）。三者不能互相替代——构建通过不等于运行时可用，静态无告警也不等于没有高版本调用（见第 5 节）。
+
+## 1. 结论摘要
+
+1. **85 个 `.ets` 文件、51 个具名导入 + 7 个命名空间导入中，只有 4 处引用高于 API 20 的 API，且全部有守卫或结构性约束**，没有发现未守卫的高版本调用。
+2. 4 处全部集中在 VPN 相关代码：`vpnExtension.createVpnObserver`（`@since 26.0.0`）、`VpnObserver.onAuthorizationResult` / `offAuthorizationResult`（`26.0.0`）、`VpnConnection.protectProcessNet`（`@since 22`）。
+3. **API 20–24 五个级别的兼容包在本次源码上全部重新构建成功**：`warnings=0`、`minAPIVersion` 依次为 `60000020/60001021/60002022/60100023/60101024`、`targetAPIVersion` 保持 `260001026`、原生库 4 个。
+4. ArkTS 编译器的高版本告警是有效的（API 12 构建实测能报出 `since 13/14`），但它**看不见**动态 `import()` 和"先 cast 成本地 interface 再调用"这两种写法，而这正是本项目 4 处高版本 API 的写法。
+5. 原生侧 N-API 只用到 NAPI 1–3 的函数（API 9 起可用），但 NDK sysroot 是 API 26 的，**旧系统上的 libc/libc++ 符号可用性仍未证明**；HMS kit（ScanKit/ShareKit）的可用性取决于 HMS Core，不等价于 API 级别。
+
+## 2. 判定口径
+
+| 项 | 值 | 依据 |
+| --- | --- | --- |
+| 编译/目标基线 | API 26 / `26.0.1.120`（Beta1） | `tool/sdk_version_check.py` 读取 `ets/oh-uni-package.json`，exit 0 |
+| 最低兼容 | API 20 / `60000020`（HarmonyOS 6.0.0） | 签名包与兼容包的 `module.json` |
+| 向下范围 | API 20–25；API 25 无官方版本映射，不做猜测 | `tool/build_sdk_compat.ps1` |
+| 向上范围 | API 27+ 需独立 SDK 与设备验证，不从"高于 26"推导兼容 | `AGENTS.md` 版本策略 |
+| 兼容包性质 | 用 API 26 编译器降低 `compatibleSdkVersion` 构建，**不是**用旧 SDK 编译 | 脚本头部说明 |
+
+## 3. 方法与工具
+
+新增 `tool/api_compat_scan.py`（只读，不改源码）：
+
+```bash
+python tool/api_compat_scan.py --sdk-root "$DEVECO_SDK_HOME" --min-api 20
+python tool/api_compat_scan.py --sdk-root "$DEVECO_SDK_HOME" --min-api 20 --json > build/api-compat-scan.json
+```
+
+它做三件事：
+
+1. 索引 SDK `.d.ts` 的 `@since`（`openharmony/ets` 与 `hms/ets` 下的 `api/`、`component/`、`arkts/`），按"顶层声明"和"容器成员"两级记录。
+2. 解析源码导入：`@kit.*` 通过 kit 文件里的 `export {...} from` / `import {...} from` / 默认导入三种写法还原到真实模块；同时支持动态 `import('@ohos.x')`。
+3. 三类匹配：具名导入符号本身的 `@since`、命名空间成员调用（`ns.member(`）、ArkUI 全局枚举（`Enum.MEMBER`，要求枚举名与成员所属容器一致，避免同名误报）。
+
+判定为 `GUARDED` 需在同一文件出现 `typeof X.member === 'function'`、`typeof ... !== 'undefined'` 或 `canIUse(...)`；成员由同文件 `interface` 声明时标为 `STRUCT`（结构化调用，只能由受守卫的工厂产出）。
+
+有 `UNGUARDED` 发现时退出码为 1，其余情况退出 0，可直接用于门禁。这是**静态启发式**：属性访问（`obj.prop`）按接收者类型归属，名字级扫描无法可靠判定，故只对"唯一成员名 + 调用形式"给出候选，其余留给人工复核。
+
+## 4. 结果一：静态扫描
+
+```
+scanned 85 .ets files against API 20
+resolved 43/51 named and 7/7 namespace imports
+```
+
+未解析的 4 个符号是 `UIAbility`(9)、`wantAgent`(9)、`fileIo`(9)、`VpnExtensionAbility`(11)——均为基类/基础命名空间，`@since` 远低于下限，覆盖缺口不会隐藏高版本依赖。
+
+高于 API 20 的引用共 4 处：
+
+| 位置 | API | `@since` | 判定 | 说明 |
+| --- | --- | --- | --- | --- |
+| `vpn/VpnAuthorization.ets:120` | `exports.createVpnObserver()` | 26.0.0 | GUARDED | 动态 `import('@ohos.net.vpnExtension')` + `typeof ... === 'function'`，不可用返回 `null` 走旧超时路径 |
+| `vpn/VpnAuthorization.ets:65` | `observer.onAuthorizationResult` | 26.0.0 | STRUCT | 观察者由上面的工厂产出，本地 `interface` 声明，取不到就不会有实例 |
+| `vpn/VpnAuthorization.ets:76` | `observer.offAuthorizationResult` | 26.0.0 | STRUCT | 同上 |
+| `vpn/VpnTunnel.ets:144` | `protectedConnection.protectProcessNet()` | 22 | GUARDED | `typeof ... !== 'function'` 直接返回；API 20/21 回退到包名过滤自环保护 |
+
+变异验证：把 `VpnTunnel.ets` 中 `typeof protectedConnection.protectProcessNet !== 'function'` 的守卫删掉后，扫描对同一行报 `UNGUARDED` 并返回退出码 1；恢复后回到 `GUARDED` 与 0。说明判定不是恒真。
+
+其余被广泛使用的 API 均在下限内，抽查：`certManager.getCertificateStorePath` 18、`ButtonType.Circle` 7、`LengthMetrics` 12、`OpenMode.READ_WRITE` 9、`ApplicationContext.setFontSizeScale`（`EntryAbility.ets:79`）。API 26 专属的 `LazyForEachMemOptStrategy` / `memoryOptimizationStrategy` 已从列表页移除，当前源码不再出现。
+
+## 5. 结果二：编译器告警的盲区
+
+`tool/build_sdk_compat.ps1` 把 `The 'X' API is supported since SDK version Y.` 视为失败。该检查确实有效——`build/sdk-compat/api12-20261212-052955.log` 在 API 12 下报出了 `since 13`（2 处）、`since 14`（1 处）和 `since 5.1.0`（1 处）。
+
+但 API 20 下为 0 条，而静态扫描找到 4 处 `@since > 20` 的调用。原因是这 4 处都绕开了编译期类型检查：
+
+- `createVpnObserver` 走 `await import('@ohos.net.vpnExtension')`，模块对象先落到本地 `VpnAuthorizationModule` 接口，编译器看到的只是自定义可选属性。
+- `onAuthorizationResult` / `offAuthorizationResult` 的接收者类型是本地 `VpnAuthorizationObserver`。
+- `protectProcessNet` 通过 `conn as ProcessProtectedVpnConnection` 转换后调用。
+
+**所以"`warnings=0`"只能证明"没有静态可见的高版本 API"，不能单独作为兼容性结论**；两者要一起看。这也是保留 `tool/api_compat_scan.py` 的原因。
+
+## 6. 结果三：兼容构建（本次源码，2026-12-12 22:50）
+
+| API | compatibleSdkVersion | minAPIVersion | targetAPIVersion | 高版本告警 | 原生库 | HAP 大小 | HAP SHA-256（前 16 位） |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 | `6.0.0(20)` | 60000020 | 260001026 | 0 | 4 | 15,158,969 | `598c4dda4a5d95e7` |
+| 21 | `6.0.1(21)` | 60001021 | 260001026 | 0 | 4 | 15,158,969 | `25b1ee9e4be47a80` |
+| 22 | `6.0.2(22)` | 60002022 | 260001026 | 0 | 4 | 15,158,969 | `7fe40084cf7e4dd5` |
+| 23 | `6.1.0(23)` | 60100023 | 260001026 | 0 | 4 | 15,158,969 | `fe5dd43721285fe6` |
+| 24 | `6.1.1(24)` | 60101024 | 260001026 | 0 | 4 | 15,180,117 | `7cf297cca4f2ead4` |
+
+证据：`build/sdk-compat/artifacts/api{20..24}-20261212-2250*.json` 与同名 `.log`，HAP 在 `build/sdk-compat/artifacts/`。API 24 包体多出约 21 KB，仅记录现象，未定位到具体差异来源。
+
+API 25 无官方 `6.x(25)` 映射，未构建；API 12/18 属于已废弃的下探范围，不作为产品结论。
+
+## 7. 原生侧
+
+- N-API 只用到 11 个函数：`napi_module_register`、`napi_define_properties`、`napi_create_async_work`、`napi_queue_async_work`、`napi_delete_async_work`、`napi_add_env_cleanup_hook`、`napi_get_cb_info`、`napi_get_value_string_utf8`、`napi_create_string_utf8`、`napi_create_promise`、`napi_resolve_deferred`。按 N-API 版本表均属 NAPI 1–3（API 9 起可用），没有 NAPI 6+ 的接口，`napi_set_instance_data`、`napi_create_ark_runtime` 之类也未使用。
+- 链接 `libace_napi.z.so` + 自建 `fastdev_quickjs_runtime` / `aquascope_zstd` / `aquascope_core`，HAP 内 `libs/` 4 个条目。
+- **未证明的部分**：NDK 使用 SDK 自带的 API 26 sysroot，`.so` 的未定义符号可能引用旧系统没有的 libc/libc++ 符号。要证明需要 API 20 的 sysroot 重新链接并比对 `readelf --dyn-syms`，本机只有一套 NDK，未做。
+
+## 8. HMS kit
+
+`@kit.ScanKit`（`scanBarcode`/`scanCore`/`detectBarcode`）与 `@kit.ShareKit`（`systemShare`）来自 `sdk/default/hms`，不是 OpenHarmony 标准 kit：
+
+- 其 `@since` 采用"HMS 版本(API)"写法，实测 `scanBarcode.startScanForResult` 与 `systemShare.ShareController` 均为 `4.1.0(11)`，API 部分低于 20，满足下限；
+- 但运行时依赖 HMS Core，`compatibleSdkVersion=20` 的构建成功**不代表**无 HMS 的设备上扫码/分享可用。代码里对应路径已有失败分支（`OhosServices.ets`），实际表现需设备验证。
+
+## 9. 已知行为差异（不是编译期能发现的）
+
+| 差异 | 本项目影响 | 处置 |
+| --- | --- | --- |
+| API 20/21 无 `protectProcessNet` | 扩展自身中继流量可能进隧道造成回环 | `typeof` 守卫 + 包名过滤兜底 |
+| API 26 空列表 `onScrollIndex` 报 `-1` | 无影响：全项目未注册 `onScrollIndex`，空态按 `rowCount` 渲染 | 不需要适配 |
+| API 26 移除 `LazyForEach` 第三参数旧写法 | 已移除 `memoryOptimizationStrategy` | 保持通用 `LazyForEach` + 稳定 key |
+| `window.SplitRatioPreference`(26.0.0)、`getMainWindowSnapshot`(21，需系统级权限) | 未使用 | 不引入 |
+| `appMemoryOptimizer` 仅支持 `.so/.hap/.hsp` | 未使用 | 不引入 |
+
+## 10. 未覆盖与未验证
+
+- **API 20–25 真机运行**：本机只有 API 26 设备（`5MT0226331013880`，HarmonyOS 7.0.0.130），兼容包未安装运行，`unverified` 仍为 11 项。
+- 扫描是名字级的：接口属性访问、`this.xxx` 派生属性、第三方 `oh_modules` 未纳入；`oh-package.json5` 无外部依赖，风险主要在前者。
+- 未做 API 27+ 前向适配评估。
+- 未验证 HMS Core 缺失场景下的扫码/分享降级体验。
+
+## 11. 复现
+
+```powershell
+# 1. 版本基线
+python tool/sdk_version_check.py --sdk-root $env:DEVECO_SDK_HOME
+
+# 2. 静态扫描（出现 UNGUARDED 时退出码 1）
+python tool/api_compat_scan.py --sdk-root $env:DEVECO_SDK_HOME --min-api 20
+
+# 3. 逐级兼容构建（每个约 20–40 秒）
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 20
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 21
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 22
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 23
+pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 24
+```
+
+判据：第 2 步只允许出现 `GUARDED` / `STRUCT`（出现 `UNGUARDED` 必须修）；第 3 步必须 `warnings=0` 且 `targetAPIVersion` 保持 `260001026`。
+
+本文只覆盖"API 版本"这一个维度。机型形态、ABI、签名与系统能力见 [安装与运行覆盖](ohos-install-coverage.md)。
+
+本机只有 Windows PowerShell 5.1（无 `pwsh`），且默认执行策略禁止运行脚本；此时把上面的 `pwsh -NoProfile -ExecutionPolicy Bypass -File` 换成 `powershell -NoProfile -ExecutionPolicy Bypass -File`，或先在当前会话执行 `Set-ExecutionPolicy -Scope Process Bypass`（只影响本进程）。
