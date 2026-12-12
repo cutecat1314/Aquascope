@@ -470,3 +470,37 @@ API 24 初次包测试曾因规格把 `6.1.1` 的编码误写为 `60100024` 而�
 - `docs/ohos-install-coverage.md`（新增）、`docs/README.md` 索引、`docs/ohos-api-compatibility.md` 交叉引用。
 - `tool/hap_install_profile.py`、`tool/syscap_audit.py`（新增，只读）。
 - `build/syscap-audit.txt` / `build/syscap-audit.json`（本次审计快照）。
+
+---
+
+# 提交与 1.0.1 发布（2026-12-12，只追加）
+
+工作区 133 项改动（111 修改 + 22 新增）按逻辑分组提交并推送，随后构建 Release 包并发布未签名 HAP。
+
+## 提交
+
+| 提交 | 范围 |
+| --- | --- |
+| `128bd8d` feat(native) | 46 个原生文件：解析/HPACK/流/SSE/导出/索引/MCP 并发/配置保存，含 CTest |
+| `b41909b` feat(ohos) | ArkTS/资源/CPP：VPN 观察者进程级保留、高版本 API 守卫、空态与分段按钮、列表缓存、保存去冗余；`.gitignore` 增加设备临时目录 |
+| `fb848a5` test(gate) | 兼容/安装/设置回归与 6 个只读工具、CTest 并发与阶段计时、门禁工作流、探针工程升到 API 26 |
+| `604f08a` docs | R2–R5 证据、API 兼容性、安装覆盖、解析加固，索引与 AGENTS 版本策略 |
+| `7952863` chore(release) | versionName 1.0.0 → 1.0.1、versionCode 1000000 → 1000001 |
+
+首次提交时 `git add ohos` 误带入 `ohos/.deveco-tmp` 的 53 个设备转储（含截图，约 19 MB）；因尚未推送，用 `reset --soft` 回退、补忽略规则后重提，最终历史中不含这些文件。
+
+## 门禁
+
+`build/ci-release-101.log`、`build/ci-release-101.exit.txt`：**CI_EXIT=0**，CTest **65/65**、Node **188/188 pass / 0 fail**、审计 `contract_mismatch=0`、`integration_errors=0`、`unverified=11`、`stable_error=53`、`runtime_error=46`；Debug/Release 签名 HAP 与 API 20 兼容包均构建并通过内容检查；`CI_TOTAL 82.82s`。
+
+## 发布
+
+- 包：`Aquascope-1.0.1-unsigned.hap`，9,989,135 字节，`sha256 14ac0527…6062c`，`minAPIVersion=60000020`、`targetAPIVersion=260001026`、`compileSdkVersion=26.0.1.120`、`apiReleaseType=Beta1`、`libs/arm64-v8a` 4 个。
+- `tool/publish_unsigned.ps1 -SkipBuild` 提交 `dist/unsigned`（`c69b17f` release: unsigned HAP 1.0.1）、打标签 `1.0.1` 并推送 `master` 与标签；远端 `master` 与本地同步。
+- `publish-unsigned` 工作流校验 SHA-256/大小/`module.json`/`resources.index`/`libs/` 后创建 Release：<https://github.com/cutecat1314/Aquascope/releases/tag/1.0.1>，资产 3 个（HAP、`.sha256`、`manifest.json`），`published_at 2026-12-12T15:35:11Z`，非 draft/pre-release。
+- 该包**未签名**，不能直接 `hdc install`；签名私钥仍只在本机。
+
+## 边界
+
+- 版本号提升到 1.0.1 是本轮决定：`1.0.0` 标签已指向旧提交，`-AllowExistingTag` 会让工作流按旧标签取产物，故必须升版本。
+- 未改动签名配置与根 `ohos/build-profile.json5`；未在 API 20–25 设备实装。
