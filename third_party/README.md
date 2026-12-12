@@ -27,15 +27,19 @@ repository has no top-level license file and none is invented here.
 
 ## Not vendored
 
-- **OpenSSL 3.0.15** for OHOS: `tool/build_openssl_ohos.ps1` downloads the
-  archive from codeload, verifies a pinned SHA-256 and builds static
-  `libssl.a`/`libcrypto.a` for `aarch64-linux-ohos`. Host builds use the MSYS2
-  OpenSSL through `find_package`.
+- **OpenSSL 3.0.15** for OHOS: `tool/build_openssl_ohos.ps1` uses a verified
+  archive from `build/deps-cache/` when present, otherwise fails with the
+  expected path and SHA-256 unless `-AllowDownload` is explicit. It then builds
+  static `libssl.a`/`libcrypto.a` for `aarch64-linux-ohos`. Host builds use the
+  MSYS2 OpenSSL through `find_package`. The cache lives under the ignored
+  `build/` directory and archives must not be committed.
 - **zlib, zstd, brotli on the host**: taken from MSYS2, required by
   `native-backend/production_sources.cmake`. They are build-host libraries, not
   shipped artifacts, so they are recorded rather than pinned.
 - **DevEco SDK native 26.0.1.120** (API 26): provides the OHOS clang 15.0.4
-  toolchain and the sysroot `libz.so`.
+  toolchain and the sysroot `libz.so`. `tool/sdk_version_check.py` asserts the
+  installed `oh-uni-package.json` matches this version; `tool/artifact_hashes.py`
+  records the SDK and API fields with each HAP fingerprint.
 
 See `docs/native-dependencies.md` for the full table, versions and refresh
 instructions.
