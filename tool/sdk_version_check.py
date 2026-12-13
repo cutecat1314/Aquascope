@@ -12,9 +12,9 @@ from pathlib import Path
 
 EXPECTED = {
     'apiVersion': '26',
-    'platformVersion': '26.0.1',
-    'version': '26.0.1.120',
-    'releaseType': 'Beta1',
+    'platformVersion': '26.0.0',
+    'version': '26.0.0.105',
+    'releaseType': 'Release',
 }
 
 

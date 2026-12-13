@@ -1,6 +1,6 @@
 name: Publish unsigned HAP
 
-# The HAP is built locally (it needs the HarmonyOS 26.0.1 SDK and the DevEco
+# The HAP is built locally (it needs the HarmonyOS 26.0.0 SDK and the DevEco
 # toolchain, neither of which exists on a GitHub-hosted runner). This workflow
 # only publishes the artifact that `tool/publish_unsigned.ps1` commits under
 # dist/unsigned/: it verifies the checksum, creates the GitHub Release for the

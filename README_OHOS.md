@@ -1,6 +1,6 @@
 # 观澜（Aquascope）鸿蒙原生工程
 
-当前鸿蒙应用使用 **ArkTS/ArkUI + C/C++**。版本策略为：**API 26 / 26.0.1.120 是编译、目标与验收基线；API 20–25（HarmonyOS 6.0 起）是向下兼容范围，最低 `minAPIVersion=60000020`；API 27 及以上属于向上适配范围，需使用相应 SDK 和设备单独验证，不预称已适配。** 发布门禁额外构建 API 20 兼容 HAP。其他平台旧源码已从工作区移除；鸿蒙构建、测试和契约生成均不依赖这些源码或其工具链。
+当前鸿蒙应用使用 **ArkTS/ArkUI + C/C++**。版本策略为：**API 26 / 26.0.0.105 Release 是编译、目标与验收基线；API 20–25（HarmonyOS 6.0 起）是向下兼容范围，最低 `minAPIVersion=60000020`；API 27 及以上属于向上适配范围，需使用相应 SDK 和设备单独验证，不预称已适配。** 发布门禁额外构建 API 20 兼容 HAP。其他平台旧源码已从工作区移除；鸿蒙构建、测试和契约生成均不依赖这些源码或其工具链。
 
 应用名称：中文为“观澜”，英文为 “Aquascope”。桌面入口、首页和关于页统一使用 AppScope 的 `app_name` 资源；中文资源在 `zh_CN`，英文资源在 `base`/`en_US`。
 
@@ -28,7 +28,7 @@
 需要 DevEco Studio 的 HarmonyOS SDK、JBR、Hvigor 与自带 Node；主机测试需要 CMake/Ninja、C++17 编译器、Python。当前 Windows 环境使用 MSYS2 ucrt64 工具链。
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
 # 仅首次检出时执行，不覆盖已有的本机签名配置。
 Copy-Item ohos/build-profile.example.json5 ohos/build-profile.json5
 pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1

@@ -8,7 +8,7 @@
 
 1. **85 个 `.ets` 文件、51 个具名导入 + 7 个命名空间导入中，只有 4 处引用高于 API 20 的 API，且全部有守卫或结构性约束**，没有发现未守卫的高版本调用。
 2. 4 处全部集中在 VPN 相关代码：`vpnExtension.createVpnObserver`（`@since 26.0.0`）、`VpnObserver.onAuthorizationResult` / `offAuthorizationResult`（`26.0.0`）、`VpnConnection.protectProcessNet`（`@since 22`）。
-3. **API 20–24 五个级别的兼容包在本次源码上全部重新构建成功**：`warnings=0`、`minAPIVersion` 依次为 `60000020/60001021/60002022/60100023/60101024`、`targetAPIVersion` 保持 `260001026`、原生库 4 个。
+3. **API 20–24 五个级别的兼容包在本次源码上全部重新构建成功**：`warnings=0`、`minAPIVersion` 依次为 `60000020/60001021/60002022/60100023/60101024`、`targetAPIVersion` 保持 `260000026`、原生库 4 个。
 4. ArkTS 编译器的高版本告警是有效的（API 12 构建实测能报出 `since 13/14`），但它**看不见**动态 `import()` 和"先 cast 成本地 interface 再调用"这两种写法，而这正是本项目 4 处高版本 API 的写法。
 5. 原生侧 N-API 只用到 NAPI 1–3 的函数（API 9 起可用），但 NDK sysroot 是 API 26 的，**旧系统上的 libc/libc++ 符号可用性仍未证明**；HMS kit（ScanKit/ShareKit）的可用性取决于 HMS Core，不等价于 API 级别。
 
@@ -16,7 +16,7 @@
 
 | 项 | 值 | 依据 |
 | --- | --- | --- |
-| 编译/目标基线 | API 26 / `26.0.1.120`（Beta1） | `tool/sdk_version_check.py` 读取 `ets/oh-uni-package.json`，exit 0 |
+| 编译/目标基线 | API 26 / `26.0.0.105`（Release） | `tool/sdk_version_check.py` 读取 `ets/oh-uni-package.json`，exit 0 |
 | 最低兼容 | API 20 / `60000020`（HarmonyOS 6.0.0） | 签名包与兼容包的 `module.json` |
 | 向下范围 | API 20–25；API 25 无官方版本映射，不做猜测 | `tool/build_sdk_compat.ps1` |
 | 向上范围 | API 27+ 需独立 SDK 与设备验证，不从"高于 26"推导兼容 | `AGENTS.md` 版本策略 |
@@ -75,17 +75,17 @@ resolved 43/51 named and 7/7 namespace imports
 
 **所以"`warnings=0`"只能证明"没有静态可见的高版本 API"，不能单独作为兼容性结论**；两者要一起看。这也是保留 `tool/api_compat_scan.py` 的原因。
 
-## 6. 结果三：兼容构建（本次源码，2026-12-12 22:50）
+## 6. 结果三：兼容构建（本次源码，2026-12-13 17:04，Release SDK）
 
 | API | compatibleSdkVersion | minAPIVersion | targetAPIVersion | 高版本告警 | 原生库 | HAP 大小 | HAP SHA-256（前 16 位） |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 20 | `6.0.0(20)` | 60000020 | 260001026 | 0 | 4 | 15,158,969 | `598c4dda4a5d95e7` |
-| 21 | `6.0.1(21)` | 60001021 | 260001026 | 0 | 4 | 15,158,969 | `25b1ee9e4be47a80` |
-| 22 | `6.0.2(22)` | 60002022 | 260001026 | 0 | 4 | 15,158,969 | `7fe40084cf7e4dd5` |
-| 23 | `6.1.0(23)` | 60100023 | 260001026 | 0 | 4 | 15,158,969 | `fe5dd43721285fe6` |
-| 24 | `6.1.1(24)` | 60101024 | 260001026 | 0 | 4 | 15,180,117 | `7cf297cca4f2ead4` |
+| 20 | `6.0.0(20)` | 60000020 | 260000026 | 0 | 4 | 15,165,520 | `d55395a6fcc1c625` |
+| 21 | `6.0.1(21)` | 60001021 | 260000026 | 0 | 4 | 15,165,520 | `f503c73793421780` |
+| 22 | `6.0.2(22)` | 60002022 | 260000026 | 0 | 4 | 15,165,520 | `bc6b15c473ed768d` |
+| 23 | `6.1.0(23)` | 60100023 | 260000026 | 0 | 4 | 15,165,520 | `757350acda768afb` |
+| 24 | `6.1.1(24)` | 60101024 | 260000026 | 0 | 4 | 15,186,740 | `a6a0ad650921694f` |
 
-证据：`build/sdk-compat/artifacts/api{20..24}-20261212-2250*.json` 与同名 `.log`，HAP 在 `build/sdk-compat/artifacts/`。API 24 包体多出约 21 KB，仅记录现象，未定位到具体差异来源。
+证据：`build/sdk-compat/artifacts/api{20..24}-20261213-17*.json` 与同名 `.log`，HAP 在 `build/sdk-compat/artifacts/`。API 24 包体多出约 21 KB，仅记录现象，未定位到具体差异来源。
 
 API 25 无官方 `6.x(25)` 映射，未构建；API 12/18 属于已废弃的下探范围，不作为产品结论。
 
@@ -136,7 +136,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 23
 pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 24
 ```
 
-判据：第 2 步只允许出现 `GUARDED` / `STRUCT`（出现 `UNGUARDED` 必须修）；第 3 步必须 `warnings=0` 且 `targetAPIVersion` 保持 `260001026`。
+判据：第 2 步只允许出现 `GUARDED` / `STRUCT`（出现 `UNGUARDED` 必须修）；第 3 步必须 `warnings=0` 且 `targetAPIVersion` 保持 `260000026`。
 
 本文只覆盖"API 版本"这一个维度。机型形态、ABI、签名与系统能力见 [安装与运行覆盖](ohos-install-coverage.md)。
 

@@ -93,8 +93,10 @@ switch ($Mode) {
   "ProbeHap" {
     $sdk = Resolve-SdkRoot
     $env:DEVECO_SDK_HOME = $sdk
-    $node = Resolve-Tool "node" @("D:\Appdata\DevEco Studio\tools\node\node.exe")
-    $hvigor = Resolve-Tool "hvigorw.js" @("D:\Appdata\DevEco Studio\tools\hvigor\bin\hvigorw.js")
+    $studio = Split-Path -Parent $sdk
+    if (-not $env:JAVA_HOME) { $env:JAVA_HOME = Join-Path $studio 'jbr' }
+    $node = Resolve-Tool "node" @((Join-Path $studio 'tools/node/node.exe'))
+    $hvigor = Resolve-Tool "hvigorw.js" @((Join-Path $studio 'tools/hvigor/bin/hvigorw.js'))
     Push-Location $ProbeProject
     try {
       Invoke-Hvigor $node $hvigor @('--mode', 'module', '-p', 'product=default', 'assembleHap', '--no-daemon')

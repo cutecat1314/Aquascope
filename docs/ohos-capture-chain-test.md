@@ -99,15 +99,15 @@ flutter test --no-pub test/ohos_file_picker_test.dart test/ohos_capture_chain_te
 以下命令在 Windows 仓库根目录执行，Rust/Cargo 与 Node 应已在 PATH；其他机器调整 SDK 路径：
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
 flutter pub get
 ./ohos/build-native.ps1
 
 # 编译 ArkTS、C/C++ 并打包签名；不安装、不启动应用。
-$env:JAVA_HOME = 'D:\Appdata\DevEco Studio\jbr'
+$env:JAVA_HOME = 'D:\DevEco Studio\jbr'
 $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 Push-Location ohos
-& 'D:\Appdata\DevEco Studio\tools\hvigor\bin\hvigorw.bat' --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
+& 'D:\DevEco Studio\tools\hvigor\bin\hvigorw.bat' --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
 Pop-Location
 
 node --test test/ohos_vpn_test.cjs test/ohos_file_picker_test.cjs test/ohos_services_test.cjs

@@ -3,7 +3,7 @@
   Builds the unsigned Release HAP and publishes it through a GitHub Release.
 
 .DESCRIPTION
-  GitHub-hosted runners cannot build this app: it needs the HarmonyOS 26.0.1 SDK
+  GitHub-hosted runners cannot build this app: it needs the HarmonyOS 26.0.0 SDK
   and the DevEco toolchain. This script does the build locally, stages the
   artifact plus its checksum and manifest under dist/unsigned/, commits them,
   tags the release and pushes. The `Publish unsigned HAP` workflow then creates

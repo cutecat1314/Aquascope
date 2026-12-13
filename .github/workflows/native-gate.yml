@@ -1,6 +1,6 @@
 name: Native gate
 
-# HarmonyOS 26.0.1 + DevEco + MSYS2 toolchains are not available on hosted
+# HarmonyOS 26.0.0 + DevEco + MSYS2 toolchains are not available on hosted
 # runners, so the full gate runs on a self-hosted Windows runner. This workflow
 # never reads or prints signing material; ohos/build-profile.json5 and .sign/**
 # must be provisioned on the runner outside the repository.
@@ -80,7 +80,7 @@ jobs:
             $ErrorActionPreference = 'Continue'
             & python tool/sdk_version_check.py --sdk-root $env:DEVECO_SDK_HOME
             if ($LASTEXITCODE -ne 0) {
-              $missing += 'SDK 26.0.1.120 / API26 Beta1 (see mismatch above)'
+              $missing += 'SDK 26.0.0.105 / API26 Release (see mismatch above)'
             }
             $ErrorActionPreference = $previous
           }

@@ -11,7 +11,7 @@
 安装 DevEco Studio 及 SDK 后，在 PowerShell 中运行：
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
 # 首次检出时复制无签名信息的示例配置。
 Copy-Item ohos/build-profile.example.json5 ohos/build-profile.json5
 pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1

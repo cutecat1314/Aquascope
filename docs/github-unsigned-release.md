@@ -2,10 +2,10 @@
 
 ## 为什么构建不在 GitHub 上跑
 
-应用依赖 HarmonyOS 26.0.1 SDK（本机 `D:\Appdata\DevEco Studio\sdk`，约 6.9 GB，含 `hms`）和 DevEco 自带的
+应用依赖 HarmonyOS 26.0.0 Release SDK（本机 `D:\DevEco Studio\sdk`，DevEco Studio 26.0.0 Release 自带，含 `hms`）和 DevEco 自带的
 hvigor / Node / JDK，再加上 Windows 上的 CMake + Ninja 与 OHOS NDK 交叉编译。
 这些组件既不在 GitHub 托管 runner 的镜像里，也没有可公开下载的官方地址（`repo.huaweicloud.com` 只提供
-OpenHarmony 的 public SDK，版本对不上编译基线 `targetSdkVersion: 26.0.1`）。当前产品最低版本为 `compatibleSdkVersion: 6.0.0(20)`；目标基线仍为 API 26。
+OpenHarmony 的 public SDK，缺少 `hms`，不能编译本工程的 `@kit.ScanKit` / `@kit.ShareKit`）。当前产品最低版本为 `compatibleSdkVersion: 6.0.0(20)`；目标基线为 API 26.0.0。
 
 所以分工是：
 
@@ -123,7 +123,7 @@ git tag lfs-drill-<timestamp>
 # 在隔离 worktree/克隆中，先证明没有签名配置也能构建
 Remove-Item Env:STORE_PASSWORD,Env:KEY_PASSWORD,Env:SIGNING_* -ErrorAction SilentlyContinue
 # 不读取 ohos/build-profile.json5；不创建 .sign/**；不复制 local.properties
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1 -PrepareOnly
 powershell -NoProfile -ExecutionPolicy Bypass -File tool/build_ohos_native.ps1 -Mode FullHap -Configuration Release
 python tool/artifact_hashes.py --configuration Release --sdk-root $env:DEVECO_SDK_HOME

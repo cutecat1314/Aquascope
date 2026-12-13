@@ -209,9 +209,9 @@ def main() -> int:
             'fingerprint only; not byte-reproducible proof. Timestamps, SDK, '
             'link order and signing can change these hashes; do not use this '
             'manifest as a baseline comparison.'),
-        'sdk_note': ('API 26 SDK is Beta1 (26.0.1.120). Regenerate manifests '
-                     'after the stable SDK arrives; do not assume identical '
-                     'bytes.'),
+        'sdk_note': ('API 26 SDK is Release (26.0.0.105). Regenerate '
+                     'manifests whenever the SDK changes; do not assume '
+                     'identical bytes.'),
     }
     out = Path(args.out) if args.out else (
         ROOT / 'build' / f'artifact-hashes-{args.configuration.lower()}.json')

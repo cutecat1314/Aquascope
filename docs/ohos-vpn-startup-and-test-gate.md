@@ -46,7 +46,7 @@
 pwsh -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1
 ```
 
-本轮实跑结果（Windows PowerShell 5.1，DevEco SDK `D:\Appdata\DevEco Studio\sdk`）：
+本轮实跑结果（Windows PowerShell 5.1，DevEco SDK `D:\DevEco Studio\sdk`）：
 
 | 阶段 | 结果 |
 | --- | --- |

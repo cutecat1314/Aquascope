@@ -162,8 +162,8 @@ def inventory():
         'sdk': {
             'component': 'DevEco SDK native',
             'api_version': '26',
-            'platform_version': '26.0.1',
-            'package_version': '26.0.1.120',
+            'platform_version': '26.0.0',
+            'package_version': '26.0.0.105',
             'clang': '15.0.4 (OHOS)',
             'sysroot_libs': ['libz.so', 'libace_napi.z.so', 'libc++.so'],
         },
@@ -239,7 +239,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--sdk-root', default='',
                         help='when set with --check, assert the installed SDK '
-                             'matches the recorded API 26 Beta1 versions')
+                             'matches the recorded API 26 Release versions')
     parser.add_argument('--allow-sdk-mismatch', action='store_true')
     args = parser.parse_args()
     sdk_root = args.sdk_root or os.environ.get('DEVECO_SDK_HOME', '')

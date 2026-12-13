@@ -11,7 +11,7 @@ The application provides native capture views, request inspection, traffic rules
 Use PowerShell with DevEco Studio and its SDK installed:
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
 # First checkout only: this example contains no signing credentials.
 Copy-Item ohos/build-profile.example.json5 ohos/build-profile.json5
 pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1

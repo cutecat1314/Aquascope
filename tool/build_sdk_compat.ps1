@@ -98,7 +98,7 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/oh-package.json5') -Destinatio
 $product = [ordered]@{
   name = 'default'
   compatibleSdkVersion = $SdkVersion
-  targetSdkVersion = '26.0.1'
+  targetSdkVersion = '26.0.0'
   runtimeOS = 'HarmonyOS'
 }
 $projectProfile = [ordered]@{
@@ -203,8 +203,8 @@ if ($actualMin -ne $ExpectedMinApiVersion) {
   throw "Unexpected minAPIVersion: expected $ExpectedMinApiVersion, actual $actualMin"
 }
 $actualTarget = [int]$module.app.targetAPIVersion
-if ($actualTarget -ne 260001026) {
-  throw "Compatibility builds must retain the API 26.0.1 baseline target 260001026; actual $actualTarget"
+if ($actualTarget -ne 260000026) {
+  throw "Compatibility builds must retain the API 26.0.0 baseline target 260000026; actual $actualTarget"
 }
 if ($signatureEntries.Count -gt 0) { throw 'Unexpected signature material in isolated compatibility HAP' }
 if (-not $ArkTsOnly -and $nativeEntries.Count -eq 0) { throw 'Full compatibility build contains no native libraries' }

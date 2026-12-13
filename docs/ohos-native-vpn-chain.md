@@ -76,7 +76,7 @@ P7 的“浏览器完整路径与正文一致性”原本只有实机一项证�
 ## 复现命令
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
 pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File ohos/build-native.ps1 -Configuration Debug
 pwsh -NoProfile -ExecutionPolicy Bypass -File ohos/build-native.ps1 -Configuration Release

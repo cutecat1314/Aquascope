@@ -42,7 +42,7 @@ class OhosNativeBuildTest(unittest.TestCase):
     def test_api26_baseline_and_harmonyos6_floor(self):
         template = (ROOT / 'ohos/build-profile.example.json5').read_text(encoding='utf-8')
         self.assertIn('"compatibleSdkVersion": "6.0.0(20)"', template)
-        self.assertIn('"targetSdkVersion": "26.0.1"', template)
+        self.assertIn('"targetSdkVersion": "26.0.0"', template)
         with ZipFile(self.hap) as package:
             module = json.loads(package.read('module.json'))
         app = module.get('app', module.get('module', {}))
@@ -51,8 +51,19 @@ class OhosNativeBuildTest(unittest.TestCase):
                                  'API 12-19 is outside the compatibility range')
         self.assertEqual(int(app['minAPIVersion']), expected_minimum,
                          'Unexpected minimum API for the selected compatibility package')
-        self.assertEqual(int(app['targetAPIVersion']), 260001026,
-                         'API 26.0.1 / 260001026 remains the baseline target')
+        self.assertEqual(int(app['targetAPIVersion']), 260000026,
+                         'API 26.0.0 / 260000026 remains the baseline target')
+        self.assertEqual(app.get('apiReleaseType'), 'Release',
+                         'the baseline package must be built with a Release SDK')
+
+    def test_immersive_material_is_disabled_in_packaged_module(self):
+        with ZipFile(self.hap) as package:
+            module = json.loads(package.read('module.json'))
+        metadata = module.get('module', {}).get('metadata', [])
+        self.assertTrue(
+            any(item.get('name') == 'ohos.arkui.UIMaterial.state'
+                and item.get('value') == 'disable' for item in metadata),
+            'entry module metadata must disable immersive UI material')
 
     def test_packaged_libraries_are_arm64_elf_shared_objects(self):
         for name, path in self.libs.items():

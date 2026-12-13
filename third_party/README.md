@@ -36,7 +36,7 @@ repository has no top-level license file and none is invented here.
 - **zlib, zstd, brotli on the host**: taken from MSYS2, required by
   `native-backend/production_sources.cmake`. They are build-host libraries, not
   shipped artifacts, so they are recorded rather than pinned.
-- **DevEco SDK native 26.0.1.120** (API 26): provides the OHOS clang 15.0.4
+- **DevEco SDK native 26.0.0.105** (API 26, Release): provides the OHOS clang 15.0.4
   toolchain and the sysroot `libz.so`. `tool/sdk_version_check.py` asserts the
   installed `oh-uni-package.json` matches this version; `tool/artifact_hashes.py`
   records the SDK and API fields with each HAP fingerprint.

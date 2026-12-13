@@ -52,9 +52,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1 
 
 | 项 | 值 |
 | --- | --- |
-| DevEco SDK native | `26.0.1.120`（`platformVersion 26.0.1`，`apiVersion 26`，Beta1） |
+| DevEco SDK native | `26.0.0.105`（`platformVersion 26.0.0`，`apiVersion 26`，Release） |
 | 元数据位置 | `<SDK>/default/openharmony/ets/oh-uni-package.json`（兼容旧布局 `<SDK>/ets/oh-uni-package.json`） |
-| OHOS clang | 15.0.4（`llvm-project a359c65a…`） |
+| OHOS clang | 15.0.4（`llvm-project 00dcd9cc…`） |
 | sysroot 提供的运行库 | `libz.so`、`libace_napi.z.so`、`libc++.so`（HAP 内 `DT_NEEDED` 可见） |
 
 `tool/sdk_version_check.py` 直接读取上述 JSON 的 `apiVersion`/`platformVersion`/`version`/`releaseType`，不解析目录名。`tool/deps_inventory.py --check --sdk-root <SDK>` 会调用它；完整门禁把 `-SdkRoot` 显式传入并在日志打印实际版本。不一致时默认失败，本地探查可加 `--allow-sdk-mismatch` / `-AllowSdkMismatch`，但**发布证据不得使用覆盖开关**。元数据缺失返回退出码 2，版本不符返回 1。
@@ -70,12 +70,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tool/build_openssl_ohos.ps1 
 - `module.json` 的 `minAPIVersion`/`targetAPIVersion`/`compileSdkVersion`/`apiReleaseType`/`buildMode`（从 HAP 内读取，缺失时才读合并后的中间 `module.json`）；
 - SDK 元数据、主机、Python、UTC 时间戳。
 
-完整门禁在每个配置的 HAP 构建与内容检查之后调用它，失败只告警、不阻断，也**不与基线比对**。构建时间戳、签名、链接顺序和 SDK 小版本都会改变哈希，因此清单中的 `reproducibility_claim` 固定为 `fingerprint only; not byte-reproducible proof`。当前 SDK 是 Beta1；正式版 SDK 到位后必须重新生成指纹，不能假设字节一致。
+完整门禁在每个配置的 HAP 构建与内容检查之后调用它，失败只告警、不阻断，也**不与基线比对**。构建时间戳、签名、链接顺序和 SDK 小版本都会改变哈希，因此清单中的 `reproducibility_claim` 固定为 `fingerprint only; not byte-reproducible proof`。当前 SDK 是 Release `26.0.0.105`；SDK 变化后必须重新生成指纹，不能假设字节一致。
 
 ## 6. 缺口（仍然无法离线复现的部分）
 
 1. ~~首次 OHOS 构建需要联网~~ **已缓解（2026-12-11）**：把固定 SHA-256 的归档放入 `build/deps-cache/` 即可离线解包/构建；缺失时默认报错而不是静默下载。仍需人工把归档带到离线机器，仓库不提交大归档。
-2. ~~SDK 版本未入库~~ **已缓解（2026-12-11）**：门禁断言实际 SDK 为 API 26 / `26.0.1` / `26.0.1.120` / Beta1。SDK 仍需外部安装；正式版发布后需主动更新断言与本文，不能靠覆盖开关出发布证据。
+2. ~~SDK 版本未入库~~ **已缓解（2026-12-13）**：门禁断言实际 SDK 为 API 26 / `26.0.0` / `26.0.0.105` / Release（DevEco Studio 26.0.0 Release 自带，仍需外部安装）。后续 SDK 变化需主动更新断言与本文，不能靠覆盖开关出发布证据。
 3. **宿主编解码库漂移**：MSYS2 升级会改变 zlib/brotli/OpenSSL 版本。宿主 brotli 已是 1.2.1，而 vendored 是 1.1.0；两者互不影响（一个进 HAP、一个只进宿主测试），但宿主测试的压缩字节可能与设备侧不同。
 4. **quickjs-c-bridge 无上游 LICENSE**：上游仓库没有顶层许可证文件，QuickJS 源码自带 MIT 版权头。本文与 `AQUASCOPE-SOURCE.md` 只做记录，不伪造许可证文本。
 5. ~~无构建产物哈希清单~~ **已补齐指纹（2026-12-11）**：HAP 与四个 `.so` 有 SHA-256/大小/SDK/API 字段；但这只是“本次输入的产物指纹”，**不是字节级可复现构建证明**，也未做跨机器/跨时间一致性断言。
