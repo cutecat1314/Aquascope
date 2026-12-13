@@ -125,6 +125,7 @@ export struct NativeCaptureHome {
   @State @Watch('syncRows') domain: string = '';
   @State rowCount: number = 0;
   @State domainRows: NativeDomain[] = [];
+  @State emptyCompact: boolean = false;
   private rowCard: NativeRowCardModifier = new NativeRowCardModifier();
   private source: NativeTrafficSource = new NativeTrafficSource();
 
@@ -185,24 +186,43 @@ export struct NativeCaptureHome {
 
   @Builder
   emptyState(title: ResourceStr, hint: ResourceStr, filterEmpty: boolean) {
-    Column({ space: 10 }) {
-      SymbolGlyph(filterEmpty ? $r('sys.symbol.magnifyingglass') : $r('sys.symbol.waveform'))
-        .fontSize(34).fontColor([$r('app.color.native_muted')]).margin({ bottom: 4 })
-      Text(title).fontSize(NativeUiTheme.TITLE).fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.native_text')).textAlign(TextAlign.Center)
-      Text(hint).fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
-        .textAlign(TextAlign.Center).maxLines(4)
-      if (filterEmpty) {
-        Button($r('app.string.native_filter_reset')).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
-          .fontSize(NativeUiTheme.CAPTION).fontColor(this.accent).backgroundColor(this.tint)
-          .onClick(() => { this.query = ''; this.domain = ''; })
-      } else if (!this.running && !this.actionsMode()) {
-        Button($r('app.string.native_start')).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
-          .fontSize(NativeUiTheme.CAPTION).fontColor(this.onAction).backgroundColor(this.actionColor)
-          .enabled(!this.busy).onClick(() => NativeUiStore.perform('setCapture', true))
-      }
-    }.layoutWeight(1).justifyContent(FlexAlign.Center)
-      .padding(NativeUiTheme.EMPTY_PADDING).width('100%')
+    Scroll() {
+      Column({ space: 10 }) {
+        if (this.emptyCompact) {
+          Row({ space: 8 }) {
+            Text(title).fontSize(NativeUiTheme.TITLE).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.native_text')).textAlign(TextAlign.Center).maxLines(1)
+            if (filterEmpty) {
+              Text($r('app.string.native_filter_reset')).fontSize(NativeUiTheme.CAPTION)
+                .fontColor(this.accent).maxLines(1).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .onClick(() => { this.query = ''; this.domain = ''; })
+            }
+          }.justifyContent(FlexAlign.Center).width('100%')
+        } else {
+          SymbolGlyph(filterEmpty ? $r('sys.symbol.magnifyingglass') : $r('sys.symbol.waveform'))
+            .fontSize(34).fontColor([$r('app.color.native_muted')]).margin({ bottom: 4 })
+          Text(title).fontSize(NativeUiTheme.TITLE).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.native_text')).textAlign(TextAlign.Center)
+          Text(hint).fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
+            .textAlign(TextAlign.Center).maxLines(4)
+          if (filterEmpty) {
+            Button($r('app.string.native_filter_reset')).constraintSize({ minHeight: NativeUiTheme.TOUCH_MIN })
+              .fontSize(NativeUiTheme.CAPTION).fontColor(this.accent).backgroundColor(this.tint)
+              .onClick(() => { this.query = ''; this.domain = ''; })
+          }
+        }
+      }.justifyContent(FlexAlign.Center)
+        .padding(NativeUiTheme.EMPTY_PADDING).width('100%')
+    }.layoutWeight(1).width('100%').align(Alignment.Center).scrollBar(BarState.Off)
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        let height: number = 0;
+        if (typeof newValue.height === 'number') {
+          height = newValue.height;
+        } else if (typeof newValue.height === 'string') {
+          height = parseFloat(newValue.height);
+        }
+        this.emptyCompact = height > 0 && height < 240;
+      })
   }
 
   build() {

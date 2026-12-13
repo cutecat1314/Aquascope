@@ -86,11 +86,18 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     try {
       const mainWindow: window.Window = windowStage.getMainWindowSync();
-      // The global font manager is deprecated since API 18; register through the
-      // window UI context so the monospace face is bound to the rendered page.
-      mainWindow.getUIContext().getFont().registerFont({
-        familyName: NativeUiTheme.MONO, familySrc: $rawfile('fonts/JetBrainsMono-Regular.ttf') });
+      try {
+        // The global font manager is deprecated since API 18; register through the
+        // window UI context so the monospace face is bound to the rendered page.
+        mainWindow.getUIContext().getFont().registerFont({
+          familyName: NativeUiTheme.MONO, familySrc: $rawfile('fonts/JetBrainsMono-Regular.ttf') });
+      } catch (_) {
+        // The first frame keeps the default system monospace face.
+      }
       NativeSystemBars.bind(mainWindow, this.context);
+      mainWindow.on('keyboardHeightChange', (height: number) => {
+        AppStorage.setOrCreate<boolean>('nativeUiImeOpen', height > 0);
+      });
     } catch (_) {
       // The first frame keeps the default system bars and system monospace face.
     }

@@ -4,6 +4,7 @@ import { NativeUiTheme } from './NativeUiTheme';
 @Component
 export struct NativeNavigation {
   @StorageLink('nativeUiBottomNavigation') showNavigation: boolean = true;
+  @StorageLink('nativeUiImeOpen') imeOpen: boolean = false;
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
   @Prop selected: string = 'capture';
 
@@ -24,7 +25,7 @@ export struct NativeNavigation {
   }
 
   build() {
-    if (this.showNavigation) {
+    if (this.showNavigation && !this.imeOpen) {
       Row() {
         this.destination('capture', $r('app.media.native_nav_capture'), $r('app.string.native_nav_capture'))
         this.destination('tools', $r('app.media.native_nav_tools'), $r('app.string.native_toolbox'))
