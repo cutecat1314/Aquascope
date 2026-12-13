@@ -245,8 +245,12 @@ def main() -> int:
             if not path.exists() or path.read_text(encoding="utf-8") != payload:
                 print(f"stale {rel(path)}", file=sys.stderr)
                 problems += 1
-        if not (CONTRACTS / "writers.md").exists():
+        writers_path = CONTRACTS / "writers.md"
+        if not writers_path.exists():
             print("missing writers.md", file=sys.stderr)
+            problems += 1
+        elif writers_path.read_text(encoding="utf-8") != writers:
+            print("stale writers.md", file=sys.stderr)
             problems += 1
         return 1 if problems else 0
 

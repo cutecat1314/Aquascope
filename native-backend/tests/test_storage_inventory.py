@@ -1,11 +1,17 @@
+import contextlib
+import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
+sys.path.insert(0, str(ROOT / "tool"))
+import storage_inventory
 
 
 def load(name):
@@ -129,6 +135,49 @@ class StorageInventoryTest(unittest.TestCase):
             cwd=str(ROOT),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def run_writers_check(self, writers_text=None, missing=False):
+        with tempfile.TemporaryDirectory() as temporary:
+            contracts = Path(temporary)
+            for name in ("storage-paths.json", "defaults.json",
+                         "config-schema.json", "rule-schema.json"):
+                (contracts / name).write_text("{}", encoding="utf-8")
+            if not missing:
+                (contracts / "writers.md").write_text(
+                    storage_inventory.build_writers()
+                    if writers_text is None else writers_text,
+                    encoding="utf-8",
+                )
+            errors = io.StringIO()
+            argv = ["storage_inventory.py", "--check"]
+            with patch.object(storage_inventory, "CONTRACTS", contracts), \
+                 patch.object(storage_inventory, "build_paths", return_value={}), \
+                 patch.object(storage_inventory, "build_defaults", return_value={}), \
+                 patch.object(storage_inventory, "build_config_schema", return_value={}), \
+                 patch.object(storage_inventory, "build_rule_schema", return_value={}), \
+                 patch.object(storage_inventory, "build_generated_sources",
+                              return_value={}), \
+                 patch.object(storage_inventory,
+                              "build_prefs_generated_sources", return_value={}), \
+                 patch.object(sys, "argv", argv), \
+                 contextlib.redirect_stderr(errors):
+                code = storage_inventory.main()
+            return code, errors.getvalue()
+
+    def test_writers_content_check_accepts_current_inventory(self):
+        code, errors = self.run_writers_check()
+        self.assertEqual(code, 0, errors)
+        self.assertNotIn("writers.md", errors)
+
+    def test_writers_content_check_rejects_tampering(self):
+        code, errors = self.run_writers_check("# tampered\n")
+        self.assertEqual(code, 1)
+        self.assertIn("stale writers.md", errors)
+
+    def test_writers_content_check_rejects_missing_file(self):
+        code, errors = self.run_writers_check(missing=True)
+        self.assertEqual(code, 1)
+        self.assertIn("missing writers.md", errors)
 
 
 if __name__ == "__main__":

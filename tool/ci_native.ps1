@@ -13,6 +13,21 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
+if ($SdkRoot) { $env:DEVECO_SDK_HOME = $SdkRoot }
+# Fail fast on a stale SDK root. A missing path otherwise surfaces as a metadata
+# error from deps_inventory after the contracts stage, which reads as a code
+# failure instead of an environment one. Accept both supported layouts.
+if ($SdkRoot) {
+  $sdkMetadata = @(
+    (Join-Path $SdkRoot 'default/openharmony/ets/oh-uni-package.json'),
+    (Join-Path $SdkRoot 'ets/oh-uni-package.json')
+  ) | Where-Object { Test-Path -LiteralPath $_ }
+  if (-not $sdkMetadata) {
+    throw ("SDK root does not look like a DevEco HarmonyOS SDK: {0}. " -f $SdkRoot) +
+      "Expected default/openharmony/ets/oh-uni-package.json or ets/oh-uni-package.json. " +
+      "Pass -SdkRoot with the DevEco Studio SDK directory."
+  }
+}
 $ciStarted = [Diagnostics.Stopwatch]::StartNew()
 if (-not $env:CTEST_PARALLEL_LEVEL -and -not $env:AQUASCOPE_CTEST_JOBS) {
   $env:CTEST_PARALLEL_LEVEL = '4'
@@ -79,6 +94,12 @@ $nodeTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'test') -Filter '
   Sort-Object Name | ForEach-Object { "test/$($_.Name)" })
 if ($nodeTests.Count -eq 0) { throw 'No ArkTS test files were found' }
 Invoke-Checked node (@('--test') + $nodeTests)
+Stop-CiStage
+Start-CiStage 'material-policy'
+# Immersive material is disabled by module metadata, so no application source
+# may import the API 26-only uiMaterial module or call systemMaterial.
+Invoke-Checked python @('tool/check_material_policy.py', '--self-test')
+Invoke-Checked python @('tool/check_material_policy.py')
 Stop-CiStage
 Start-CiStage 'shadow-and-entry'
 # Host binaries require the same compiler runtime as the CMake build process.
