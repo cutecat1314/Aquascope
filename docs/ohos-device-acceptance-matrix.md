@@ -24,7 +24,7 @@ python tool/device_acceptance.py --list
 python tool/device_acceptance.py --dry-run --only 5.4,5.14 --out build/device-test/dryrun.json
 
 # 授权设备上执行可自动化子集（5.4 会临时创建并删除一条 map-local 规则）
-python tool/device_acceptance.py --hdc "D:\Appdata\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe" `
+python tool/device_acceptance.py --hdc "D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe" `
   --device <target> --automated --only 5.4,5.14
 
 # 人工执行其余条目后提交脱敏记录
@@ -34,6 +34,15 @@ python tool/device_acceptance.py --hdc <hdc> --device <target> --manual build/de
 退出码：`0` 全部 `pass`；`2` 存在 `blocked`/`inconclusive` 或调用参数错误（证据不完整）；`1` 存在断言失败（产品失败）。报告只写入被忽略的 `build/device-test/`，键名与文本模式会递归脱敏。
 
 ## 条目
+
+### 低版本与原生库前置门（R6，先于具体用例）
+
+以下两项不是代码已修复的结论，而是 API 20–24 设备验收的必查风险；API 25 尚无映射，API 27+ 另需前向适配：
+
+1. **API 20–21 自环保护**：这两档没有 `VpnConnection.protectProcessNet`，TCP/UDP `getSocketFd` 也不可用，当前依赖自身包名过滤避免代理流量重新进入隧道。必须在 **API 20 与 API 21 真机**分别验证 HTTP/HTTPS 经 VPN 的请求不会回环、白/黑名单与自身包名剔除有效、启停后无残留 socket。出现连接自环、代理超时或 tun 流量异常即 `fail`；无法区分流量是否来自自身时记 `inconclusive`，不得仅凭构建通过判为安全。
+2. **旧系统原生符号/syscall**：兼容包由 API 26 NDK sysroot 链接到通用 `aarch64-linux-ohos` 目标，未证明旧系统具备全部 libc/libc++ 符号或 syscall。安装后先验证 `libaquascope_core.so` 等 4 个原生库加载、VPN 启动、TLS 握手、QuickJS 脚本、zstd/brotli 与历史写入；保留 `hilog` 中动态链接器错误。任一符号缺失或原生崩溃即 `fail`，不得用“ArkTS 高版本警告为 0”替代。需要更强证据时，用对应 API 的 sysroot 重新链接并比对 `readelf --dyn-syms`，该工作尚未完成。
+
+设备实际 API 与 HAP `minAPIVersion/targetAPIVersion/compileSdkVersion` 必须一起记录。API 22–24 虽有 `protectProcessNet`，仍需验证实际调用与失败回退；API 20–25 的兼容包均由 API 26 编译器降低版本构建，不等于对应旧 SDK 编译或真机验证。
 
 ### 5.1 VPN/API 启停与快速重启（semi）
 
@@ -147,7 +156,7 @@ python tool/device_acceptance.py --hdc <hdc> --device <target> --manual build/de
 
 ### 需要用户提供/授权
 
-1. 一台 API 26（`minAPIVersion=260001026`；当时低于 26 直接 blocked）的 HarmonyOS 设备、可用 USB 线与开发者模式/USB 调试授权。
+1. 一台 API 26（`targetAPIVersion=260000026`，`minAPIVersion=60000020`）的 HarmonyOS 设备、可用 USB 线与开发者模式/USB 调试授权。
 2. 明确允许安装测试 HAP、创建/停止 VPN、安装并信任**测试 CA**、建立 hdc 端口转发；5.16 还需要可恢复的旧数据副本与覆盖安装许可。
 3. 测试期间保持解锁、不休眠；5.6 需要允许 VPN 后台运行至少 10 分钟并观察系统取消。
 
@@ -156,7 +165,7 @@ python tool/device_acceptance.py --hdc <hdc> --device <target> --manual build/de
 当前解锁设备可以是 API 20–24 或 26；必须按设备实际 API 选择对应 HAP，不得再沿用“低于 26 全部 blocked”的旧条件。API 25/27+ 没有已验证映射或适配结论，单独标记。先把实际 `hdc`、target、型号、系统版本、API 写入 `build/device-test/preflight-r4.json`（脱敏，不含 token/证书/正文）：
 
 ```powershell
-$hdc = 'D:\Appdata\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
+$hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 & $hdc list targets
 & $hdc -t <target> shell param get const.product.model
 & $hdc -t <target> shell param get const.ohos.apiversion
@@ -184,3 +193,127 @@ python tool/device_acceptance.py --hdc $hdc --device <target> `
 - 5.16：只在数据副本上覆盖安装；失败时按备份恢复，不删除用户数据。
 
 **审计边界**：即使设备证据通过，也不得手改 `tool/audit_coverage.py` 或 `unverified`；先在 `review.md` 记录“该项已验收”，等代码/审计映射同步后由工具更新。当前 11 项全部 blocked，不是 pass。
+
+## R6 外部条件执行单（2026-12-13，`blocked: no authorized device`）
+
+实测 `<SDK>/default/openharmony/toolchains/hdc.exe list targets` 输出 `[Empty]`。`python tool/device_acceptance.py --list` 仍列出 5.1/5.2/5.3/5.4/5.5/5.6/5.7/5.10/5.13/5.14/5.16 共 11 项；`--dry-run --only 5.4,5.14 --out build/device-test/dryrun-r6.json` 退出 2，JSON 为 `blocked:2`、`device.available:false`、`deviceConclusion:not_verified`。dry-run 没有安装 HAP、启动 VPN、创建规则或建立端口转发。
+
+解锁时仍按每项既有“前置 / 步骤 / 通过标准 / inconclusive / 清理”执行，并在报告中增加 R6 低版本前置门结果。证据必须包含：target、型号、系统 API、HAP SHA-256、源码提交、签名包类型（只记录 debug/release 结论，不导出或打印证书/私钥/profile 内容）、实际步骤、判定、脱敏日志/截图和清理结果。API 20–21 必须额外记录自环保护，API 20–24 必须记录原生库加载与符号相关崩溃检查；API 25 等映射确认后再选包，API 27+ 先完成前向适配。
+
+**与 R4/R5 的差异**：设备从“曾用于 API 26 特性验证”变为当前未连接；本轮没有新增真机结论，也没有减少 `unverified=11`。此前 API 26 材质/单入口/键盘验证仅覆盖各自场景，不等于上述 11 项全部通过。
+
+---
+
+# R7 未覆盖项补测计划（2026-12-13）
+
+本计划承接 R6 真机专项，不把已有“自动子集 PASS”扩大为整项验收。每轮先记录：提交 SHA、HAP SHA-256、Debug/Release 与签名类型、设备型号/API/系统版本、MCP 工具数、`redactContent` 原值、规则/host/VPN/端口转发初始状态。证据统一写入 `build/device-test/r7/<case>-api<API>-<timestamp>.json`，只保留状态、计数、布尔断言、哈希和脱敏截图/日志；不得保存 token、Authorization、Cookie、私钥、完整正文或生成代码中的秘密。
+
+**总退出原则**：每个缺口最终必须落到 `pass / fail / blocked / inconclusive / not reachable in production` 之一。环境缺失写 `blocked`，用户操作或外部网络干扰写 `inconclusive`，产品断言失败写 `fail`；不得通过重跑覆盖首次失败，也不得手改 `unverified`。
+
+## P0：先恢复可信的 VPN 启停基线（建议最先执行）
+
+对应 **5.1** 与 R6 的 `vpn_state_mismatch`。当前仅有一次启动成功和最终停止证据，连续 stop→restart→stop 出现状态不匹配，因此不能验收“快速重启/状态一致/无残留”。
+
+1. 重启手机后只运行本项，避免其他规则和端口转发干扰。
+2. 记录初始 `running`、`:vpn` PID、UI 状态和是否存在 `vpn-tun`；执行 5 组“启动→运行→停止”，其中第 3 组在启动后立即切后台再回前台，第 5 组连续快速停止/重启一次。
+3. 每次同时核对 MCP `get_proxy_status.running`、UI 文案、扩展进程、`NetworkVpnManager`/`VpnTunnel` 日志和实际抓包请求；等待以状态事件为准，不用固定长 sleep 代替断言。
+4. 通过标准：无 `vpn_state_mismatch`、无 2203002/2200003、无残留扩展/tun，UI 与原生状态一致，错误启动能在超时内进入可重试状态，原 VPN 状态恢复。
+5. 若复现 mismatch：保留完整时间线和提交/HAP，转为产品缺陷；不要靠 force-stop 或重启手机掩盖。若授权弹窗、用户切 VPN、USB 断连，则记 `inconclusive`。
+6. 清理：停止本次会话，仅当测试前已运行才恢复运行；移除本次 fport，不清空记录。
+
+## P1：补齐 MCP 流量边界与工具覆盖
+
+### P1-A：真实上游响应头与正文边界
+
+在当前 API 26 设备上，通过 `hdc reverse` 连接授权的本机测试源站，准备仅含合成数据的 `/headers`、`/text`、`/binary`、`/large-65537`、`/utf8-split` 端点。先确认请求确实经过设备代理/TUN，再测试；不要使用真实业务站点或用户已有抓包。
+
+| 子项 | 操作与断言 | 通过标准 |
+| --- | --- | --- |
+| 真实请求/响应头 | 请求带固定 `X-Mcp-Verify`、重复头、单引号值；源站返回 `X-Origin-Test` 与重复响应头 | 保护关闭时详情请求/响应头名称和值正确，重复头不丢失；重新开启保护后均为空或按既有递归策略脱敏 |
+| 大文本截断 | 发送 65537 字节文本 | `bodyBytes=65536`、`bodyTotalBytes=65537`、`bodyTruncated=true`、`bodyStatus=truncated`；生成代码明确不完整 |
+| UTF-8 边界 | 让多字节字符恰好跨越 64 KiB 截断点 | 不输出非法 UTF-8；仅丢弃不完整尾字符，`bodyBytes` 与状态如实记录 |
+| 二进制/NUL | 发送含 NUL、`0xFE/0xFF` 的正文 | `bodyStatus=binary_body_omitted`、不生成 `--data` 文本；`get_flow_body` 仍以 base64 返回原始字节并可哈希比对 |
+| 无 body / body 元数据缺失 | 对无请求体记录导出；用可控测试替身验证 metadata 缺失分支 | 分别返回 `absent`、`body_meta_missing`，不得生成看似完整的正文；真实设备无法制造缺失元数据时，该分支保留主机覆盖并注明 |
+| released | 先追踪 `CaptureIndex::Release()` 的真实生产调用路径 | 若存在可达操作，验证详情/body/export 按现有语义拒绝；**当前检索未发现生产调用点，不能虚构触发方式**。若无可达路径，标记 `not reachable in production`，或另行批准增加仅测试构建的调试入口 |
+
+每次只对合成记录临时关闭 `redactContent`，结束立即恢复原值并再次读取详情确认。测试源站、reverse 和 fport 全部清理。
+
+### P1-B：43 个工具按风险分组补全
+
+不建议在真实用户库上一次性盲目调用。先导出/备份测试数据或使用隔离测试 SupportRoot；每组前后用 `list_rules`、`list_hosts` 和 UI 对应列表核对，只按唯一 URL/name/pattern/index 清理。
+
+| 组 | 待补工具 | 验证方式与通过标准 |
+| --- | --- | --- |
+| 规则完整往返 | `create_breakpoint`、`update_breakpoint`、`remove_breakpoint`、`create_redirect`、`update_redirect`、`update_map_local`、`set_hosts_enabled` | 每类使用唯一临时项，覆盖创建、读取/更新、启用/禁用、删除；索引漂移时按唯一 URL 重新定位，最终数量和全局 enabled 恢复。真实断点暂停/放行另在 5.5 验证 |
+| 收藏与历史 | `add_favorite`、`list_histories` | 对合成 record 添加收藏，在 UI 核对后经 UI 删除（当前没有对应 MCP 删除工具）；历史列表核对 offset/limit/generation，只读，不删除归档 |
+| SSL/代理/抓包状态 | `get_ssl_proxying_list`、`enable_ssl_proxying`、`set_system_proxy`、`toggle_recording` | 先记录原值；只对测试规则或合成域名启用/禁用，验证实际返回与 UI/原生状态。若产品明确为 VPN 托管且返回 `system_proxy_is_vpn_managed`，按该既有契约判定，不把“不能设置”误记为失败；结束恢复原状态 |
+| 请求发送/重放 | `send_request`、`replay_flow` | `send_request` 先验证 loopback 被 `blocked_address` 拒绝；成功路径使用用户授权的公网 HTTPS 测试端点（public-only），不得为绕过限制改用私网。`replay_flow` 对本地测试源站执行并核对状态/正文；两者都必须 `confirm:true`，结束不保留 replay 临时项 |
+| 破坏性行为 | `clear_session`、token 轮换（UI） | `clear_session` 只在隔离数据集或用户明确批准后验证“无 confirm 拒绝 + confirm 仅清当前会话”；当前真实库有 5 条记录，禁止直接清空。token 轮换会使现有客户端失效，仅在用户明确要求时于 UI 执行并立即更新测试客户端，测后恢复可用连接 |
+
+### P1-B2：43 工具覆盖对账索引
+
+“已过”表示 R6 已有真机正向/边界证据，但不代表所有参数组合；“待补”按 P1-A/P1-B/P1-C 执行。后续每轮只更新本表状态，不删除历史证据。
+
+| 状态 | 工具 |
+| --- | --- |
+| 已过（待补参数矩阵） | `get_proxy_status`、`list_rules`、`list_hosts`、`get_rewrite_detail`、`get_script_detail`、`get_script_template`、`get_certificate_status`、`list_histories`、`list_flows`、`search_flows`、`get_flow_detail`、`get_flow_body`、`export_flow_curl`、`generate_code`、`create_block`、`update_block`、`remove_block`、`create_rewrite`、`update_rewrite`、`remove_rewrite_rule`、`create_script`、`update_script`、`remove_script`、`add_host`、`remove_host`、`create_map_local`、`remove_map_rule`、`toggle_recording` |
+| 待补：流帧/生命周期 | `get_flow_messages`：准备 SSE/WebSocket 合成记录，验证 start/count、默认拒绝、保护关闭后读取、释放/重启后的错误；与 5.7 同步 |
+| 待补：规则往返 | `create_breakpoint`、`update_breakpoint`、`remove_breakpoint`、`create_redirect`、`update_redirect`、`update_map_local`、`set_hosts_enabled` |
+| 待补：证书/代理状态 | `get_ssl_proxying_list`、`enable_ssl_proxying`、`set_system_proxy` |
+| 待补：收藏/历史写入 | `add_favorite`（list_histories 已过；收藏删除走 UI） |
+| 待补：受控外部动作 | `send_request`、`replay_flow` |
+| 待补：隔离数据/明确批准 | `clear_session` |
+
+每个工具至少记录：正常路径 1 条、必要确认/权限拒绝 1 条、无效 id/参数 1 条；只读工具不制造写入，破坏性工具不得在真实用户数据上试错。
+
+### P1-C：完整 5.14 的剩余部分
+
+1. **审计内容**：通过 `hdc shell -b com.aquascope.app cat data/storage/el2/base/files/mcp-audit.jsonl` 在设备侧统计本次 tool/outcome；报告只记录条数和布尔断言：不含 token、Authorization、Cookie、正文和完整参数。不要把审计原文复制进对话或仓库。
+2. **远程边界**：确认 MCP 仅监听 loopback；从另一台同局域网设备/主机对设备 LAN IP 的 9127 做一次受控连接尝试，应不可达。不得扫描端口或暴露到公网；临时 fport 只绑定测试主机并在 finally 删除。
+3. **确认与限流**：连续错误 token 达到阈值后验证 429 与过期恢复；不要影响用户已有 token。`send_request`/`clear_session` 无确认拒绝已覆盖，确认后的成功路径按 P1-B 的隔离条件执行。
+4. **UI 与生命周期**：MCP 页面启动/停止、端口非法值、保护开关、复制/轮换分别验证；后台轮询期间发一个只读 `platformCommand`，确认命令回执与后台 MCP 分发不中断。
+
+## P2：需要人工配合的设备矩阵项
+
+每项沿用矩阵中“前置 / 步骤 / 通过 / inconclusive / 清理”，以下是一轮可执行安排：
+
+| 项目 | 需准备 | 本轮关键动作与证据 |
+| --- | --- | --- |
+| 5.2 TUN 字节一致性 | USB reverse、授权本地源站、1 KiB/1 MiB 二进制样本 | 分别经 TUN 与 HTTP 代理上传/下载；比对线路字节、body store、get_body base64 与导出 SHA-256；保存 HTTP/2 逐流记录。DNS/源站异常或无法确认路径记 inconclusive |
+| 5.3 CA/mTLS | 用户安装并信任测试 CA、测试站点和客户端证书 | 未信任失败、信任后成功、证书选择/取消、CA 导入/导出；只记录错误码和是否泄露私钥。不得使用真实生产证书 |
+| 5.5 断点 | 可重复合成请求、用户操作断点页面 | 请求/响应断点各执行修改、放行、丢弃、取消；核对线路与索引一致、超时和迟到决定不影响新请求；恢复全局开关并清理 pending |
+| 5.6 后台与系统取消 | 至少 10 分钟、固定 `/ping`、允许后台运行 | 退后台持续采样，记录扩展/进程/状态；再测试系统取消与恢复。用户清理后台、切换 VPN 或 USB 断连只能记 inconclusive |
+| 5.7 详情/HEX/TEXT/流帧 | HTTP、二进制、SSE、WebSocket 合成记录 | 切换 headers/body/tree/messages、TEXT/HEX、offset 翻页、离开重进和迟到响应；核对页边界、截断提示、旧响应不覆盖新详情。不要用 P1 的 MCP 断言替代 UI 手势与渲染证据 |
+| 5.10 导出与系统面板 | 含合成敏感头的记录、可写保存目录 | HAR、正文、zip（若提供）分别保存与取消；核对解析、哈希、脱敏、临时文件清理和取消无成功提示 |
+| 5.13 工具箱/脚本/二维码/分享 | 固定输入向量、无外网脚本、用户识别分享目标 | JSON/编码/AES/时间对照固定向量；脚本正常、超时、取消后可再运行；二维码和系统分享取消/成功各一次；验证受保护路径不可读 |
+| 5.16 旧数据迁移 | 可恢复的旧 `flutter.` 前缀数据副本、StringList 样例、允许覆盖安装的同签名包 | 先备份，再覆盖安装、重启、核对 22 路径/规则/历史/收藏与未知字段；在 UI 和 MCP 各做一次新写入并重启复读。失败按备份恢复，不在唯一生产数据上试验 |
+| 5.14 整项 | P1-C 完成 | 汇总自动子集、远程边界、审计、UI 与生命周期证据后，才可在人工报告中给出整项 pass/fail |
+
+人工记录可按 `tool/device_acceptance.py --manual` 的现有格式提供：每个 case id 对应 `status/reason/observations`，再运行：
+
+```powershell
+python tool/device_acceptance.py --hdc "<SDK>\default\openharmony\toolchains\hdc.exe" `
+  --device 5MT0226331013880 --manual build/device-test/r7/manual.json `
+  --only 5.1,5.2,5.3,5.5,5.6,5.7,5.10,5.13,5.14,5.16 `
+  --out build/device-test/r7/manual-summary.json
+```
+
+## P3：API 20–24、API 25/27+ 与发布外部条件
+
+1. **逐档设备验证**：每台设备记录实际 API，安装与该 API 匹配且经授权签名的测试 HAP。现有兼容包由 API 26 SDK 降版本构建，**不能标成旧 SDK 编译或旧系统已验证**。
+   - API 20/21：优先验证无 `protectProcessNet` 时的自身包名过滤、TCP/UDP 无回环、启停后无残留。
+   - API 22：验证 `protectProcessNet` 实际调用和失败回退；API 23/24 同时核对 socket fd 路径。
+   - API 20–24：安装后先检查 4 个原生库加载、VPN 启动、TLS、QuickJS、zstd/brotli、历史写入和 `hilog` 动态链接错误；再抽跑 5.1、5.2、5.4、5.7、5.14、5.16。
+   - 若出现符号缺失或原生崩溃，保留 `.so`、未定义符号与崩溃栈对应关系，判 `fail`；需要旧 sysroot 重新链接时另立构建任务。
+2. **API 25**：仍保持 `blocked: official mapping unconfirmed`；取得权威 `x.y.z(25)` 映射后才允许 `-Api 25` 构建，再重复上述验证，不得从 24 推断。
+3. **API 27+**：当前无 SDK/设备结论。先完成 `.d.ts`、行为变更、NDK、VPN/窗口/后台/证书差异评审，再按前向适配矩阵执行，不能写“全兼容”。
+4. **发布条件**：自托管 runner 完成一次成功和两次受控失败运行；ASan/UBSan/libFuzzer 在具备运行库的环境执行；AGC 发布证书/profile、release 签名候选包 `verify-app`、市场截图/隐私政策/权限说明分别留证。它们不属于当前 API 26 手机可独立完成的项目，继续标 `blocked`，不得写成设备验证通过。
+
+## 建议执行顺序与完成定义
+
+1. **第 1 轮（无需人工）**：P0 的 mismatch 定位 → P1-A 测试源站与边界 → P1-C 审计/远程边界。
+2. **第 2 轮（隔离数据）**：P1-B 规则、SSL/代理、replay/send；`clear_session` 必须等隔离数据集就绪。
+3. **第 3 轮（人工配合）**：5.2、5.3、5.5、5.6、5.7、5.10、5.13、5.16，按用户可用时间拆分，不必一次完成。
+4. **第 4 轮（外部设备）**：API 20–24 逐档；25/27+ 与 runner/sanitizer/发布材料保持独立阻塞清单。
+
+只有当每项都有明确最终状态、清理复核和脱敏证据，且 `review.md` 已追加实际结果，才称为“未覆盖项已收口”。即使全部主机和 API 26 测试通过，也不自动减少 `unverified=11`；审计映射更新必须另行核对。

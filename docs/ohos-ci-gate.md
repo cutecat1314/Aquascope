@@ -1,8 +1,34 @@
 # 自托管 Windows 门禁工作流
 
-`publish-unsigned.yml` 保持不变。新增 [`.github/workflows/native-gate.yml`](../.github/workflows/native-gate.yml) 在自托管 Windows runner 上复现完整门禁，因为编译基线 `targetSdkVersion: 26.0.1`、`runtimeOS: HarmonyOS` 依赖本机 DevEco SDK 与 MSYS2 工具链，公开托管镜像没有对应 SDK。
+`publish-unsigned.yml` 保持不变。新增 [`.github/workflows/native-gate.yml`](../.github/workflows/native-gate.yml) 在自托管 Windows runner 上复现完整门禁，因为编译基线 `targetSdkVersion: 26.0.0`、`runtimeOS: HarmonyOS` 依赖本机 DevEco SDK 与 MSYS2 工具链，公开托管镜像没有对应 SDK。
 
-**版本模型：API 26 是编译、目标和验收基线；API 20–25 是向下兼容范围，最低为 API 20 / `60000020`；API 27+ 是向上适配范围，必须使用对应 SDK 与设备单独验证，不因“高于 26”自动视为兼容。** 不再开展 API 12–19 下探。截至 2026-12-12，公开版本清单列出 20=`6.0.0`、21=`6.0.1`、22=`6.0.2`、23=`6.1.0`、24=`6.1.1`；API 25 未列出，不得猜测映射。
+**版本模型：API 26 是编译、目标和验收基线；API 20–25 是向下兼容范围，最低为 API 20 / `60000020`；API 27+ 是向上适配范围，必须使用对应 SDK 与设备单独验证，不因“高于 26”自动视为兼容。** 不再开展 API 12–19 下探。截至 2026-12-13 复核，公开版本清单列出 20=`6.0.0`、21=`6.0.1`、22=`6.0.2`、23=`6.1.0`、24=`6.1.1`；API 25 未获得权威映射，不得用相邻版本推断。本机实际编译 SDK 为 `26.0.0.105 / Release`，目标为 `260000026`；R6 提示词中的 `26.0.1.120 Beta1` 只是更早的历史前提。
+
+### API 25：官方映射缺失时的判定流程
+
+`tool/build_sdk_compat.ps1 -Api 25` 默认拒绝猜测，这是有意的安全门，不是遗漏。只有取得**华为官方版本清单/DevEco SDK 元数据/官方兼容文档**中“API 25 ↔ 精确 `compatibleSdkVersion`（形如 `x.y.z(25)`）”的对应证据后，才可按以下顺序解除：
+
+1. 记录来源 URL、查询日期、原文版本号和适用产品（HarmonyOS 而非 OpenHarmony 相邻命名），不得从 24=`6.1.1(24)` 推断 25。
+2. 用显式 `-SdkVersion <精确映射>` 运行隔离构建；脚本仍会校验括号内 API 必须为 25，并计算/核对 `minAPIVersion`。
+3. 要求 `COMPAT_OK`、官方高版本 API 警告为 0、4 个原生库、`targetAPIVersion=260000026`，再运行该 HAP 的包测试。
+4. 在 API 25 真机完成 VPN、证书、MCP、存储迁移与原生库启动验证后，才能把“构建兼容”升级为“该设备验收通过”。
+5. 若仍无权威证据，保持脚本拒绝并在版本矩阵写 `blocked: official API 25 mapping unconfirmed`；不得为了凑齐 20–25 而填写猜测值。
+
+### API 27+：前向适配清单模板（当前无 SDK、无适配结论）
+
+当前未安装/核验 API 27+ SDK，本轮**不产出兼容或已适配结论**。获得对应 SDK 与授权设备后，逐项填写证据，任何一项未完成都只能写 `blocked` 或 `inconclusive`：
+
+| 检查域 | 必做动作 | 通过证据/措辞 |
+| --- | --- | --- |
+| SDK 与包元数据 | 记录 `apiVersion/platformVersion/version/releaseType`、target、compile、min；确认 Release 类型与上架要求 | 实际 SDK 检查输出 + HAP `module.json`；不得沿用 26 的数值 |
+| `.d.ts` 能力差异 | 对 VPN/授权、窗口/输入法/导航栏、后台任务、通知、文件/偏好、证书、分享/扫码、N-API 声明做 since/deprecated/behavior 扫描 | 新 API 清单、调用点、守卫或替代实现；静态扫描 0 个未处理高版本调用 |
+| 行为变更 | 评审系统材质、权限弹窗、VPN 生命周期/finalizer、后台取消、键盘与窗口避让、文件选择器、证书信任、网络/回环策略 | 每项记录官方变更链接、影响页面、回归步骤和设备结果 |
+| 原生与协议 | 重建 OpenSSL/QuickJS/zstd/zstd 依赖，检查 NDK 符号、sysroot、64 位 ABI、TLS/HTTP2 行为 | 主机构建 + HAP 原生库清单 + 真机抓包/TLS 回归；不得由“能启动”推断协议正确 |
+| 必跑基准与用例 | 完整 `tool/ci_native.ps1`、API 27 包测试、`api_compat_scan`、VPN 快速重启/后台、MCP 43 工具与脱敏、HAR/正文哈希、长列表/内存/帧率 | 新基线计数只增不减或列明重命名；性能单次采样不得改写基线 |
+| 设备验证 | 至少覆盖启动、VPN 授权/拒绝/停止/重启、TLS/MITM、导入导出、迁移、键盘/旋转/分屏、后台取消 | 按实际 API/型号/提交/HAP SHA-256 记录；11 项审计在映射更新前不手工减少 |
+| 发布与回滚 | 核对 AGC 目标 API、签名 profile、市场审核材料；保留 API 20–26 回滚包和数据迁移备份 | Release 验证 + 安装/覆盖升级/回滚说明；除非另行获批，不修改 `dist` 跟踪策略 |
+
+措辞规则：只能写“已在 <API/设备/SDK> 验证 <具体项目>”；不得写“API 27+ 全兼容”“高于 26 所以没问题”。未实测的更高 API 继续标为未验证。
 
 ### 现有系统能力适配矩阵（2026-12-12）
 
@@ -70,11 +96,11 @@ runner 机器必须预装：
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$env:DEVECO_SDK_HOME = 'D:\Appdata\DevEco Studio\sdk' # 按实际路径
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk' # 按实际路径
 python --version                    # 必须 3.12.x
 node --version
 python tool/sdk_version_check.py --sdk-root $env:DEVECO_SDK_HOME
-# 期望：apiVersion=26 platformVersion=26.0.1 version=26.0.1.120 releaseType=Beta1
+# 期望：apiVersion=26 platformVersion=26.0.0 version=26.0.0.105 releaseType=Release
 Test-Path ohos/build-profile.json5 # 只检查存在，不读取/打印内容
 Test-Path .sign                   # 仅由 provisioning 管理，禁止日志展开
 Get-PSDrive C                     # Free >= 20 GB
@@ -95,7 +121,7 @@ workflow 的 Preflight 已包含上述关键项（SDK 断言、20 GB、长路径
 
 ### C. 成功运行证据
 
-记录：run URL、run id、commit SHA、runner 名/标签、SDK 行、CTest/Node 计数、Debug/Release HAP 哈希、artifact `native-gate-evidence` 下载后的 SHA-256。artifact 中 `gate.log` 必须退出 0，`audit.log` 仍为 `blocking=0, contract_mismatch=0, integration_errors=0, unverified=11, stable_error=53, runtime_error=46`；`hap-sha256.txt` 必须含 `SDK: apiVersion=26 ...` 与 `API: min=60000020 target=260001026 compile=26.0.1.120 release=Beta1`；公开模板同时固定 `compatibleSdkVersion=6.0.0(20)` 与 `targetSdkVersion=26.0.1`。完整门禁还必须包含 `build_sdk_compat.ps1 -Api 20` 的 `warnings=0` 证据，兼容包也必须保持目标 `260001026`。这些结果不等同于已验证 API 20–25 设备；API 27+ 尚无适配结论。与本机哈希比较时只比较**同一源码提交、同一配置**；时间戳/签名不同则记录差异，不要求字节相同。
+记录：run URL、run id、commit SHA、runner 名/标签、SDK 行、CTest/Node 计数、Debug/Release HAP 哈希、artifact `native-gate-evidence` 下载后的 SHA-256。artifact 中 `gate.log` 必须退出 0，`audit.log` 仍为 `blocking=0, contract_mismatch=0, integration_errors=0, unverified=11, stable_error=53, runtime_error=46`；`hap-sha256.txt` 必须含 `SDK: apiVersion=26 ...` 与 `API: min=60000020 target=260000026 compile=26.0.0.105 release=Release`；公开模板同时固定 `compatibleSdkVersion=6.0.0(20)` 与 `targetSdkVersion=26.0.0`。完整门禁还必须包含 `build_sdk_compat.ps1 -Api 20` 的 `warnings=0` 证据，兼容包也必须保持目标 `260000026`。这些结果不等同于已验证 API 20–25 设备；API 27+ 尚无适配结论。与本机哈希比较时只比较**同一源码提交、同一配置**；时间戳/签名不同则记录差异，不要求字节相同。
 
 ### D. 失败语义演练（需同仓库非主分支/PR，不得用 fork）
 
@@ -106,8 +132,137 @@ workflow 的 Preflight 已包含上述关键项（SDK 断言、20 GB、长路径
 
 **回滚**：注销 runner、移除仓库 Variable、恢复上一版 `native-gate.yml` 均可；不影响 `publish-unsigned.yml`。当前阻塞项：已注册 runner、推送授权、两次真实 run URL。
 
+### R6 证据记录模板（2026-12-13，仍 blocked）
+
+当前没有 runner 注册或真实 Native gate run，以下字段必须由实际运行填写，不能用本机 `ci_native.ps1` 替代。成功运行 1 次；失败语义至少验证“断言失败导致非零”和“证据步骤仍上传/总结标红”两类场景，可合并为两次受控失败演练。
+
+```text
+run_url=
+run_id=
+commit_sha=
+runner_name=
+runner_labels=self-hosted,windows,x64,aquascope
+workflow_ref=
+started_at= / finished_at=
+sdk=apiVersion=26 platformVersion=26.0.0 version=26.0.0.105 releaseType=Release
+ctest=65 -> 实际通过数/总数
+node=188 -> 实际通过数/总数
+material_policy=selftest + scanned .ets / violations
+compat_api20=warnings=0 native=4 min=60000020 target=260000026
+audit=contract_mismatch=0 integration_errors=0 unverified=11 stable_error=53 runtime_error=46
+debug_hap_sha256=
+release_hap_sha256=
+artifact=native-gate-evidence
+artifact_sha256=
+failure_drill=失败用例名 / 非零退出码 / 证据是否上传 / run URL
+```
+
+失败演练只在同仓库临时分支或 PR 进行，禁止 fork PR；不得向主分支推送故意失败的提交。完成后回滚临时断言并删除/停用分支。`unverified=11` 不因 CI 成功而减少。
+
+### Sanitizer / libFuzzer 外部条件（blocked）
+
+本机 MSYS2 `mingw-w64-ucrt-x86_64-compiler-rt` 虽包含 builtins/fuzzer/profile，但缺少可用的 ASan/UBSan 运行库，因此本轮**没有运行也没有通过** ASan/UBSan/libFuzzer。解锁需要：提供匹配当前编译器的 `libasan`/`libubsan`（或改用带完整 sanitizer runtime 的受支持工具链）、确认 CMake 的 sanitizer 开关能链接成功，并为 libFuzzer 准备固定语料、最大长度、运行时长/迭代上限与崩溃 artifact。执行后分别记录构建命令、运行命令、退出码、用例数、语料版本、崩溃/去重结果与修复提交；环境未满足时只能写 `blocked: runtime unavailable`，不能写 pass。
+
 ## 已知边界
 
 - 设备/VPN 验收不在本工作流内；`unverified` 不会因为 CI 变绿而减少。
 - runner 的 `ohos/build-profile.json5` 若缺失，Hvigor 无法完成 Debug/Release 包检查；这属于环境前置，不是工作流放宽。
 - 性能阶段仍只采集主机数据；设备性能必须在设备验收中单独测量。
+
+## 沉浸式系统材质禁用与 API 20–25 兼容（2026-12-13）
+
+### 官方依据与结论
+
+HarmonyOS 26.0.0 起，Dialog、Toast、AlphabetIndexer 与文本选择菜单默认开启沉浸式系统材质。官方 `uiMaterial` / `MaterialState` 的起始版本为 26.0.0；在不支持沉浸式材质的设备上，该设置“可设置但无效果”；`MaterialState.DISABLE` 的语义是禁止所有组件开启沉浸式材质，即使组件主动设置材质参数也不生效。`metadata` 自 API 9 起就是通用 name/value 容器，API 20–25 不解析 `ohos.arkui.UIMaterial.state`，会将其作为未知条目安全忽略。
+
+因此本工程采用 entry 模块级 metadata 全局禁用，而不是逐组件关闭：API 26 恢复原有不透明背板，API 20–25 渲染路径不变，不需要 `canIUse`、`apiAvailable`、`MaterialProbe` 或任何运行时版本分支。配置即事实，设备能力差异由系统自行处理。
+
+### 配置契约
+
+| 项 | 值 | 约束 |
+| --- | --- | --- |
+| 配置文件 | `ohos/entry/src/main/module.json5` | 唯一配置改动 |
+| 层级 | `module.metadata[]` | 与 `pages`、`querySchemes` 同级；不得放入 ability 级 |
+| 键 | `ohos.arkui.UIMaterial.state` | 大小写固定，不得改写 |
+| 值 | `disable` | 对应官方 `MaterialState.DISABLE` 的小写形式；禁止数值 `2`、`enable`、`default` 及其他拼写 |
+| 模块类型 | `module.type = "entry"` | 已满足；配置只对 entry 模块生效 |
+| 回滚 | 删除该 metadata 条目 | 不涉及缓存清理或版本号调整 |
+
+### 受影响弹层清单
+
+8 处确认对话框均只传 `title`、`message`、`primaryButton`、`secondaryButton`，没有显式设置 `backgroundColor`、`backgroundBlurStyle` 或 `shadow`；Toast 只设置 `message` 与 `duration`；文本选择菜单由系统根据 `copyOption(CopyOptions.LocalDevice)` 创建，业务代码没有可配置的菜单选项。因此本工程必须依赖全局 disable，逐组件关闭既不可行也不必要。
+
+| 类别 | 位置 | 当前 options | 结论 |
+| --- | --- | --- | --- |
+| 确认对话框 | `NativeAdvancedPage.ets:89,157` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeCaptureHome.ets:179` | 仅消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeCertificatePage.ets:36` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeDocumentPage.ets:32` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeFavoritesPage.ets:39` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeHistoryPage.ets:44` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeReplayPage.ets:60` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| 确认对话框 | `NativeRulePage.ets:68` | 仅标题/消息/按钮 | 全局 disable 覆盖 |
+| Toast | `NativeUiStore.ets:544` | 仅 `message`/`duration` | 全局 disable 覆盖 |
+| 文本选择菜单 | `NativeAboutPage.ets:96` 等 `copyOption` 文本 | 系统创建 | 全局 disable 覆盖 |
+
+### 三档验证矩阵
+
+| 档位 | 环境 | 验证操作 | 通过标准 | 当前证据 |
+| --- | --- | --- | --- | --- |
+| 1 | API 26，支持沉浸式材质 | 冷启动，依次打开 8 个确认框、Toast，长按可复制文本 | 全部背板不透明，无材质折射或半透明叠加；状态栏/导航栏仍由 `NativeSystemBars` 现有取色逻辑决定 | PASS（HUAWEI Mate 80 Pro Max，API 26 Release）：确认框背板采样 `(248,248,249)` 不透明；长按 SHA-256 的文本选择菜单正常；状态栏/导航栏正常。Toast 见下方既有问题说明 |
+| 2 | API 26，不支持沉浸式材质或低算力 | 同档位 1 | 结果与档位 1 一致；“设置可设置但无效果”属预期，不得误判为缺陷 | blocked：无“不支持材质/低算力”的 API 26 设备；官方语义“可设置但无效果”已记录，不误判为缺陷 |
+| 3 | API 20/21（兼容范围 20–25） | 冷启动、启停 VPN、打开 8 个确认框与 Toast | 界面、文案、Toast 位置/时长/背景与改动前逐像素一致；无 module.json5 解析警告、崩溃或白屏 | 构建/静态证据通过；运行时 blocked：无可用 API 20/21 设备 |
+
+**证据边界**：档位 1/2 不能因为 API 20 构建成功而判定通过；档位 3 也不能因为 API 26 配置存在而判定通过。三档运行时结论必须分别记录；档位 1 已在 API 26 真机执行，档位 2、3 仍为 blocked，不得用构建或静态扫描替代运行时验收。
+
+### 当前证据状态（2026-12-13）
+
+- API 20 Debug 兼容构建实际执行（本机无 `pwsh`，使用仓库支持的 Windows PowerShell 5.1 等价命令）：
+
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 20 -Configuration Debug
+  ```
+
+  退出码 0，输出 `COMPAT_OK api=20 minAPIVersion=60000020 target=260000026 warnings=0 native=4`；产物为 `build/sdk-compat/artifacts/Aquascope-api20-debug-unsigned.hap`，结果 JSON 为 `build/sdk-compat/artifacts/api20-20261213-170310.json`。
+- 源码策略扫描：`python tool/check_material_policy.py --self-test` 四类夹具全部通过；默认真实扫描 85 个 `.ets` 文件，0 违规。
+- HAP 产物断言已加入 `test/ohos_native_build_test.py`：打包后的 `module.json` 必须含 `ohos.arkui.UIMaterial.state` 且值为 `disable`。对上述 API 20 兼容 HAP 的 `module.json` 已做只读核对：`module.type=entry`，metadata 为 `[{"name": "ohos.arkui.UIMaterial.state", "value": "disable"}]`；最终完整门禁中的 unittest 断言与 API 26 Debug/Release 包检查均已执行并通过。
+- API 26 真机验收（2026-12-13）：HUAWEI Mate 80 Pro Max（系统 API 26 Release，serial `5MT0226331013880`）安装并启动成功（`devecocli run --skip-build`，`Smoke: PASS`）。HTTPS 与证书页“恢复上次证书”确认框背板像素采样为 `(248,248,249)`，页面被遮罩压暗而弹窗背板不透明、无文字透出；长按 SHA-256 文本弹出系统文本选择菜单（复制/翻译/分享/搜索），均正常；状态栏与导航栏取色正常。截图证据：`05-ca-confirm.png`、`25-default-dialog.png`、`35-text-menu.png`、`36-restored-dialog.png`。
+- A/B 对照结论：临时移除 metadata 后重新构建并安装默认构建，确认框同为不透明近白，与该设备上的禁用构建视觉不可区分；因此本机无法用“视觉差异”单独证明 metadata 生效，生效证据以 HAP 内 metadata 契约与官方语义为准，不虚构运行时差异。A/B 后已恢复 metadata、复建并重装，包内 metadata 复核为 `disable`。
+- Toast 既有问题（非本改动回归）：Toast 日志显示完整挂载/动画/卸载，但截图仅见阴影、内容不可见；两种构建均出现 `AceTheme ... not contains toast_pattern!` 警告，A/B 默认构建表现一致，判定为既有主题资源问题，另案跟踪。
+- 最终完整门禁：`powershell -NoProfile -ExecutionPolicy Bypass -File tool\ci_native.ps1 -SdkRoot "D:\DevEco Studio\sdk"` 退出码 0；SDK `26.0.0.105 / Release`；CTest 65/65；Node 188/188；material-policy 自检 4/4 + 真实扫描 0 违规；API 20 兼容构建 `warnings=0 native=4`；Debug/Release HAP 各 10/10；audit blocking=0；CI_TOTAL 72.93s。
+- 系统栏逻辑未改动：`git diff` 对 `ohos/entry/src/main/ets` 为空，`NativeSystemBars.ets` 仍按 `native_surface`/`native_background` 资源色推导状态栏与导航栏，未引入任何材质 API。
+
+### 代码红线与门禁
+
+- 禁止在 `ohos/entry/src/main/ets/**/*.ets` 中 import `uiMaterial`，包括从 `@kit.ArkUI` 命名导入、默认导入、副作用导入与动态 import 字符串；禁止调用 `systemMaterial`。
+- 检查器剥离 `//` 与 `/* */` 注释，注释中的说明文字不算违规；普通字符串文案不算代码引用，但 import 说明符中的同名 token 必须命中。
+- 门禁命令与退出码：
+
+  ```powershell
+  python tool/check_material_policy.py --self-test
+  python tool/check_material_policy.py
+  ```
+
+  `--self-test`：退出码 0 表示四类临时夹具（干净文件、`uiMaterial` import、`systemMaterial` 调用、注释提及）全部符合预期，非零表示自检失败。默认真实扫描：退出码 0 表示无违规，1 表示发现违规并逐条输出 `file:line: token`，2 表示扫描根不存在。`tool/ci_native.ps1` 的 `material-policy` 阶段顺序执行上述两条命令，使用既有 `Invoke-Checked`；任一非零即终止完整门禁并保留输出。
+
+  **2026-12-13 本轮证据**：`--self-test` 输出 `MATERIAL_POLICY_SELFTEST_OK 4/4`，退出码 0；默认真实扫描输出 `MATERIAL_POLICY_OK scanned 85 .ets files`，退出码 0。
+
+### 被否定的备选方案
+
+- **B：逐组件调用 `systemMaterial(uiMaterial.Material.empty)`**。否决原因：必须 import 仅 26.0.0 存在的 `uiMaterial`，直接违反 API 20 兼容红线；`showAlertDialog` 不接受该属性，需要把 8 处确认框迁移到 `openCustomDialog`，并连带改动弹层状态与系统栏取色，改动面和回归风险远超单个 metadata。
+- **C：保留 `MaterialState.DEFAULT` 不动**。否决原因：默认语义随系统版本漂移，只对“未设置背景色”的弹层生效；无法保证 API 26 支持设备、API 26 不支持设备与 API 20/21 三档一致，也无法用稳定断言验证。声明 `DISABLE` 才是显式、可审计、可回滚的事实。
+
+### 回滚
+
+删除 `ohos/entry/src/main/module.json5` 中 module 级 `metadata` 条目即可恢复系统默认行为；不需要清理 HAP/IDE 缓存，不需要调整 `compatibleSdkVersion`/`targetSdkVersion`，也不与任何版本号或签名配置耦合。回滚后重新构建并安装 HAP 生效。
+
+## 存储写入清单新鲜度门禁修复（2026-12-13，R6）
+
+此前 `tool/storage_inventory.py --check` 只检查 `contracts/writers.md` 是否存在，不比较生成内容，因此源码写入点行号漂移或新增写入路径不会使门禁失败。现将 `writers.md` 与其他生成文件一样进行全文比较：缺失报 `missing writers.md`，内容不一致报 `stale writers.md`，均退出 1。
+
+本次运行写入模式只更新了 `contracts/writers.md`，22 条存储路径和其他契约不变。新增登记：
+
+- `native-backend/src/runtime/certificate_editor.cpp:117`：CA 导出到用户选择的 `exports/` 托管路径，原子写入证书 PEM；不是 CA 权威材料的激活/替换事务。
+- `native-backend/src/runtime/native_backend.cpp:705`：`CommitConfig` 对 `.aquascope/config.cnf` 的单文件原子替换；位于 `control_` 临界区和后端配置组租约内，不参与多文档规则事务。
+
+其余为 `materialize.cpp`、`capture_session.cpp`、`editor.cpp`、`native_backend.cpp`、`cert_authority.cpp` 的行号漂移。当前评估：无需因此修改 `write_coordinator.cpp`；若未来允许跨进程设置写入或 CA 导出与恢复并发，应重新评估 epoch/锁协调。新增 3 个隔离测试覆盖一致、篡改、缺失；完整 `STORAGE.contract` 同时覆盖真实仓库新鲜度。

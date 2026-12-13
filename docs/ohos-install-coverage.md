@@ -30,20 +30,21 @@ python tool/api_compat_scan.py --sdk-root "$DEVECO_SDK_HOME" --min-api 20
 
 ## 2. 版本与形态
 
-Release 签名包的实测元数据（`build/native-delivery/Release/entry-default-signed.hap`）：
+Release 包的实测元数据（`build/native-delivery/Release/entry-default-unsigned.hap`，2026-12-13 Release SDK 重建）：
 
 ```
-bundle com.aquascope.app versionCode=1000000 (1.0.0) size=10131695
-api min=60000020 target=260001026 compile=26.0.1.120 releaseType=Beta1 debug=False
+bundle com.aquascope.app versionCode=1000001 (1.0.1) size=9992101
+api min=60000020 target=260000026 compile=26.0.0.105 releaseType=Release debug=False
 deviceTypes ['phone', 'tablet', '2in1']
 abis ['arm64-v8a'] nativeLibs=4
-signed True (signing block 102766 bytes, 0 META-INF entries)
-[PASS] minAPIVersion: package min API 20 (60000020), device API 26
-[PASS] deviceTypes / [PASS] abi / [PASS] signature
+signed False (signing block 0 bytes, 0 META-INF entries)
+[PASS] minAPIVersion: package min API 20 (60000020)
+[PASS] deviceTypes / [PASS] abi / [FAIL] signature: unsigned
 ```
 
 - `minAPIVersion=60000020` 解码为 HarmonyOS 6.0.0 / API 20，**API 26 设备全部通过版本门**，不存在"必须正好 API 26"的限制。
-- `targetAPIVersion=260001026` 只是目标提示，不构成安装门槛。
+- `targetAPIVersion=260000026` 只是目标提示，不构成安装门槛。
+- `apiReleaseType=Release`、`compileSdkVersion=26.0.0.105`，来自 DevEco Studio 26.0.0 Release 自带 SDK。
 - `deviceTypes` 覆盖 API 26 的三种商用形态。tv / wearable / liteWearable 不在列表内，属于产品选择（VPN 抓包在这些形态上没有使用场景），不是缺陷。
 
 ## 3. 系统能力（运行侧）
@@ -63,19 +64,19 @@ signed True (signing block 102766 bytes, 0 META-INF entries)
 
 早期按"模块级 syscap"做的粗筛会误报 `Window.SessionManager` 缺失——那来自 `@ohos.window` 里的分屏/快照接口，本应用没有调用；改成按调用点判定后消失。这也说明能力审计必须落到具体声明。
 
-## 4. 安装侧仍有两处未闭环
+## 4. 安装侧：Release SDK 已闭环，签名待恢复
 
-### 4.1 签名 profile 的设备白名单
+### 4.1 签名配置为空，当前包未签名
 
-包本身已签名：`hap-sign-tool verify-app` 输出 `number of block is: 1`、`Digest verify result: true`、`verify-app success`，签名块 102,766 字节。
+2026-12-13 切换到 DevEco Studio 26.0.0 Release 后，`ohos/build-profile.json5` 的 `signingConfigs` 为**空数组**，hvigor 输出 `Will skip sign 'hos_hap'` 并生成 `entry-default-unsigned.hap`。此前 102,766 字节签名块的证据来自旧 SDK 构建，不能套用到当前包。
 
-但签名是否"任意设备可装"取决于 profile 类型：debug profile 会列出允许安装的设备 UDID，release profile 不限。本项目按约定不读取 `.sign/**` 与签名配置，**本轮没有核 profile 类型**。判定方法（需授权）：用 `hap-sign-tool` 解出 profile 后只看 `type` 字段，不看证书与设备清单。
+- 本地安装与上架都需要重新配置签名材料；本项目按约定不读取 `.sign/**`，也不打印签名配置。
+- profile 类型（debug/release）仍未核；判定方法（需授权）：用 `hap-sign-tool` 解出 profile 后只看 `type` 字段，不看证书与设备清单。
+- 要覆盖"所有机型"并上架，需要 AppGallery Connect 的**发布证书 + release profile**。
 
-要覆盖"所有机型"，需要 AppGallery Connect 的**发布证书 + release profile** 重新签名，本机签名配置产出的包不具备这个性质。
+### 4.2 SDK 发布类型已切换为 Release
 
-### 4.2 SDK 发布类型是 Beta1
-
-包元数据带 `apiReleaseType=Beta1`，来源是唯一安装的 SDK `HarmonyOS 26.0.1 / 26.0.1.120 / Beta1`。本地安装（`hdc install`）不受影响，但应用市场上架要求 Release 类型 SDK 构建，本机无法改变——需要另装 Release SDK 后重新构建。
+2026-12-13 已改用 DevEco Studio 26.0.0 Release 自带 SDK（`D:\DevEco Studio\sdk`，`HarmonyOS 26.0.0 / 26.0.0.105 / Release`，含 `default/hms`）。Debug/Release HAP 与 API 20–24 兼容包的 `apiReleaseType` 均为 `Release`，编译/目标基线为 API 26.0.0 / `260000026`。
 
 ## 5. ABI 覆盖
 
@@ -93,12 +94,44 @@ signed True (signing block 102766 bytes, 0 META-INF entries)
 
 真正的剩余风险不在代码，而在分发：
 
-1. 用 release 证书 + release profile 重新签名（需 AGC 凭据）；
-2. 用 Release 类型 SDK 重新构建（本机只有 Beta1）；
+1. 用 release 证书 + release profile 重新签名（需 AGC 凭据）；当前本地包未签名。
+2. Release SDK 构建已完成（`26.0.0.105 / Release`），不再需要"另装 Release SDK"。
 3. 若还要覆盖模拟器/x86 目标，按第 5 节补 `x86_64` ABI。
 
 ## 7. 未验证
 
 - 没有在 API 20–25 或非 arm64 设备上实际安装运行；本机只有一台 API 26 arm64 设备。
-- profile 类型未核（按约定不读签名材料）。
+- 当前包未签名，profile 类型未核（按约定不读签名材料）。
 - HMS Core 缺失场景下的扫码/分享降级未实测。
+
+## 8. R6 上架前置盘点与发布执行单（2026-12-13）
+
+> 本表只记录可公开核验的条件，不读取或推断 `.sign/**`、根 `ohos/build-profile.json5` 的签名段或 `local.properties`。`blocked` 不等于产品代码失败，也不得写成发布就绪。
+
+| 阻塞项/条件 | 责任方 | 当前状态与判定方式 | 解除条件/证据 |
+| --- | --- | --- | --- |
+| Release 类型 SDK | 开发/构建 | **已满足（本机）**：`26.0.0.105 / Release`，`target=260000026`；R6 的 Beta1 前提已过时 | 每次发布重新运行 `tool/sdk_version_check.py`，保留实际输出；换 SDK 后重建 HAP，不能沿用旧证据 |
+| AGC 发布证书 | 用户/发布管理员 | **blocked：未闭环**；不检查、不打印私钥或证书内容 | 在 AGC 申请并由受控签名流程使用发布证书；只保留官方签名校验结果与 SHA-256 |
+| release profile / 包名与设备授权 | 用户/发布管理员 | **blocked：profile 类型未核**；当前公开文档记录本地包未签名 | 配置 AGC release profile；获授权后仅核验 profile 的 `type`、bundle/device 适用范围，不输出证书/设备标识等敏感内容 |
+| 官方签名校验 | 发布/开发 | **未形成本候选包证据**；历史 `verify-app success` 不覆盖重建后的不同哈希 | 对精确 HAP 运行 `hap-sign-tool verify-app`，退出 0 + `verify-app success`，记录 HAP SHA-256、日志和时间 |
+| 版本号与标签 | 维护者 | 当前 `1.0.1 / versionCode=1000001`，`1.0.1` 指向 `c69b17f`，而 HEAD 已在其后；本轮未改版本 | 新发布必须提升 `versionName/versionCode` 并从对应提交打新标签；避免 `-AllowExistingTag` 让旧标签取到旧产物。是否升级及具体版本待用户批准 |
+| x86_64 ABI（仅模拟器/x86 分发需要） | 产品 + 原生开发 | **not planned / 待产品决策**：仅 arm64-v8a，商用 phone/tablet/2in1 覆盖；x86_64 无包 | 若需要，按第 5 节三处联动改造、重建 OpenSSL、补 x86_64 包测试与模拟器/设备证据；否则在发布说明明确不支持 |
+| 11 项设备验收 | 测试/用户提供授权设备 | **blocked：`hdc list targets=[Empty]`，`unverified=11`** | 按设备矩阵逐项提交证据；不得手改审计计数。API 20–21 自环与旧 syscall 风险单列 |
+| AGC 应用市场材料 | 产品/运营/隐私负责人 | **blocked/未核**：截图、隐私政策、权限用途、应用介绍、年龄分级与测试账号未在本轮核验 | 按 AGC 清单准备实际包名/版本截图、可访问隐私政策、VPN/证书/通知/后台/文件访问等用途说明；不得把技术测试截图直接当市场素材 |
+| 发布隐私与合规 | 产品/法务/安全 | **待确认**：VPN 抓包、CA 安装、本地 MCP、历史/证书存储需在隐私政策与权限说明中准确披露 | 完成数据流与权限清单核对；明确数据是否离设备、MCP loopback/token、用户授权 CA；不把“本地处理”写成绝对无任何网络请求 |
+| 自托管 runner 门禁 | 维护者/机器管理员 | **blocked：runner 未注册**；本机完整门禁不能替代两次真实 Actions 运行 | 按 `docs/ohos-ci-gate.md` R4/R6 执行单完成成功 + 受控失败演练，记录 run URL/id、SHA、runner、计数、HAP/artifact 哈希 |
+| ASan/UBSan/libFuzzer | 原生开发/CI | **blocked：本机缺 ASan/UBSan 运行库，libFuzzer 未形成运行证据**；不能写已通过 | 在具备 compiler-rt 的工具链或 CI 镜像构建并运行，保留命令、退出码、语料/崩溃与修复记录 |
+| `dist/unsigned` 发布资产 | 维护者 | **保持方案 C**：继续跟踪现有 HAP；本轮未迁移、未改 workflow、未取消跟踪 | 只有单独获批后才调整；发布时核对标签提交与资产 SHA-256，避免旧标签/旧 HAP |
+
+### 发布执行顺序
+
+1. 先确定新版本号与目标市场 ABI；提升版本属于独立发布决定，本轮不修改 `AppScope/app.json5`。
+2. 在干净且已同步的提交上运行完整 `tool/ci_native.ps1`（不得使用 `-HostOnly` 作为包验收），保存 CTest/Node/审计/API 20 兼容/HAP 证据。
+3. 对同一提交的 Debug/Release HAP 计算 SHA-256；需要安装/上架时由受控 release 签名流程处理，再对**签名后的精确文件**运行官方 `verify-app`。
+4. 完成设备矩阵与 AGC 材料检查；任何 blocked 项都在发布说明中如实列出，不能用主机测试或历史真机结论替代。
+5. 推送/打标签/发布 workflow 与 `dist` 变更需用户另行明确批准；不得使用旧 `1.0.1` 标签配合 `-AllowExistingTag` 发布新构建。
+
+### 与 R4/R5 相比的变化
+
+- **已变**：SDK 从 Beta1/旧基线变为 `26.0.0.105 Release`；API 20–24 兼容包与包测试已有证据；API 26 材质/单入口/键盘完成特定真机验证；当前设备未连接。
+- **未变**：AGC 发布证书/release profile 未闭环、x86_64 未覆盖、11 项设备审计未减少、runner 未注册、sanitizer 不可运行、方案 C 与 `dist` 跟踪不变。

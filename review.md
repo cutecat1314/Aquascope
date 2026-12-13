@@ -504,3 +504,285 @@ API 24 初次包测试曾因规格把 `6.1.1` 的编码误写为 `60100024` 而�
 
 - 版本号提升到 1.0.1 是本轮决定：`1.0.0` 标签已指向旧提交，`-AllowExistingTag` 会让工作流按旧标签取产物，故必须升版本。
 - 未改动签名配置与根 `ohos/build-profile.json5`；未在 API 20–25 设备实装。
+
+---
+
+# 切换到 Release SDK（2026-12-13，只追加）
+
+用户要求“使用 Release SDK”，安装 DevEco Studio 26.0.0 Release（`D:\DevEco Studio`，版本 `26.0.0.865`），SDK 为 `HarmonyOS 26.0.0 / 26.0.0.105 / Release`（含 `default/hms`）。
+
+- 先提供的 `D:\Appdata\sdk` 是 OpenHarmony SDK（18/20/23/26.0.0），hvigor 报 `00303312 Cannot find the corresponding SDK version`，不能用于本工程的 HarmonyOS 运行时（工程使用 `@kit.ScanKit` / `@kit.ShareKit`）。
+- 仅修改受保护构建配置中的非密版本字段：`targetSdkVersion: '26.0.1' → '26.0.0'`；`compatibleSdkVersion: '6.0.0(20)'` 不变。未读取或打印签名段。
+- 用户环境变量 `DEVECO_SDK_HOME` 与 `ohos/local.properties` 的 `hwsdk.dir` 均指向 `D:\DevEco Studio\sdk`。
+- 工具与门禁同步：`tool/sdk_version_check.py`、`tool/deps_inventory.py`、`tool/artifact_hashes.py`、`tool/build_sdk_compat.ps1`、`test/ohos_native_build_test.py`、`native-gate.yml` 的 SDK/目标断言改为 `26.0.0.105` / `260000026` / Release。
+- 验证：Debug/Release HAP 构建成功；`module.json` 为 `min=60000020`、`target=260000026`、`compile=26.0.0.105`、`apiReleaseType=Release`。API 20–24 兼容包全部重建，`warnings=0 native=4`。
+- 完整门禁 `tool/ci_native.ps1 -SdkRoot "D:\DevEco Studio\sdk"` 退出码 0：CTest 65/65、Node 188/188、audit `blocking=0`、CI_TOTAL 72.93s。
+- 边界：新 IDE 下 `signingConfigs` 为空，hvigor 跳过签名，当前 HAP 为 unsigned；上架仍需 AGC 发布证书 + release profile。设备未连接，`unverified=11` 不变。
+
+---
+
+# R6 本地能力与门禁收口（2026-12-13，只追加）
+
+## 前提复核与批准状态
+
+- R6 提示词称工作区 13 条改动；开始时实测 `git status --porcelain` 为 **40 条（34 修改 + 6 未跟踪）**，包含此前 SDK/兼容/发布文档工作。`master` 领先 `origin/master` 0。按停止条件未执行任何 Git 写操作。
+- R6 的 SDK `26.0.1.120 Beta1` 前提已过时；实测 `apiVersion=26 platformVersion=26.0.0 version=26.0.0.105 releaseType=Release`，HAP `min=60000020 target=260000026 compile=26.0.0.105`。
+- 第 1 项只交付盘点/切片/版本判断；第 6 项只交付 TLS 映射与文案草案，未改错误契约、`NativeUiErrors.ets` 或资源；第 7 项外部条件保持 blocked。未读取 `.sign/**`、根 `ohos/build-profile.json5` 或 `local.properties`。
+
+## 已完成实现
+
+### MCP 详情、导出、列表与搜索
+
+仅改 `native-backend/src/mcp/dispatcher.cpp`、`native-backend/tests/test_mcp_tools.cpp` 与 `SKILL.md`；43 个工具名、索引结构、共享 `tools/advanced.*` 均未变。
+
+- `get_flow_detail`：保留原 7 个摘要字段，增加 `protocol/reason/requestHeaders/responseHeaders/headersRedacted`；HTTP/2 伪头不进入 MCP 头数组。保护开启时头数组为空；关闭后返回普通头，生产结构化脱敏仍识别敏感 `{name,value}`。
+- `export_flow_curl` / `generate_code`：共享请求头与正文前缀；剔除 `Content-Length`、过滤 `Accept-Encoding` 的 `br`，三种语言一致。curl 使用 `--data-raw` 并转义单引号，避免 `@file` 读取与 shell 引号破坏；fetch 用二元头数组保留重名头，Python 用 requests 字典并合并重名头，字符串经 JSON 编码。
+- 正文最多前 **65536 字节**，返回 `bodyStatus/bodyBytes/bodyTotalBytes/bodyLimitBytes/bodyTruncated`。状态包括 `included/truncated/absent/body_meta_missing/read_failed/redacted/binary_body_omitted`；NUL、非法 UTF-8 或截断处不完整的 UTF-8 正文不作为文本输出，仍可用 base64 `get_flow_body`。保护开启时不带捕获头/正文并清洗生成代码中的 URL 秘密；关闭后才导出完整可用数据。释放记录仍为 `request_expired`。
+- `list_flows`：`offset` 默认 0，`limit` 默认/上限 200，保持无参数最多 200 条与 newest-first；`total` 始终为索引总数，新增 `matchedTotal/nextOffset/hasMore/offset/limit`。支持精确 `method` 与 `status`，复用现有 `query::Search`，仅扫描最近 200 条；`windowScoped/windowSize/windowCapacity/windowLimited` 明确范围。`host` 无索引能力，返回 `host_filter_not_indexed`，不静默忽略。非法 offset/limit/method/status 分别返回 `invalid_offset/invalid_limit/invalid_method/invalid_status`。
+- `search_flows`：关键词由仅 URL 扩展为 URL + method；仍只搜索最近 200 条摘要，不搜 header/body/归档；新增 `windowTotal/windowSize/windowLimited`。
+
+新增/扩展的确定性覆盖位于 `TestDispatch`：分页 offset/limit、越界 offset、零/超限 limit、method/status 命中与不命中、过滤后越界、host 拒绝、method 搜索、详情头脱敏/解开/伪头、curl 头/正文/Content-Length/br/引号、fetch/python 头与正文、无 body、64 KiB 截断、二进制正文、redacted、released。未新增独立 CTest 注册项。
+
+### `writers.md` 内容新鲜度
+
+- `tool/storage_inventory.py --check` 现对 `writers.md` 做全文比较：缺失 `missing writers.md`，漂移 `stale writers.md`，均退出 1。
+- 生成器只更新 `contracts/writers.md`；22 条存储路径与其他契约未变。新增 `certificate_editor.cpp:117`（CA 导出副本）与 `native_backend.cpp:705`（`.aquascope/config.cnf` 原子替换），其余为既有写入点行号漂移。
+- 写入协调评估：config 写入在 `control_` 与配置组租约内，是单文件原子替换，不参与多文档规则事务；CA 导出是 `exports/` 副本而非权威 CA 激活。当前无需修改 `write_coordinator.cpp`；未来跨进程设置写入或导出/恢复并发时需重评。
+- `native-backend/tests/test_storage_inventory.py` 从 10 个方法增至 13 个，新增 `test_writers_content_check_accepts_current_inventory`、`test_writers_content_check_rejects_tampering`、`test_writers_content_check_rejects_missing_file`，使用临时契约目录与函数替身。
+
+### 文档与外部条件
+
+- `docs/ohos-ci-gate.md`：API 25 官方映射查证/显式 `-SdkVersion` 流程；API 27+ 七域适配模板与措辞规则；runner 成功/失败证据模板；sanitizer blocked 原因；writers 漏洞与修复。
+- `docs/ohos-device-acceptance-matrix.md`：新增 API 20–21 自环包名过滤与 API 20–24 旧 NDK syscall/符号前置门；记录设备 `[Empty]` 与 dry-run `blocked=2`。
+- `docs/ohos-install-coverage.md`：R6 上架盘点（Release SDK 已满足；AGC 证书/profile、签名候选包、版本标签、x86_64 决策、11 项设备、市场材料、隐私合规、runner、sanitizer 状态）与发布顺序。
+- `docs/ohos-outbound-egress-policy.md`：DNS/connect 不可即时取消、WebSocket 非原子窗口、`remote_url` 不拉取、`confirm:true` 非真人审批；6 个 `tls_*` 码的独立新增映射、三语文案草案、retriable 与获批后影响面。未实施契约扩展。
+- `.gitignore`：忽略 `/ohos/.cache/` 与 `/ohos/*_apiChange.csv`。已跟踪的两个 `.tsbuildinfo*` 仍需获批后 `git rm --cached`；忽略不会自动取消跟踪。
+
+## 变异与失败记录
+
+1. `writers.md` 追加一行 → `storage_inventory.py --check` 退出 1 并报 `stale writers.md`；完整 `ci_native.ps1 -HostOnly` 在 contracts 阶段退出 1、`Native check failed`。恢复后 SHA-256 与备份一致，检查退出 0。
+2. 删除 `BuildExportRequest` 的 headers 填充 → curl/fetch/python 三条新断言失败；恢复后通过。
+3. 让无过滤 `list_flows` 的 `Query` 固定从 0 开始 → offset 与越界两条断言失败；恢复源码哈希后重编译通过。恢复时曾因 `Copy-Item` 保留旧 mtime 出现 “no work to do”，更新时间戳强制重编译后通过，未把旧二进制结果当恢复证据。
+4. 第一次完整门禁 `build/r6/full-gate.log` 退出 1：`PRODUCTION.protocol` 的 `six simultaneous requests share one origin h2 connection` 失败，其余 64/65 通过。单独复跑及连续 3 次直接运行均通过；随后以 CTest 并行 2 跑完最终门禁。该首次波动保留为残余风险，未声称已定位/修复 h2 连接复用。
+5. 一次门禁后修改状态字符串，单独审计出现 `production_regression_stale`；重新运行主机测试和完整门禁后归零。未触摸 `regression.xml`，未改审计器。为不增加既有降级计数，新状态使用 `host_filter_not_indexed/body_meta_missing/binary_body_omitted`，最终 `stable_error=53/runtime_error=46`。
+
+## 最终验证
+
+命令：
+
+```powershell
+python tool/contract_extract.py --check
+python tool/storage_inventory.py --check
+python native-backend/tests/test_storage_inventory.py
+ctest --test-dir build/native-host -R "MCP|STORAGE.contract" --output-on-failure
+node --test test/ohos_native_backend_ui_test.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1 -SdkRoot $env:DEVECO_SDK_HOME
+```
+
+- 最终完整日志 `build/r6/full-gate-final.log`、退出文件 `build/r6/full-gate-final.exit.txt`：**CI_EXIT=0**，`CTest 65/65`（新增的是 STORAGE Python 方法，不是 CTest 项）、`Node 188/188 pass / 0 fail`；存储 Python **13/13**。
+- API 20：`COMPAT_OK min=60000020 target=260000026 warnings=0 native=4`；Debug/Release HAP 包测试各 **10/10**。
+- 审计：`contract_mismatch=0 / integration_errors=0 / unverified=11 / stable_error=53 / runtime_error=46`，`blocking=0`；23/42/13/43/22 不变。`CI_TOTAL 82.00s`。
+- HAP：`min=60000020 target=260000026 compile=26.0.0.105 releaseType=Release`，phone/tablet/2in1、arm64-v8a、4 个原生库；当前 **unsigned**。Release SHA-256 `915ae5162c705e936ad237485702d0a7e3d174386be71e3ca3221709ca75038f`，Debug `e0ad9f194c882268878de8e2aabf7687c7cad4640d23626b3269139f3175599f`，API20 兼容包 `254251b9b7e9bd6676eab24133e9e43d47c999da1d6a8b026e9ebe33c5c1200a`。这些哈希只对应本轮未签名构建，不覆盖未来签名包。
+
+## 第 1 项：最终工作区盘点与建议切片（未执行）
+
+开始基线为 40 条；完成 R6 后最终 `git status --porcelain` 为 **46 条、暂存 0**，`origin/master..master=0`。以下按最终路径归类；“提交”均指**获得明确 Git 授权后**，本轮没有 add/commit/push。
+
+| 路径 | 判断与理由 |
+| --- | --- |
+| `native-backend/src/mcp/dispatcher.cpp`、`native-backend/tests/test_mcp_tools.cpp` | 应提交：R6 MCP 能力与回归；独立 `feat(mcp): expose flow headers and scoped paging` 切片 |
+| `tool/storage_inventory.py`、`native-backend/tests/test_storage_inventory.py`、`contracts/writers.md` | 应提交：门禁修复、3 个测试与生成清单；独立 `fix(contracts): verify writers inventory content` 切片 |
+| `SKILL.md`、`docs/ohos-outbound-egress-policy.md` | 应提交：MCP 新行为、TLS 草案与出站边界；可拆 MCP 文档和 TLS 文档两个提交 |
+| `.gitignore` | 应提交：忽略可再生成缓存/API 报告；与缓存卫生切片一起 |
+| `ohos/entry/src/main/module.json5`、`tool/check_material_policy.py`、`tool/ci_native.ps1`、`test/ohos_native_build_test.py`、`docs/ohos-ci-gate.md`（材质段）、`spec/ui-material-disable/` | 应提交：已做 API26 特定真机验证的材质禁用及门禁/spec；建议 `feat(ohos): disable immersive system material` |
+| `ohos/entry/src/main/ets/entryability/EntryAbility.ets`、`NativeCaptureHome.ets`、`NativeNavigation.ets`、`spec/capture-single-start/` | 应提交：抓包单入口、空态/紧凑布局、IME 避让及生命周期；建议独立 `fix(ohos): consolidate capture entry and keyboard avoidance` |
+| `AGENTS.md`、`README.md`、`README_CN.md`、`README_OHOS.md`、`docs/ohos-api-compatibility.md`、`docs/ohos-native-form-coverage.md`、`docs/ohos-native-vpn-chain.md`、`docs/ohos-vpn-startup-and-test-gate.md`、`docs/ohos-capture-chain-test.md` | 应提交：既有 API20–25/26.0.0 口径更新；其中部分文件也含历史 R4/R5 修改，按文档快照提交或另行 hunk 拆分 |
+| `docs/ohos-ci-gate.md`、`docs/ohos-device-acceptance-matrix.md`、`docs/ohos-install-coverage.md` | 应提交但含多层内容：既有 SDK/真机记录 + R6 版本/执行单；与 R6 文档一起提交，保留只追加历史 |
+| `.github/workflows/native-gate.yml` | 应提交（既有 SDK 断言更新），但属于 workflow 变更，需在 Git 授权中单独点名；不与 `publish-unsigned.yml` 混称“未改 workflow” |
+| `.github/workflows/publish-unsigned.yml`、`tool/publish_unsigned.ps1`、`docs/github-unsigned-release.md` | 需单独决定：仅 Release SDK 注释/路径更新，但涉及发布链路；本轮未改这些内容。建议获批后独立 `docs(release): update local Release SDK baseline`，不夹带 MCP/契约代码 |
+| `tool/build_sdk_compat.ps1`、`tool/sdk_version_check.py`、`tool/artifact_hashes.py`、`tool/deps_inventory.py`、`tool/build_ohos_native.ps1`、`ohos/build-profile.example.json5`、`test/native_probe/ohos/build-profile.json5`、`third_party/README.md`、`docs/native-dependencies.md` | 应提交：Release SDK/目标 `260000026`、DevEco 路径与依赖证据收口；建议 `build: align Release SDK verification`，与功能代码分开 |
+| `review.md` | 应提交：R6 与既有未提交证据；只追加，不回写旧结论 |
+| `OPTIMIZATION_PROMPTS_ROUND6.md` | 建议提交：与 R5 提示词一样属于已跟踪的任务输入；是否入库由维护者决定 |
+| `PLAN_ROUND6.md` | 待决定：规划过程件；`PLAN_ROUND5.md` 未跟踪，若保持惯例可本地保留不提交 |
+| `ohos/.cache/.tsbuildinfo`、`ohos/.cache/.tsbuildinfo.linter` | 不应提交：构建缓存且已跟踪。`.gitignore` 后仍显示修改；需明确批准 `git rm --cached` 才会从索引移除，文件保留本地 |
+| `ohos/20261213011554_apiChange.csv`、`ohos/20261213011607_apiChange.csv` | 不应提交：DevEco 可再生成的 API/UX 扫描报告，含本机代码位置；已加入忽略，历史若需审计可另存脱敏摘要 |
+| `spec/feature.json` | 待决定：位于未跟踪 `spec/` 根，可能是既有需求追踪输入；提交前需确认来源与是否应和两个特性 spec 同切片，不能用 `git add spec/` 宽路径带入 |
+
+卫生结论：未发现 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`、`.deveco-tmp`、`dfx-reports`、HAP/APK、设备转储进入最终 porcelain 清单；暂存区为空。`test/native_probe/ohos/build-profile.json5` 是已跟踪的公开探针模板，不是受保护的根签名配置。
+
+建议提交顺序：① SDK/构建/依赖与既有文档；② 材质禁用；③ 抓包入口/键盘；④ writers 门禁；⑤ MCP；⑥ R6 文档/证据/提示词。发布 workflow 注释与缓存取消跟踪单独点名。每步使用明确路径，禁止 `git add .` 或 `git add ohos`；add 前复核 porcelain，提交后跑完整门禁，全部获批后再 push。
+
+版本判断：当前 `1.0.1/1000001`，`1.0.1` 标签在 `c69b17f`，HEAD `f8fb77d` 已在其后且还有未提交功能。新发布必须升版本；按现有 `major*1000000 + minor*1000 + patch` 形式，新增兼容性 MCP 能力建议 **1.1.0 / 1001000**；若只按补丁发布则至少 **1.0.2 / 1000002**。本轮未改 `AppScope/app.json5`，也未移动标签；具体版本与发布需另行批准。
+
+---
+
+# R6 真机验证尝试（2026-12-13，只追加）
+
+用户告知设备已接入并授权使用现有调试签名、只处理本应用 VPN 残留。实际设备：HUAWEI Mate 80 Pro Max / `SGT-AL10` / serial `5MT0226331013880` / API 26 / `7.0.0.130(SP6C00E130R5P3)`。设备原有包为 `1.0.1(1000001)`、debug provision、`compileSdkVersion=26.0.1.120`、`target=260001026`、`releaseType=Beta1`，**不是**本轮 Release SDK/R6 构建。
+
+## 可确认结果
+
+1. **应用启动**：`aa start -a EntryAbility -b com.aquascope.app` 成功，`pidof com.aquascope.app` 与 `ps` 均观察到进程；force-stop 后重启得到新 PID 33192。未观察到应用主进程崩溃堆栈，但这不等同全部功能正常。
+2. **5.14 自动子集：PASS（仅旧包的鉴权/确认/脱敏子集，不是整项 5.14 验收）**。报告 `build/device-test/r6/5.14-old-package.json`：匿名请求 401、错误 token 被拒、`tools=43`、`confirmationRequired=12`、`send_request`/`clear_session` 无确认被拒、默认 `get_flow_body` 返回 `raw_content_redacted`、审计未包含 token；临时 fport 清理成功。loopback 之外不可直接访问、远程边界和 UI 部分未在本轮覆盖，因此 `unverified` 不减少。
+3. **5.4 合成响应：响应本身成功，整项未通过**。首次因 map-local 全局关闭返回 `inconclusive`（`5.4-old-package.json`）。通过 UI 临时启用后，创建唯一规则成功，经本地代理得到 **209**，正文长度 27、SHA-256 `fa9062d71a6689b4ad08b82671c960c353dbdc54808fa9773f95c79fa5dac423` 匹配；但抓包处于停止状态，`synthetic_flow_not_indexed`，脚本返回 fail（`5.4-old-package-after-ui-enable.json`）。这应解释为**测试前置“开始抓包/索引可见”不满足**，不是合成响应失败。finally 已删除规则（rules=0）、恢复原 enabled=true、移除两个 fport。之后已通过 UI 将 map-local 总开关恢复为测试前 **false / 0 rules**，MCP 只读复核确认；最终 `fport ls=[Empty]`、无 VPN 扩展进程。
+4. **VPN 5.1：FAIL/BLOCKED（旧包真实故障证据）**。启动抓包时，VPN 扩展尝试 create，系统 `NetworkVpnManager` 报 `forbit setup, vpn exist already`，应用连续 3 次 `2203002 VPN exist already, please execute destroy first`，随后停止扩展并回到“已停止”。`aa force-stop` 并重启后再次复现同样 3 次失败。未取得授权弹窗或用户拒绝证据，也未取得正常 tun/转发证据。系统设置页面导航未成功，未能确认/断开可能残留的系统 VPN 会话；不再盲目重试。5.2/5.6 因此也不具备执行前提。
+5. **R6 新 MCP 功能：未验证，部署被签名阻断**。当前 `ohos/entry/build/default/outputs/default` 只有 18:17 的 unsigned Release 包；既有 Debug/Release `entry-default-signed.hap` 是 13:39/13:43 的旧 Beta1 产物，未复用。`devecocli run --skip-build --device ... --module entry@default` 在 `ohos/` 下明确报 `Target device is a real device, but the artifact for 'entry' is not signed`。`devecocli signature generate --product default` 报 `Failed to automatically generate signatures. Run devecocli auth login to sign in.`；未执行交互登录、未读取/打印 `.sign/**`、根签名配置或账号材料。
+6. **旧包字段对照**：`list_flows` 仅返回 `records,total`，没有 R6 的 `matchedTotal/nextOffset/windowScoped`，确认旧包不能用于证明本轮分页、详情 headers、curl/代码生成改动。证据 `build/device-test/r6/old-package-mcp-fields.json`。
+
+## 结论与下一步
+
+- 本轮没有把任何完整的 5.1/5.2/5.4/5.6/5.7/5.10/5.13/5.14/5.16 标记为通过；`unverified=11` 保持不变。5.14 仅记录自动子集 PASS，5.4 仅记录 209 合成响应成功与索引前置失败。
+- 要验证 R6 新代码，需要用户在 DevEco 完成登录/调试签名，或提供当前源码对应的可安装签名包；不要使用旧 Beta1 signed HAP 冒充新构建。
+- VPN 2203002 需要用户在系统 VPN 设置中确认是否存在“观澜”或其他残留连接；若有其他 VPN，不应由代理应用强制销毁。清理后先单独验证启动/停止，再决定是否重跑 5.4 索引与 5.1。
+- 证据位于 `build/device-test/r6/`（已忽略），包括脱敏 JSON、布局、截图、部署/签名失败日志与应用 hilog 过滤文件；token、规则正文和私有配置未写入这些证据。
+
+## 解锁后追加：R6 新包已安装，VPN 仍阻断（2026-12-13 19:00）
+
+用户完成 DevEco 账号登录后，`devecocli signature generate --product default` 退出 0，生成调试签名与新的 signed HAP；未读取或打印 `.sign/**`、私钥、证书、profile 或完整签名配置。`devecocli run --skip-build --device ... --module entry@default` 明确输出 `App installed successfully` 与启动成功。设备侧复核：`target=260000026`、`compileSdkVersion=26.0.0.105`、`releaseType=Release`、debug provision，主进程 PID 58543；signed HAP SHA-256 `4227bd4ccfba5e60791b04b657bf7363cf4fd4a1766c1a4290e2c54e07242325`，版本仍为 1.0.1/1000001。该包是自动签名命令重新构建的 Debug 包，不是此前的 Release 未签名 HAP。
+
+### 新包已通过的真机检查
+
+- `list_flows` 返回 `records,total,matchedTotal,offset,limit,nextOffset,hasMore,windowScoped,windowLimited`；空索引 `total=0`、`limit=50`、`nextOffset=0`。这直接证明 R6 分发代码已在设备运行。
+- 空索引参数：`limit=0` 与 `limit=201` 均返回 `invalid_limit`；`host` 返回 `host_filter_not_indexed`；method 过滤且 offset=1 返回 `invalid_offset`；不存在详情返回 `record_not_found`；不存在导出 id 返回 `request_expired`。见 `build/device-test/r6/r6-empty-index-checks.json`。
+- 5.14 自动子集在新包再次 PASS：43 工具/12 确认标记、鉴权、确认、默认 body 拒绝、审计无 token、fport 清理均通过。见 `build/device-test/r6/5.14-r6-package.json`。仍不是完整 5.14 验收。
+
+### 仍未通过/未验证
+
+- 用户清理 VPN 残留后，错误由旧包的 `2203002 VPN exist already` 变为新包连续 3 次 **`2200003 System internal error`**，随后启动失败。`toggle_recording(enabled=true,confirm=true)` 返回同样错误，`get_proxy_status.running=false`。系统日志在扩展退出后出现 `vpnObj_ is null`，但不足以确定根因；未修改系统 VPN 设置、未重启设备。5.1 仍不能判通过，5.2/5.6 仍无前提。
+- 因产品“开始抓包”依赖 VPN 启动，当前无法生成新的索引记录；R6 详情 headers、curl/fetch/python headers+body、64 KiB 截断、敏感头与正文导出、released 记录等**有数据真机验证仍未完成**。不能用空索引错误码或主机测试替代。
+- 最终无 fport 残留、无 VPN 扩展进程；`unverified=11` 不变。下一步需先恢复设备 VPN 创建能力（必要时由用户在系统设置确认/重启设备后单独验证），或提供不依赖 VPN 的受控本地代理抓包入口；再用合成请求完成 5.4/5.7 与 R6 导出真机验收。
+
+## 重启手机后的真机恢复与合成流量验证（2026-12-13 19:13–19:20）
+
+经用户明确授权执行 `hdc shell reboot`（仅测试手机，不是主机）。设备约 5 秒后重新上线；`sys.boot_completed` 在该 HarmonyOS 上持续返回参数读取失败，但包管理与 Ability 启动已恢复，观澜正常启动（PID 20197）。此参数不作为启动完成判据。
+
+### 已取得的通过证据
+
+- **VPN 启动恢复**：点击“开始抓包”后，页面显示“运行中”，`:vpn` 进程 PID 20647；系统 `NetworkVpnManager` 完成 `SetUp interface name:vpn-tun`、网络注册和本应用 UID 排除，应用日志 `own traffic excluded from the tunnel`、`vpn started, tun fd: 32`，并观察到实际 TCP 包拦截。`get_proxy_status.running=true`。重启前的 2203002/2200003 未再出现。
+- **5.4 自动项 PASS（完整临时规则流程）**：报告 `build/device-test/r6/5.4-r6-vpn-running.json`。唯一 map-local 规则创建成功，本地代理返回 209 与固定正文，索引可见；finally 删除规则、恢复 enabled、清理 fport 成功。之后 UI 复核 map-local 最终为 **false / 0 rules**。
+- **R6 搜索/分页/过滤有数据验证通过**：合成记录 `recordId=3`、GET、status=209。`search_flows(query=p6-accept-)` 命中 1；`list_flows(method=GET)` matched=1 且 `windowScoped=true`；`status=209` matched=1 且仅含 id 3；DELETE matched=0；`offset=1,limit=1` 返回 1 条、`nextOffset=2`、`hasMore=true`。见 `r6-synthetic-flow-checks-redacted.json`、`r6-filter-and-cleanup.json`。
+- **R6 详情/导出的默认保护行为通过**：对合成记录 3，`get_flow_detail` 返回 `protocol=HTTP/1.1`、`requestHeaders=[]`、`responseHeaders=[]`、`headersRedacted=true`；curl/fetch/python 均生成代码，`headersIncluded=false`、`bodyStatus=redacted`、`bodyBytes=0`、`bodyTruncated=false`；`get_flow_body` 返回 `raw_content_redacted`。没有为了测试而关闭用户的内容保护开关，因此保护关闭后的真实 headers/body 导出、64 KiB 截断和二进制正文仍只有主机确定性覆盖，未标为真机通过。
+- **清理**：最终 UI“已停止”、原生 `running=false`、记录总数 3（未清空用户数据）、无 `:vpn` 进程、`fport ls=[Empty]`，map-local 关闭且 0 条规则。
+
+### 不能扩大的结论
+
+- 通过 MCP 连续执行 stop→restart→stop 时，第一次停止与最后一次停止返回 **`vpn_state_mismatch`**；restart 成功且 `running=true`。随后实际进程退出、UI 与原生状态均为停止。该状态竞争/调用时序问题需单独复现，不能据此把 5.1 的“快速重启、状态一致、无残留”整项判 PASS。证据 `vpn-stop-restart-stop.json`。
+- 5.2 的 1 KiB/1 MiB 上传下载与哈希一致性、5.6 后台 10 分钟/系统取消、5.7 完整 HEX/TEXT/流帧与迟到响应、5.10 系统保存面板、5.13 工具箱/脚本/分享、5.16 旧数据迁移仍未执行，`unverified=11` 保持不变。
+- 本次只验证 API 26 设备；API 20–21 自环与旧 NDK syscall 风险仍无设备证据。
+
+## MCP 真机专项验证（2026-12-13 19:30–19:45，API 26 新 Debug 包）
+
+设备与包同上：`5MT0226331013880`、`target=260000026`、`compile=26.0.0.105 Release`。通过临时 fport 访问设备 loopback MCP；token 只在测试进程内读取，未写入日志/报告。测试使用唯一 `mcp-verify-*` / `p6-accept-*` 合成 URL、头和正文，没有导出既有真实流量。
+
+### PASS（有设备响应与断言）
+
+- **鉴权/目录**：`tools/list` HTTP 200，工具 **43**、`confirmationRequired=true` **12**；匿名 401、错误 token 拒绝由同机 5.14 自动子集覆盖。`list_histories`、`list_hosts`、`get_script_template`、`get_certificate_status` 只读调用成功。
+- **合成 POST 数据**：创建唯一 map-local 规则，经设备代理发送 POST，得到 **209**，响应正文匹配，生成 `recordId=4`，随后删除规则。请求包含合成 `X-Mcp-Verify`、带单引号的 `X-Mcp-Quote`、Authorization、Content-Length、`Accept-Encoding: gzip, br` 和 26 字节文本正文。
+- **默认保护**：`get_flow_detail.headersRedacted=true`，请求/响应头数组为空；curl/fetch 的 `headersIncluded=false`、`bodyStatus=redacted`、`bodyBytes=0`；`get_flow_body` 返回 `raw_content_redacted`。测试前 `redactContent=true`，结束后已恢复并再次核对为 true，详情头重新为空。
+- **保护临时关闭后的完整导出**：仅对本次合成记录验证并立即恢复。详情返回 8 个请求头，合成头和单引号值匹配；curl/fetch/python 均含方法、合成头和正文；curl 剔除 Content-Length、过滤 `br`、正确转义单引号并保留 `--compressed`；fetch 保留二元头数组；python 生成 requests 字典与 `data=...`；`get_flow_body` base64 解码后与 26 字节原始正文逐字节一致。证据 `mcp-full-export-assertions.json`。
+- **搜索/分页/过滤**：`search_flows(query=POST)` 命中 record 4；GET/status=209/DELETE、offset/limit、window 字段此前已在同一包用合成记录验证。
+- **代表性写入往返**：block、rewrite、script 均完成 create → update/detail → remove；host 完成 add → 通过 `list_hosts` 定位 → remove。最终 blocks/rewrites/scripts/mapLocal 均为 0，测试 host 残留 0。没有执行 `clear_session`、replay、外部 `send_request`、token 轮换或系统代理切换。
+
+### 测试脚本修正与未覆盖边界
+
+- 一次性编排曾误用 `list_rules` 查找 host；该接口按设计不返回 host 列表，因此报 `test host not found`。改用 `list_hosts` 后确认并删除了 1 个测试 host，未误删其他规则。该过程不是产品功能失败。
+- map-local 全局开关最初为 false，经 UI 临时开启，结束后恢复 **false / 0 rules**。抓包通过 MCP 启动并在结束后停止，`running=false`；记录总数 5 保留，未清空。最终无 `:vpn` 进程、无 fport，MCP 仍按原设置启用。
+- 本条是**代表性工具与 R6 流量链路验收**，不是 43 个工具逐一全参数覆盖，也不是完整 5.14（远程网络边界、UI 全部操作、审计文件内容等仍需另验）。响应头在合成 map 记录中为 0，故只验证了响应头数组字段与默认保护，未宣称“真实上游响应头导出”通过；64 KiB 截断、二进制正文、released 记录仍只有主机测试。
+- `unverified=11` 不变；本次证据位于 `build/device-test/r6/`，包括 `mcp-post-fixture.json`、`mcp-readonly-protected.json`、`mcp-full-export-assertions.json`、`mcp-write-roundtrip.json`、`mcp-host-cleanup.json`。其中完整导出断言只保存布尔结果和计数，不保存秘密或生成代码。
+
+## R7 第一轮：VPN 时序、审计与源站边界尝试（2026-12-13 20:00–20:18）
+
+### 已确认问题：停止调用的 `vpn_state_mismatch` 可稳定复现
+
+`build/device-test/r7/vpn-five-cycles.json`：连续 5 轮启动均成功，5 轮最终 `running=false`、无 `:vpn` PID，停止状态在 **0.01–0.03 秒**内收敛；但 **5/5 次停止 MCP 调用都返回 `vpn_state_mismatch`**。第 3 轮包含 Home/回前台，第 5 轮包含快速 stop→restart；没有发生启动失败或残留进程。
+
+代码证据：`native-backend/src/runtime/native_backend.cpp:594-596` 在平台命令回执到达时要求 `vpn_running_ == enabled`；`NativeUiStore.ets:245-249` 在 `setCapture` Promise 完成后调用 `reportPlatform`，而 `reportPlatform`（约 L523-527）立即读取 `platform.running()`。停止 Promise 完成与状态文件刷新之间存在时序窗口，回执可能仍带旧 `running=true`。这是有代码与真机证据的状态竞测/时序缺陷，不应仅归因于 MCP 客户端。本轮未修改产品代码，5.1 仍不能判整项 PASS；后续应让停止回执携带操作终态或等待状态收敛，并补“停止延迟刷新”的确定性测试。
+
+### 审计安全：PASS（仅本次读取与模式检查）
+
+`mcp-audit-safety.json`：应用沙箱内 `mcp-audit.jsonl` 可读，共 205 行；实际 token 未出现，Bearer、authorization、cookie/set-cookie 明文与私钥标记的模式命中均为 0。未把审计原文复制到报告。该结果不替代完整审计字段/时间戳/工具 outcome 契约检查。
+
+### 远程边界：代码仅 loopback，但 LAN TCP 可达路径待查
+
+`mcp-remote-tcp-probe.json` / `mcp-remote-anonymous.json`：设备实际地址 `10.18.213.203`，从主机对 `10.18.213.203:9127` 的单次 TCP connect **成功**；随后一次无 token HTTP `tools/list` 被 `RemoteDisconnected` 断开，未收到 401。`mcp/http_server.cpp:123-127` 明确拒绝非 `127.0.0.1` 绑定，因此不能据此声称服务监听 0.0.0.0，也不能声称远程 HTTP 已通过鉴权。可能存在系统/USB/网络转发或代理路径，需后续结合 socket 监听、来源地址和 HTTP Host 校验专项确认；在结论明确前，远程边界保持 **inconclusive**，不得写成“仅 loopback 已验证”。
+
+### 真实响应头/正文边界：blocked，未取得有效源站样本
+
+- 主机临时 HTTP 源站先绑定 `127.0.0.1:18080`，通过 `hdc rport tcp:18080 tcp:18080` 建立 reverse；设备代理访问返回 **502 `connect_failed`**。
+- 改为绑定 `0.0.0.0` 后，经主机 LAN `192.168.66.162:18080` 访问返回 **502 `connect_timeout`**。设备实际 LAN 为 `10.18.213.203`，与主机的 `192.168.66.x` 路径可能不同。
+- 四次 `/headers`、`/large`、`/binary`、`/utf8-split` 均只得到 502（record 18–21），**不是有效源站响应**，因此没有用于响应头、64 KiB 截断、UTF-8 或二进制通过结论。证据 `origin-body-boundaries.json` 保留失败状态。
+- 源站进程已停止，临时 fport/reverse 最终为空；`redactContent` 已恢复 true。需要先解决设备到测试源站的可达性（授权同网段源站、可用 reverse 或设备本机测试服务），再重跑 P1-A。不能通过关闭 VPN 后不重建转发的方式推断结果。
+
+### 其他状态
+
+测试期间一次 MCP 请求超时发生在应用退到桌面后；切回前台后 `running=true,busy=false`，只读请求恢复。该现象提示后台平台命令处理需要纳入 5.14 生命周期测试，但单次超时不能直接定为产品缺陷。未清空抓包、未轮换 token、未执行 clear_session；`unverified=11` 不变。
+
+---
+
+# R7 缺陷修复：停止回执终态、SDK 路径前置、构建缓存跟踪（2026-12-13，只追加）
+
+用户要求"查看存在的问题并进行修复"。本轮只做三处有证据的问题修复，未改契约计数、未改脱敏策略、未提交/推送、未读签名材料。
+
+## 1. `vpn_state_mismatch`：停止回执携带操作终态（产品缺陷，已修复）
+
+**根因**：`NativeUiStore.reportPlatform` 在回执里用 `platform.running()` 取状态，而该读取发生在 `startCapture`/`stopCapture` Promise 完成之后、系统 VPN 状态文件刷新之前，因此停止时仍读到 `running=true`。native `NativeBackend::PlatformCapture`（`native_backend.cpp:595`）把回执值与请求值比较，`true != false` → 每次停止都返回 `vpn_state_mismatch`。R7 真机证据为 5/5 次停止复现（`build/device-test/r7/vpn-five-cycles.json`）。
+
+**修复**：`reportPlatform(id, error, running?)` 增加可选的终态参数；命令无错误时由调用方传入本次命令的终态（`payload === 'true'` 与 `command.enabled`），失败路径仍读实际平台状态，平台错误因此保持可见。native 侧的比较逻辑未改，仍能在"平台报告无错但终态与请求不符"时失败。
+
+**测试**：新增 Node 用例 `capture receipts carry the command terminal state instead of a lagging platform read`，用"命令成功后平台读数仍是旧值"的夹具复现时序窗口，断言停止回执 `running=false`、启动回执 `running=true` 且 `error` 为空。
+
+**变异验证**：把 `reportPlatform(command.id, '', command.enabled)` 改回 `reportPlatform(command.id, '')` → 该用例失败（`pass 29 / fail 1`）→ 恢复后 `30/30`。
+
+**边界**：该修复让"停止成功"不再被误报为状态不匹配；**残留 tun/扩展仍由设备验收（5.1）判定**，不由这条在带校验证明。设备侧未复测，因此 5.1 仍不能判整项 PASS。
+
+## 2. 门禁对过期 SDK 路径的失败信息（工程可用性，已修复）
+
+**现象**：本机 `DEVECO_SDK_HOME` 的 Machine 作用域仍是已删除的 `D:/Appdata/DevEco Studio\sdk`（User 作用域已是 `D:/DevEco Studio\sdk`），已运行进程继承旧值。`tool/ci_native.ps1` 因此先跑完 contracts 阶段，再在 `deps_inventory.py --check` 处抛出 `SDK metadata unavailable under ...`，看起来像代码失败。
+
+**修复**：脚本在设置 `DEVECO_SDK_HOME` 后立即校验 SDK 根是否含 `default/openharmony/ets/oh-uni-package.json` 或 `ets/oh-uni-package.json`，否则抛出明确指出"用 `-SdkRoot` 传 DevEco SDK 目录"的错误。两种受支持布局都接受，与 `tool/sdk_version_check.py` 的解析一致。
+
+**未做**：未修改机器级环境变量（需管理员权限，且 User 作用域已正确，新进程会取到正确值）；本轮所有命令显式传 `-SdkRoot`。
+
+## 3. 构建缓存文件仍被 Git 跟踪（仓库卫生，已修复）
+
+`.gitignore` 已加入 `/ohos/.cache/`，但两个文件此前已被跟踪，忽略规则对它们无效，仍持续出现在 `git status` 与 diff 中。已 `git rm --cached ohos/.cache/.tsbuildinfo ohos/.cache/.tsbuildinfo.linter`，文件保留在磁盘、仅移出索引。该改动只是暂存区删除，未提交。
+
+## 4. 文档口径与代码不一致（已修正）
+
+`spec/capture-single-start/plan.md`、`spec/ui-material-disable/{plan,spec,tasks}.md` 仍写 `target 260001026 / 26.0.1`，与切换 Release SDK 后的 `260000026 / 26.0.0` 冲突。已改为当前值。`dist/unsigned/RELEASE_NOTES.md` 的 `26.0.1.120 (Beta1)` 描述的是已发布的 1.0.1 产物，属历史事实，未改。
+
+## 门禁
+
+`build/ci-r6-fix.log`、`build/ci-r6-fix.exit.txt`：**CI_EXIT=0**。CTest **65/65**、Node **189/189**（188 → +1）、material-policy 自检 4/4 + 85 个 `.ets` 0 违规、Debug/Release HAP 与 API 20 兼容包通过、审计 `blocking=0`/`contract_mismatch=0`/`integration_errors=0`/`unverified=11`/`stable_error=53`/`runtime_error=46`；`CI_TOTAL 92.17 s`。
+
+## 边界
+
+- `unverified=11` 不变；`vpn_state_mismatch` 的修复未在设备上复测（设备当前未连接），只做了主机确定性验证。
+- 未提交、未推送；工作区仍有 37 条未提交改动，`master` 与 `origin` 同步。
+- 未改契约计数（23/42/13/43/22）、脱敏策略、拦截器语义或存储路径。
+
+## R7 修复的真机验证：停止回执不再报 `vpn_state_mismatch`（2026-12-13 20:50–21:00）
+
+设备 `5MT0226331013880`（API 26 Release）。安装含修复的 Debug 包（`build/native-delivery/Debug/entry-default-signed.hap`，2026-12-13 20:48 构建），复现 R7 同一序列：MCP `toggle_recording` 连续 5 轮 start→stop，共跑 2 次。
+
+### 结果
+
+| 轮次 | 启动返回 | 停止返回 | 扩展进程（运行中 → 停止后） | 收敛（启动/停止） |
+| --- | --- | --- | --- | --- |
+| 第 1 组 5/5 | `running=true`，无错误 | `running=false`，**无错误** | PID 存在 → 空 | 0.01–0.02 s / 0.01–0.03 s |
+| 第 2 组 5/5 | `running=true`，无错误 | `running=false`，**无错误** | 42759/42963/43047/43095/43145 → 空 | 0.01–0.02 s / 0.01–0.02 s |
+
+- **10/10 次停止不再返回 `vpn_state_mismatch`**（R7 修复前为 5/5 次返回该错误）。
+- 每轮停止后 `com.aquascope.app:vpn` 进程数为 0、`vpn-tun` 接口数为 0；结束后 `get_proxy_status.running=false`。
+- 证据：`build/device-test/r7-fix/vpn-five-cycles-after-fix.json`、`vpn-five-cycles-after-fix-run2.json`、编排脚本 `mcp_cycles.py`。
+
+### 方法与环境说明
+
+- MCP 原本关闭。为取得可复现证据，临时把设备 `files/ui_config.json` 的 `nativeMcp.enabled` 置为 `true` 并重启应用；验证后已恢复原文件（`enabled=false`）并再次重启，`netstat` 无 9127 LISTEN（仅余 TIME_WAIT），`hdc fport` 已删除、为空。
+- 令牌只从设备配置读取并在测试进程内使用，未写入日志或报告；`redactContent` 全程保持 `true`，未改内容保护。
+- 未创建或删除任何规则、未清空抓包、未轮换令牌。
+
+### 结论边界
+
+- 该证据只覆盖"启停回执与状态收敛、无残留扩展/tun"。5.1 仍包含"启动过程中切后台再回前台"与"错误启动在超时内进入可重试状态"两个子项，本轮未覆盖，**5.1 整项仍不判 PASS**；`unverified` 保持 11。
+- 只在 API 26 单台设备验证；API 20–25 无设备证据。

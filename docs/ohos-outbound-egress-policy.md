@@ -46,16 +46,45 @@ IPv6：`fd00:ec2::254` → `metadata_address`；`::` → `reserved_address`；`:
 
 ## 5. 仍然防不住的边界
 
+- **DNS / 阻塞 `connect` 不能即时取消**：地址分类覆盖实际解析候选，响应读取可按剩余 deadline 与取消谓词切片，但 `getaddrinfo` 和已经进入的阻塞 `connect` 不受 100 ms 取消轮询控制；停止会话后仍可能等待系统连接超时。不得把“响应等待可取消”描述成所有网络阶段都可立即中断。
 - **公网可达即放行**：脚本仍可访问任意公网地址，包括云上同租户服务。
 - **DNS 竞态**：`ExecuteHttp` 检查的是解析结果，检查与连接之间没有再次解析，因此不存在"检查 A、连接 B"的窗口；但**上游 DNS 缓存投毒**仍可让一个公网域名指向内网地址——此路径已被地址分类拦住，代价是这类域名直接不可用。
-- **WebSocket 已消除二次解析窗口**：`ExecuteWebSocket` 只解析一次，选中第一个通过分类的数字地址，再用 `net::Stream::ConnectResolved(AI_NUMERICHOST)` 直连该地址；TLS SNI 与 Host 仍使用原域名。DNS 与阻塞 `connect` 仍不能即时取消；若首个允许地址连接失败，当前不会自动尝试另一个已解析候选。
+- **WebSocket 判定与连接之间仍有窗口**：`ExecuteWebSocket` 只解析一次，选中第一个通过分类的数字地址，再用 `net::Stream::ConnectResolved(AI_NUMERICHOST)` 直连该地址，因此不存在二次 DNS 重绑定窗口，TLS SNI 与 Host 仍使用原域名；但地址分类、连接建立和升级不是原子操作，路由/VPN 变化仍可能改变实际路径。DNS 与阻塞 `connect` 不能即时取消；若首个允许地址连接失败，当前不会自动尝试另一个已解析候选。
 - **链路本地一律拒绝**：`169.254/16` 与 `fe80::/10` 在两档都拒绝，因此依赖链路本地发现（如部分 IoT/打印机）的场景不可用。
 - **重定向默认不跟随**：未显式开启 opt-in 的调用方（包括脚本与 MCP）需要自行处理 `Location`，且不会获得跟随保护；开启跟随的本地用户动作只覆盖 http(s)，不覆盖 WebSocket 升级。
 - **`remote_url` 只保存地址**：MCP `create_script`/`update_script` 的 `remote_url` 仅校验并持久化，**不下载、不缓存、不执行远程内容**，也不存在“已同步”状态。UI/文档不得暗示它已经拉取规则。若未来实现受控拉取，必须另走 https + `kPublicOnly` + 8 MiB + 总时长 + 内容哈希与失败不覆盖旧规则的方案。
 - **TLS 错误文案尚未本地化**：细分码尚未进入错误契约，界面目前显示原始稳定码；这不影响诊断，但不能称为已完成三语翻译。
 - **`confirm:true` 不是真人审批**：MCP 破坏性工具的确认由客户端声明，不能证明有人操作。
 
-## 6. 验证
+## 6. TLS 细分错误码进入 UI 的映射草案（待批准，未实施）
+
+当前状态：**方案待用户明确批准**。未修改 `contracts/baseline/ui-errors.json`、`contracts/errors.json`、`NativeUiErrors.ets` 或三语资源，也未改变 native 分类、审计计数和 23/42/13/43/22 契约。以下 key 与文案是草案，不是已存在资源。
+
+### 6.1 复用还是新增
+
+建议 **6 个码全部新增为独立 UI 错误码**，并保留 native 原码作为 `code`/诊断依据。`client_certificate_expired` 表示 mTLS 客户端证书过期，和服务器证书链、主机名或握手初始化不是同一故障；复用它会误导排查。`tls_handshake_failed` 也不能吞掉其余五类，否则失去已有细分价值。
+
+| native 码 | 建议 ArkTS/资源 key | base / en_US 文案草案 | zh_CN 文案草案 | retriable 建议 |
+| --- | --- | --- | --- | --- |
+| `tls_init_failed` | `native_error_tls_init_failed` | TLS initialization failed. Check the proxy certificate and try again. | TLS 初始化失败，请检查代理证书后重试。 | false（配置/环境问题） |
+| `tls_certificate_expired` | `native_error_tls_certificate_expired` | The server certificate is expired or not yet valid. | 服务器证书已过期或尚未生效。 | false |
+| `tls_hostname_mismatch` | `native_error_tls_hostname_mismatch` | The server certificate does not match the requested hostname. | 服务器证书与请求的主机名不匹配。 | false |
+| `tls_untrusted_chain` | `native_error_tls_untrusted_chain` | The server certificate chain is not trusted. Install/trust the test CA only when authorized. | 服务器证书链不受信任；仅在获得授权时安装并信任测试 CA。 | false |
+| `tls_certificate_invalid` | `native_error_tls_certificate_invalid` | The server certificate is invalid. Check its validity and chain. | 服务器证书无效，请检查有效期与证书链。 | false |
+| `tls_handshake_failed` | `native_error_tls_handshake_failed` | The TLS handshake failed. Check the protocol, cipher and upstream proxy settings. | TLS 握手失败，请检查协议、加密套件和上游代理设置。 | true（可能为临时网络/对端故障） |
+
+文案不得建议关闭 TLS 校验或全局信任所有证书；`tls_untrusted_chain` 的 CA 操作只适用于用户授权的测试环境。
+
+### 6.2 获批后的影响面与验收
+
+1. `contracts/baseline/ui-errors.json`：增加 6 个稳定码及 retriable；运行 `python tool/contract_extract.py` 更新生成的 `contracts/errors.json` 与来源哈希，**不得手改计数来绕过检查**。错误条目数会从当前 99 增至 105；这不是 23/42/13/43/22 产品能力计数变化。
+2. `ohos/entry/src/main/ets/nativeui/NativeUiErrors.ets`：增加 6 个 `case`，保持未知码回退原文与 `code:detail` 前缀匹配。
+3. `resources/{base,en_US,zh_CN}/element/string.json`：各增加 6 个同名 key；base 与 en_US 可用英文，zh_CN 使用上述中文。
+4. `test/ohos_native_backend_ui_test.cjs` 或现有错误映射测试：为每个码增加精确解析断言、未知码回退与带 detail 的前缀断言；运行完整 Node 门禁。
+5. 用 `ADV.http` 的固定 TLS 测试向量与 `TLS.mitm` 回归确认 native 码未变；设备上分别验证过期、主机名不匹配、不受信链与握手失败的可见文案，不能用组件测试代替真实 TLS 场景。
+6. 回退：移除 6 个 case/资源/契约条目并重新生成契约；不涉及持久化数据迁移。
+
+## 7. 验证
 
 - `native-backend/tests/test_http_client.cpp`：地址分类表（含 IPv4 映射/compatible/6to4/Teredo）、严格档拒 loopback、元数据双栈拒绝、总时长、重定向默认不跟随、显式 opt-in 跟随且跨源剥离凭据、跳数上限、公网档即使置位也不跟随、WebSocket 私网解析在连接前拒绝、不受信 CA 映射为 `tls_untrusted_chain`、Content-Length/chunked/直到连接关闭三种正文边界与上限、URL/method/header CRLF 注入拒绝且不发起连接、活动读取等待中的取消。
 - `native-backend/tests/test_script.cpp`：取消谓词传入 fetch handler、阻塞 handler 在取消后返回、C++ 异常不穿过 QuickJS 的 C 调用边界。
