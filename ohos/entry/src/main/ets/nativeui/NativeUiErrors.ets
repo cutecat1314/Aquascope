@@ -102,6 +102,12 @@ export class NativeUiErrors {
       case 'session_expired': return $r('app.string.native_error_session_expired');
       case 'settings_busy': return $r('app.string.native_error_settings_busy');
       case 'stale_handle': return $r('app.string.native_error_stale_handle');
+      case 'tls_certificate_expired': return $r('app.string.native_error_tls_certificate_expired');
+      case 'tls_certificate_invalid': return $r('app.string.native_error_tls_certificate_invalid');
+      case 'tls_handshake_failed': return $r('app.string.native_error_tls_handshake_failed');
+      case 'tls_hostname_mismatch': return $r('app.string.native_error_tls_hostname_mismatch');
+      case 'tls_init_failed': return $r('app.string.native_error_tls_init_failed');
+      case 'tls_untrusted_chain': return $r('app.string.native_error_tls_untrusted_chain');
       case 'tool_input_limit': return $r('app.string.native_error_tool_input_limit');
       case 'tool_output_limit': return $r('app.string.native_error_tool_output_limit');
       case 'unknown_config': return $r('app.string.native_error_unknown_config');

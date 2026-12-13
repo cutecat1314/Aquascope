@@ -331,6 +331,30 @@
       "retriable": true
     },
     {
+      "code": "tls_certificate_expired",
+      "retriable": false
+    },
+    {
+      "code": "tls_certificate_invalid",
+      "retriable": false
+    },
+    {
+      "code": "tls_handshake_failed",
+      "retriable": true
+    },
+    {
+      "code": "tls_hostname_mismatch",
+      "retriable": false
+    },
+    {
+      "code": "tls_init_failed",
+      "retriable": false
+    },
+    {
+      "code": "tls_untrusted_chain",
+      "retriable": false
+    },
+    {
       "code": "tool_input_limit",
       "retriable": false
     },

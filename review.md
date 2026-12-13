@@ -806,3 +806,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1 -SdkRoot 
 - **变异验证（契约校验）**：在 `contracts/writers.md` 追加一行 → `--check` 退出 **1** 并报 `stale writers.md` → 恢复后退出 **0**，`contracts/` 无残留改动。
 - **推送**：首次 `git push` 报 `schannel: failed to receive handshake`（已知偶发），重试后 `f8fb77d..0dd6030 master -> master`；`git rev-list --count origin/master..master` 为 0。
 - **未变**：23/42/13/43/22 契约计数、22 条存储路径、`flutter.` 前缀编码、脱敏策略、`unverified=11`。未改发布 workflow 的语义、未取消跟踪 `dist/unsigned`、未读签名材料。
+
+## R6 提示词 6：TLS 细分错误码进入 UI 契约（2026-12-13 21:05）
+
+用户批准扩展错误契约后实施。native 的 TLS 分类逻辑未改。
+
+### 改动
+
+1. `contracts/baseline/ui-errors.json`：新增 6 条（`tls_certificate_expired`、`tls_certificate_invalid`、`tls_handshake_failed`、`tls_hostname_mismatch`、`tls_init_failed`、`tls_untrusted_chain`），按字母序插在 `stale_handle` 与 `tool_input_limit` 之间；只有 `tls_handshake_failed` 标 `retriable: true`。错误条目 **99 → 105**，这是错误清单长度，不是 23/42/13/43/22 产品能力计数。
+2. `contracts/errors.json` 由 `python tool/contract_extract.py` 重新生成（105 条，按码排序），其余契约文件仅因 `baseline/ui-errors.json` 来源哈希变化而更新。
+3. `NativeUiErrors.ets`：6 个 `case`，位置与契约一致；未知码仍回退原文，`code:detail` 前缀匹配保留。
+4. `resources/{base,en_US,zh_CN}/element/string.json`：各新增 6 个 `native_error_tls_*`，文案沿用现有 `native_error_*` 的简短句式。
+5. `docs/ohos-outbound-egress-policy.md` §6 从"草案（待批准，未实施）"改为"已实施"，表内文案改为实际值，新增实施记录与未覆盖说明。
+
+### 测试
+
+- 新增 `TLS failures keep six distinct messages and the retriable flag`（`test/ohos_native_ui_labels_test.cjs`）：断言 6 个码都在契约里、只有 `tls_handshake_failed` 可重试、六条文案互不相同、`code:detail` 前缀命中同一文案、未知码回退原文。
+- 原有两条用例自动覆盖新增码：`every contract error code resolves to a localized message` 与 `every mapped error code exists in base, zh_CN and en_US resources`。
+- **变异验证**：删除 `tls_untrusted_chain` 的 case → 两条用例失败并点名 `contract error codes without a message: tls_untrusted_chain` → 恢复后 **12/12**。
+
+### 门禁
+
+`build/ci-r6-tls.log`、`build/ci-r6-tls.exit.txt`：**CI_EXIT=0**；CTest **65/65**、Node **189 → 190**、material-policy 自检 4/4 + 85 个 `.ets` 0 违规、Debug/Release HAP 与 API 20 兼容包通过、审计 `blocking=0`/`contract_mismatch=0`/`integration_errors=0`/`unverified=11`/`stable_error=53`/`runtime_error=46`；`CI_TOTAL 95.55 s`。
+
+### 边界
+
+- 未在设备上制造真实的证书过期、主机名不匹配、不受信链与握手失败场景；真机只覆盖既有错误提示路径，真实 TLS 场景仍需单独设备证据。
+- 未关闭 TLS 校验、未新增权限、未改 `kPublicOnly` 出站策略、未改 native 分类。

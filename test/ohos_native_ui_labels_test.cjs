@@ -206,3 +206,29 @@ test('every mapped error code exists in base, zh_CN and en_US resources', () => 
     assert.deepEqual(missing, [], locale + ' is missing error strings: ' + missing.join(', '));
   }
 });
+
+test('TLS failures keep six distinct messages and the retriable flag', () => {
+  const expected = ['tls_certificate_expired', 'tls_certificate_invalid', 'tls_handshake_failed',
+    'tls_hostname_mismatch', 'tls_init_failed', 'tls_untrusted_chain'];
+  const contract = JSON.parse(read(path.join(root, 'contracts/errors.json')));
+  const byCode = new Map(contract.errors.map((entry) => [entry.code, entry]));
+  for (const code of expected) {
+    assert.ok(byCode.has(code), `missing TLS error contract: ${code}`);
+    // A handshake failure can be transient; the five certificate faults cannot.
+    assert.equal(byCode.get(code).retriable, code === 'tls_handshake_failed', code);
+  }
+  const { fixture } = require('./support/native_runtime.cjs');
+  const f = fixture();
+  const { NativeUiErrors } = f.load('nativeui/NativeUiErrors', path.dirname(ets));
+  const ids = new Set();
+  for (const code of expected) {
+    const exact = NativeUiErrors.message(code);
+    assert.equal(exact.id, 'app.string.native_error_' + code, code);
+    const withDetail = NativeUiErrors.message(code + ':upstream.example');
+    assert.equal(withDetail.id, exact.id, code + ' keeps its message when a detail suffix is present');
+    ids.add(exact.id);
+  }
+  assert.equal(ids.size, expected.length, 'each TLS failure needs its own message');
+  // An unmapped code must still fall back to the raw text, not to a TLS message.
+  assert.equal(NativeUiErrors.message('tls_not_a_code'), 'tls_not_a_code');
+});

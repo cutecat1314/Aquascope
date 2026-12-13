@@ -56,33 +56,37 @@ IPv6：`fd00:ec2::254` → `metadata_address`；`::` → `reserved_address`；`:
 - **TLS 错误文案尚未本地化**：细分码尚未进入错误契约，界面目前显示原始稳定码；这不影响诊断，但不能称为已完成三语翻译。
 - **`confirm:true` 不是真人审批**：MCP 破坏性工具的确认由客户端声明，不能证明有人操作。
 
-## 6. TLS 细分错误码进入 UI 的映射草案（待批准，未实施）
+## 6. TLS 细分错误码进入 UI 的映射（2026-12-13 已实施）
 
-当前状态：**方案待用户明确批准**。未修改 `contracts/baseline/ui-errors.json`、`contracts/errors.json`、`NativeUiErrors.ets` 或三语资源，也未改变 native 分类、审计计数和 23/42/13/43/22 契约。以下 key 与文案是草案，不是已存在资源。
+用户批准后实施。native 的 TLS 分类逻辑未改，`23/42/13/43/22` 产品能力计数不变；错误码条目由 99 增至 105，这是错误清单长度，不是能力计数。
 
-### 6.1 复用还是新增
+### 6.1 为什么 6 个码全部新增
 
-建议 **6 个码全部新增为独立 UI 错误码**，并保留 native 原码作为 `code`/诊断依据。`client_certificate_expired` 表示 mTLS 客户端证书过期，和服务器证书链、主机名或握手初始化不是同一故障；复用它会误导排查。`tls_handshake_failed` 也不能吞掉其余五类，否则失去已有细分价值。
+`client_certificate_expired` 表示 mTLS 客户端证书过期，和服务器证书链、主机名或握手初始化不是同一故障，复用会误导排查；`tls_handshake_failed` 也不能吞掉其余五类，否则失去 native 已有的细分价值。因此 6 个码各自新增，native 原码继续作为 `code`/诊断依据。
 
-| native 码 | 建议 ArkTS/资源 key | base / en_US 文案草案 | zh_CN 文案草案 | retriable 建议 |
+| native 码 | ArkTS/资源 key | base / en_US | zh_CN | retriable |
 | --- | --- | --- | --- | --- |
-| `tls_init_failed` | `native_error_tls_init_failed` | TLS initialization failed. Check the proxy certificate and try again. | TLS 初始化失败，请检查代理证书后重试。 | false（配置/环境问题） |
-| `tls_certificate_expired` | `native_error_tls_certificate_expired` | The server certificate is expired or not yet valid. | 服务器证书已过期或尚未生效。 | false |
-| `tls_hostname_mismatch` | `native_error_tls_hostname_mismatch` | The server certificate does not match the requested hostname. | 服务器证书与请求的主机名不匹配。 | false |
-| `tls_untrusted_chain` | `native_error_tls_untrusted_chain` | The server certificate chain is not trusted. Install/trust the test CA only when authorized. | 服务器证书链不受信任；仅在获得授权时安装并信任测试 CA。 | false |
-| `tls_certificate_invalid` | `native_error_tls_certificate_invalid` | The server certificate is invalid. Check its validity and chain. | 服务器证书无效，请检查有效期与证书链。 | false |
-| `tls_handshake_failed` | `native_error_tls_handshake_failed` | The TLS handshake failed. Check the protocol, cipher and upstream proxy settings. | TLS 握手失败，请检查协议、加密套件和上游代理设置。 | true（可能为临时网络/对端故障） |
+| `tls_init_failed` | `native_error_tls_init_failed` | TLS initialization failed | TLS 初始化失败 | false |
+| `tls_certificate_expired` | `native_error_tls_certificate_expired` | Server certificate expired or not yet valid | 服务器证书已过期或尚未生效 | false |
+| `tls_hostname_mismatch` | `native_error_tls_hostname_mismatch` | Server certificate does not match hostname | 服务器证书与主机名不匹配 | false |
+| `tls_untrusted_chain` | `native_error_tls_untrusted_chain` | Server certificate chain not trusted | 服务器证书链不受信任 | false |
+| `tls_certificate_invalid` | `native_error_tls_certificate_invalid` | Server certificate invalid | 服务器证书无效 | false |
+| `tls_handshake_failed` | `native_error_tls_handshake_failed` | TLS handshake failed | TLS 握手失败 | true（可能为临时网络/对端故障） |
 
-文案不得建议关闭 TLS 校验或全局信任所有证书；`tls_untrusted_chain` 的 CA 操作只适用于用户授权的测试环境。
+文案沿用现有 `native_error_*` 的简短句式，不写长句指引；排查建议留在本节与错误提示之外。文案不得建议关闭 TLS 校验或全局信任所有证书。
 
-### 6.2 获批后的影响面与验收
+### 6.2 实施记录
 
-1. `contracts/baseline/ui-errors.json`：增加 6 个稳定码及 retriable；运行 `python tool/contract_extract.py` 更新生成的 `contracts/errors.json` 与来源哈希，**不得手改计数来绕过检查**。错误条目数会从当前 99 增至 105；这不是 23/42/13/43/22 产品能力计数变化。
-2. `ohos/entry/src/main/ets/nativeui/NativeUiErrors.ets`：增加 6 个 `case`，保持未知码回退原文与 `code:detail` 前缀匹配。
-3. `resources/{base,en_US,zh_CN}/element/string.json`：各增加 6 个同名 key；base 与 en_US 可用英文，zh_CN 使用上述中文。
-4. `test/ohos_native_backend_ui_test.cjs` 或现有错误映射测试：为每个码增加精确解析断言、未知码回退与带 detail 的前缀断言；运行完整 Node 门禁。
-5. 用 `ADV.http` 的固定 TLS 测试向量与 `TLS.mitm` 回归确认 native 码未变；设备上分别验证过期、主机名不匹配、不受信链与握手失败的可见文案，不能用组件测试代替真实 TLS 场景。
-6. 回退：移除 6 个 case/资源/契约条目并重新生成契约；不涉及持久化数据迁移。
+1. `contracts/baseline/ui-errors.json`：6 条按字母序插在 `stale_handle` 与 `tool_input_limit` 之间；`python tool/contract_extract.py` 重新生成 `contracts/errors.json`（105 条）与来源哈希，未手改计数。
+2. `ohos/entry/src/main/ets/nativeui/NativeUiErrors.ets`：6 个 `case`；未知码仍回退原文，`code:detail` 前缀匹配保留。
+3. `resources/{base,en_US,zh_CN}/element/string.json`：各新增 6 个 `native_error_tls_*`，三语齐全。
+4. 测试：`test/ohos_native_ui_labels_test.cjs` 新增 `TLS failures keep six distinct messages and the retriable flag`，断言契约存在、只有 `tls_handshake_failed` 可重试、六条文案互不相同、`code:detail` 前缀命中、未知码回退原文；原有的"每个契约码都有本地化文案"与"每个 key 在三种语言都存在"两条用例自动覆盖新增码。
+5. 变异：删除 `tls_untrusted_chain` 的 case → 两条用例失败并点名该码 → 恢复后 12/12 通过。
+6. 回退：移除 6 个 case、6×3 资源键与 6 条契约条目并重新生成契约；不涉及持久化数据迁移。
+
+### 6.3 未覆盖
+
+设备上未制造真实的证书过期、主机名不匹配、不受信链与握手失败场景，真机只验证过既有错误提示路径。真实 TLS 场景的设备证据按验收矩阵单独记录，不用组件测试代替。
 
 ## 7. 验证
 

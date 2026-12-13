@@ -27,10 +27,10 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "6a3e52ee577f0bcd2e7442e46cb795265f1ddde9f44f9c512ab3de26be5e9814"
+      "sha256": "d2418ba4e2c0cd568dd4fd40d8063d227cd5203a118995802c3808b5fe4ad675"
     }
   ],
-  "count": 99,
+  "count": 105,
   "errors": [
     {
       "code": "abi_retired",
@@ -441,6 +441,36 @@
       "code": "stale_handle",
       "source": "native-core",
       "retriable": true
+    },
+    {
+      "code": "tls_certificate_expired",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "tls_certificate_invalid",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "tls_handshake_failed",
+      "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "tls_hostname_mismatch",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "tls_init_failed",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "tls_untrusted_chain",
+      "retriable": false,
+      "source": "compatibility-contract"
     },
     {
       "code": "tool_input_limit",
