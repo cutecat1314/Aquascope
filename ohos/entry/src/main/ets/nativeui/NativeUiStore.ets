@@ -243,7 +243,7 @@ export class NativeUiStore {
         NativeUiStore.platformBusy = true;
         NativeUiStore.platformCommand = command.id;
         NativeUiStore.invoke('setCapture', command.enabled).then(() => {
-          NativeUiStore.reportPlatform(command.id, '');
+          NativeUiStore.reportPlatform(command.id, '', command.enabled);
         }).catch((error: Error) => {
           NativeUiStore.reportPlatform(command.id, error.message);
         }).finally(() => { NativeUiStore.platformBusy = false; });
@@ -504,7 +504,7 @@ export class NativeUiStore {
           const native = JSON.parse(config.output) as NativeCaptureConfig;
           if (!await platform.startCapture(native.vpn)) throw new Error('vpn_start_failed');
         } else if (!await platform.stopCapture()) throw new Error('vpn_stop_failed');
-        NativeUiStore.reportPlatform(0, '');
+        NativeUiStore.reportPlatform(0, '', payload === 'true');
       } catch (error) {
         await NativeCore.invokeAsync('setCapture', 'false');
         NativeUiStore.reportPlatform(0, (error as Error).message);
@@ -520,10 +520,18 @@ export class NativeUiStore {
     // Codecs validate serialized native DTOs and expect the JSON string intact.
     return result.output;
   }
-  static reportPlatform(id: number, error: string): void {
+  static reportPlatform(id: number, error: string, running?: boolean): void {
     if (NativeUiStore.platform === null || !NativeCore.available()) return;
     const receipt = new NativePlatformReceipt();
-    receipt.id = id; receipt.running = NativeUiStore.platform.running(); receipt.error = error;
+    receipt.id = id;
+    // A command that completed without error reports its own terminal state.
+    // Reading the platform here instead can still observe the value from
+    // before the command, because the system VPN state file is refreshed
+    // after the start/stop call resolves. That stale read made every stop
+    // report "vpn_state_mismatch" (review.md, R7). Failures keep the
+    // observed state so the real platform error stays visible.
+    receipt.running = running !== undefined ? running : NativeUiStore.platform.running();
+    receipt.error = error;
     NativeCore.invoke('platformState', JSON.stringify(receipt));
   }
 

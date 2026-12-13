@@ -194,6 +194,90 @@ function deferredReceipt() {
   return { promise, resolve };
 }
 
+test('capture receipts carry the command terminal state instead of a lagging platform read', async () => {
+  const f = setup();
+  const intervals = [];
+  const receipts = [];
+  let handled = deferredReceipt();
+  let commandId = 11;
+  let commandEnabled = false;
+  // The system VPN state file is refreshed after start/stopCapture resolves,
+  // so a read taken at receipt time still returns the previous value. This is
+  // the window that made every stop answer "vpn_state_mismatch" on device
+  // (review.md, R7); the receipt must report the command's own terminal state.
+  let platformRunning = true;
+  f.ui.bindPlatform({
+    running: () => platformRunning,
+    startCapture: async () => true,
+    stopCapture: async () => true,
+  });
+  const originalDispatch = f.native.dispatch;
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  global.setInterval = (callback, delay) => {
+    intervals.push({ id: intervals.length + 1, callback, delay, cleared: false });
+    return intervals.length;
+  };
+  global.clearInterval = (id) => {
+    const interval = intervals.find(item => item.id === id);
+    if (interval) interval.cleared = true;
+  };
+  try {
+    f.native.dispatch = (method, payload) => {
+      if (method === 'platformState') {
+        const receipt = JSON.parse(payload);
+        receipts.push(receipt);
+        // The UI action path also reports id 0 before the command receipt
+        // arrives, so wait for the receipt that closes the pending command.
+        if (receipt.id === commandId) handled.resolve();
+        return JSON.stringify({ ok: true, output: 'true', error: '' });
+      }
+      if (method === 'getSnapshot') {
+        return JSON.stringify({
+          ok: true, error: '',
+          output: JSON.stringify({
+            ...snapshot(), platformCommand: { id: commandId, enabled: commandEnabled },
+          }),
+        });
+      }
+      if (method === 'getConfig') {
+        return JSON.stringify({
+          ok: true, error: '',
+          output: JSON.stringify({ vpn: {
+            proxyHost: '127.0.0.1', proxyPort: 9123,
+            allowApps: [], disallowApps: [], proxyPassDomains: [],
+          } }),
+        });
+      }
+      return originalDispatch(method, payload);
+    };
+    f.ui.start('/sandbox-terminal-state');
+    intervals[0].callback();
+    await handled.promise;
+    await tick();
+    const stopReceipt = receipts.find(item => item.id === 11);
+    assert.equal(stopReceipt.running, false,
+      'a stop receipt must not repeat the pre-command running=true: ' + JSON.stringify(receipts));
+    assert.equal(stopReceipt.error, '');
+
+    handled = deferredReceipt();
+    commandId = 12;
+    commandEnabled = true;
+    platformRunning = false; // lagging read again: the tunnel is not listed yet
+    intervals[0].callback();
+    await handled.promise;
+    await tick();
+    const startReceipt = receipts.find(item => item.id === 12);
+    assert.equal(startReceipt.running, true,
+      'a start receipt must report the requested terminal state: ' + JSON.stringify(receipts));
+    assert.equal(startReceipt.error, '');
+  } finally {
+    global.setInterval = originalSetInterval;
+    global.clearInterval = originalClearInterval;
+    f.ui.stop();
+  }
+});
+
 test('native commands preserve the typed payload contract', async () => {
   const f = setup(); f.core.initialize('/sandbox');
   for (const value of [true, false]) await f.ui.invoke('setCapture', value);
