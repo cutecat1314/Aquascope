@@ -9,6 +9,8 @@
 /.sign.bak_*/
 **/.sign.bak_*/
 /.arts/
+/ohos/.cache/
+/ohos/*_apiChange.csv
 /ohos/build-profile.json5
 **/.hvigor/
 **/.cxx/
