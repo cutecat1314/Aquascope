@@ -68,9 +68,20 @@ void TestDispatch() {
   first.request_body_id = request_body;
   first.response_body_id = response_body;
   first.method = "GET";
-  first.url = "https://one.test/";
+  first.url = "https://one.test/?token=url-secret";
   first.status = 200;
+  first.protocol = "HTTP/2";
+  first.reason = "OK";
+  first.request_headers = {{":method", "GET"},
+                           {"X-Test", "request-value"},
+                           {"X-Quoted", "a'b"},
+                           {"Content-Length", "7"},
+                           {"Authorization", "Bearer header-secret"},
+                           {"Accept-Encoding", "gzip, br"}};
+  first.response_headers = {{"Content-Type", "text/plain"},
+                            {"Set-Cookie", "session=response-secret"}};
   index.Add(first);
+  index.UpdateDetails(1, "OK", first.request_headers, first.response_headers);
   aquascope::query::RecordSummary second;
   second.record_id = 2;
   second.method = "POST";
@@ -112,17 +123,85 @@ void TestDispatch() {
         "mcp list_flows total");
   Check(result.result_json.find("https://one.test/") != std::string::npos,
         "mcp list_flows record");
+  Check(result.result_json.find("\"matchedTotal\":2") != std::string::npos &&
+            result.result_json.find("\"nextOffset\":2") != std::string::npos,
+        "mcp list_flows keeps total and pagination metadata compatible");
+
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"offset":1,"limit":1})", context);
+  Check(result.ok && result.result_json.find("https://one.test/") !=
+                         std::string::npos &&
+            result.result_json.find("two.test") == std::string::npos,
+        "mcp list_flows offset and limit preserve newest-first order");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"offset":99,"limit":1})", context);
+  Check(!result.ok && result.error == "invalid_offset",
+        "mcp list_flows offset beyond index rejected");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"limit":0})", context);
+  Check(!result.ok && result.error == "invalid_limit",
+        "mcp list_flows zero limit rejected");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"limit":201})", context);
+  Check(!result.ok && result.error == "invalid_limit",
+        "mcp list_flows limit upper bound");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"method":"POST"})", context);
+  Check(result.ok && result.result_json.find("\"matchedTotal\":1") !=
+                         std::string::npos &&
+            result.result_json.find("two.test") != std::string::npos &&
+            result.result_json.find("\"windowScoped\":true") !=
+                std::string::npos &&
+            result.result_json.find("\"windowLimited\":false") !=
+                std::string::npos,
+        "mcp list_flows method filter reports scope without false truncation");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"status":200})", context);
+  Check(result.ok && result.result_json.find("\"matchedTotal\":1") !=
+                         std::string::npos &&
+            result.result_json.find("one.test") != std::string::npos,
+        "mcp list_flows exact status filter");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"method":"DELETE"})", context);
+  Check(result.ok && result.result_json.find("\"matchedTotal\":0") !=
+                         std::string::npos,
+        "mcp list_flows filter miss returns empty page");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"method":"DELETE","offset":1})", context);
+  Check(!result.ok && result.error == "invalid_offset",
+        "mcp list_flows filtered offset beyond match set rejected");
+  result = aquascope::mcp::DispatchTool(
+      "list_flows", R"({"host":"one.test"})", context);
+  Check(!result.ok && result.error == "host_filter_not_indexed",
+        "mcp list_flows rejects host filter missing from the index");
 
   result = aquascope::mcp::DispatchTool(
       "search_flows", "{\"query\":\"two\",\"limit\":10}", context);
   Check(result.ok && result.result_json.find("\"total\":1") != std::string::npos,
         "mcp search_flows filters");
+  result = aquascope::mcp::DispatchTool(
+      "search_flows", R"({"query":"POST","limit":10})", context);
+  Check(result.ok && result.result_json.find("\"total\":1") !=
+                         std::string::npos &&
+            result.result_json.find("two.test") != std::string::npos,
+        "mcp search_flows matches method as well as URL");
 
   result = aquascope::mcp::DispatchTool(
       "get_flow_detail", "{\"recordId\":1}", context);
   Check(result.ok && result.result_json.find("https://one.test/") !=
                          std::string::npos,
         "mcp get_flow_detail");
+  Check(result.ok && result.result_json.find("\"protocol\":\"HTTP/2\"") !=
+                         std::string::npos &&
+            result.result_json.find("\"reason\":\"OK\"") !=
+                std::string::npos &&
+            result.result_json.find("\"requestHeaders\":[]") !=
+                std::string::npos &&
+            result.result_json.find("\"responseHeaders\":[]") !=
+                std::string::npos &&
+            result.result_json.find("\"headersRedacted\":true") !=
+                std::string::npos,
+        "mcp detail redacts all header arrays while protection is enabled");
 
   result = aquascope::mcp::DispatchTool(
       "get_flow_body",
@@ -134,7 +213,33 @@ void TestDispatch() {
       "get_flow_messages", "{\"recordId\":1,\"start\":0,\"count\":10}", context);
   Check(!result.ok && result.error == "raw_content_redacted",
         "mcp raw stream frames denied while content protection is enabled");
+  result = aquascope::mcp::DispatchTool("export_flow_curl", R"({"id":1})",
+                                       context);
+  Check(result.ok && result.result_json.find("header-secret") ==
+                         std::string::npos &&
+            result.result_json.find("request") == std::string::npos &&
+            result.result_json.find("\"bodyStatus\":\"redacted\"") !=
+                std::string::npos &&
+            result.result_json.find("\"headersIncluded\":false") !=
+                std::string::npos,
+        "mcp curl export omits raw headers and body while redaction is enabled");
+  Check(result.ok && result.result_json.find("url-secret") ==
+                         std::string::npos &&
+            result.result_json.find("%2A%2A%2A") == std::string::npos,
+        "mcp redacted curl export scrubs URL query secret without corrupting JSON");
   context.redact_content = false;
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail", R"({"recordId":1})", context);
+  Check(result.ok && result.result_json.find("\"headersRedacted\":false") !=
+                         std::string::npos &&
+            result.result_json.find("\"name\":\"X-Test\"") !=
+                std::string::npos &&
+            result.result_json.find("\"value\":\"request-value\"") !=
+                std::string::npos &&
+            result.result_json.find("\"name\":\"Content-Type\"") !=
+                std::string::npos &&
+            result.result_json.find("\":method\"") == std::string::npos,
+        "mcp detail exposes ordinary headers and omits HTTP/2 pseudo headers");
   result = aquascope::mcp::DispatchTool(
       "get_flow_body",
       "{\"recordId\":1,\"direction\":\"response\",\"offset\":0,\"length\":8}",
@@ -302,10 +407,98 @@ void TestDispatch() {
   Check(result.ok && result.result_json.find("https://one.test/") !=
                          std::string::npos,
         "mcp export_flow_curl");
+  Check(result.ok && result.result_json.find("X-Test: request-value") !=
+                         std::string::npos &&
+            result.result_json.find("--data-raw 'request'") !=
+                std::string::npos &&
+            result.result_json.find("Content-Length") == std::string::npos &&
+            result.result_json.find("gzip, br") == std::string::npos &&
+            result.result_json.find("gzip") != std::string::npos &&
+            result.result_json.find("a'\\\\''b") != std::string::npos &&
+            result.result_json.find(":method") == std::string::npos &&
+            result.result_json.find("\"bodyStatus\":\"included\"") !=
+                std::string::npos &&
+            result.result_json.find("\"headersIncluded\":true") !=
+                std::string::npos,
+        "mcp export_flow_curl includes headers and body with curl filtering");
   result = aquascope::mcp::DispatchTool(
       "generate_code", "{\"id\":1,\"language\":\"fetch\"}", context);
   Check(result.ok && result.result_json.find("fetch(") != std::string::npos,
         "mcp generate_code fetch");
+  Check(result.ok && result.result_json.find("\\\"X-Test\\\"") !=
+                         std::string::npos &&
+            result.result_json.find("\\\"body\\\":\\\"request\\\"") !=
+                std::string::npos &&
+            result.result_json.find("Content-Length") == std::string::npos &&
+            result.result_json.find("br") == std::string::npos,
+        "mcp generate_code fetch includes headers/body and curl-safe filters");
+  result = aquascope::mcp::DispatchTool(
+      "generate_code", R"({"id":1,"language":"python"})", context);
+  Check(result.ok && result.result_json.find("requests.request") !=
+                         std::string::npos &&
+            result.result_json.find("headers=") != std::string::npos &&
+            result.result_json.find("data=\\\"request\\\"") !=
+                std::string::npos,
+        "mcp generate_code python includes headers and body");
+  result = aquascope::mcp::DispatchTool(
+      "generate_code", R"({"id":1,"language":"ruby"})", context);
+  Check(!result.ok && result.error == "invalid_language",
+        "mcp generate_code rejects unsupported language before export");
+
+  result = aquascope::mcp::DispatchTool("export_flow_curl", R"({"id":2})",
+                                       context);
+  Check(result.ok && result.result_json.find("\"bodyStatus\":\"absent\"") !=
+                         std::string::npos,
+        "mcp curl export absent request body is explicit");
+
+  std::string large(65537, 'x');
+  uint64_t large_body = 0;
+  store.Create(2, 1, 0, &large_body);
+  store.Append(large_body, reinterpret_cast<const uint8_t*>(large.data()),
+               large.size(), true);
+  aquascope::query::RecordSummary third;
+  third.record_id = 3;
+  third.request_body_id = large_body;
+  third.method = "POST";
+  third.url = "https://three.test/upload";
+  third.status = 201;
+  index.Add(third);
+  result = aquascope::mcp::DispatchTool("export_flow_curl", R"({"id":3})",
+                                       context);
+  Check(result.ok && result.result_json.find("\"bodyStatus\":\"truncated\"") !=
+                         std::string::npos &&
+            result.result_json.find("\"bodyBytes\":65536") !=
+                std::string::npos &&
+            result.result_json.find("\"bodyTotalBytes\":65537") !=
+                std::string::npos &&
+            result.result_json.find("\"bodyTruncated\":true") !=
+                std::string::npos,
+        "mcp curl export bounds large bodies and reports truncation");
+  uint64_t binary_body = 0;
+  const std::string binary("\0\xfe\xff", 3);
+  store.Create(4, 1, 0, &binary_body);
+  store.Append(binary_body, reinterpret_cast<const uint8_t*>(binary.data()),
+               binary.size(), true);
+  aquascope::query::RecordSummary binary_record;
+  binary_record.record_id = 4;
+  binary_record.request_body_id = binary_body;
+  binary_record.method = "POST";
+  binary_record.url = "https://four.test/binary";
+  binary_record.status = 200;
+  index.Add(binary_record);
+  result = aquascope::mcp::DispatchTool("export_flow_curl", R"({"id":4})",
+                                       context);
+  Check(result.ok && result.result_json.find("\"bodyStatus\":\"binary_body_omitted\"") !=
+                         std::string::npos &&
+            result.result_json.find("--data") == std::string::npos,
+        "mcp curl export omits non-UTF8/NUL body instead of emitting invalid text");
+
+  Check(index.Release(3) == aquascope::query::QueryStatus::kOk,
+        "mcp released record fixture");
+  result = aquascope::mcp::DispatchTool("export_flow_curl", R"({"id":3})",
+                                       context);
+  Check(!result.ok && result.error == "request_expired",
+        "mcp curl export rejects released record");
 
   context.runtime_action = [](const std::string& name, const std::string&) {
     aquascope::mcp::McpCallResult runtime;

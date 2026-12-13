@@ -2,16 +2,23 @@
 
 #include <cstdio>
 #include <algorithm>
+#include <cctype>
+#include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "../codec/text_preview.h"
 #include "../storage/json_value.h"
 #include "../tools/advanced.h"
+#include "surface.h"
 
 namespace aquascope::mcp {
 namespace {
 
 constexpr uint32_t kListLimit = 200;
+constexpr uint32_t kDefaultPageLimit = 50;
+constexpr uint64_t kExportBodyLimit = 65536;
 
 std::string Base64(const std::string& input) {
   static const char* alphabet =
@@ -53,6 +60,156 @@ int64_t Number(const json::Value& args, const std::string& key,
   return value != nullptr ? value->AsInt(fallback) : fallback;
 }
 
+bool Has(const json::Value& args, const std::string& key) {
+  return Find(args, key) != nullptr;
+}
+
+std::string JavascriptString(const std::string& value) {
+  return json::Serialize(json::Value::String(value));
+}
+
+std::string PythonString(const std::string& value) {
+  return JavascriptString(value);
+}
+
+std::string LowerAscii(std::string value) {
+  for (char& ch : value) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  return value;
+}
+
+std::string TrimAscii(const std::string& value) {
+  const auto first = value.find_first_not_of(" \t");
+  if (first == std::string::npos) return "";
+  const auto last = value.find_last_not_of(" \t");
+  return value.substr(first, last - first + 1);
+}
+
+std::vector<std::pair<std::string, std::string>> ExportHeaders(
+    const std::vector<http1::Header>& headers) {
+  std::vector<std::pair<std::string, std::string>> result;
+  for (const auto& header : headers) {
+    if (!header.name.empty() && header.name.front() == ':') continue;
+    const std::string lowered = LowerAscii(header.name);
+    if (lowered == "content-length") continue;
+    if (lowered == "accept-encoding") {
+      std::string filtered;
+      std::size_t position = 0;
+      while (position <= header.value.size()) {
+        const std::size_t comma = header.value.find(',', position);
+        const std::string token = TrimAscii(header.value.substr(
+            position, comma == std::string::npos
+                          ? std::string::npos
+                          : comma - position));
+        if (!token.empty() && LowerAscii(token).rfind("br", 0) != 0) {
+          if (!filtered.empty()) filtered += ", ";
+          filtered += token;
+        }
+        if (comma == std::string::npos) break;
+        position = comma + 1;
+      }
+      if (!filtered.empty()) result.emplace_back(header.name, filtered);
+      continue;
+    }
+    result.emplace_back(header.name, header.value);
+  }
+  return result;
+}
+
+json::Value HeadersJson(const std::vector<http1::Header>& headers,
+                        bool redacted) {
+  json::Value rows = json::Value::Array();
+  if (redacted) return rows;
+  for (const auto& header : headers) {
+    if (!header.name.empty() && header.name.front() == ':') continue;
+    json::Value row = json::Value::Object();
+    row.Set("name", json::Value::String(header.name));
+    row.Set("value", json::Value::String(header.value));
+    rows.Push(std::move(row));
+  }
+  return rows;
+}
+
+struct ExportBody {
+  std::string text;
+  std::string status = "absent";
+  uint64_t total_bytes = 0;
+  bool truncated = false;
+};
+
+ExportBody ReadExportBody(const query::RecordSummary& summary,
+                          McpContext& context) {
+  ExportBody exported;
+  exported.total_bytes = summary.request_bytes;
+  if (context.redact_content) {
+    exported.status = "redacted";
+    return exported;
+  }
+  if (summary.request_body_id == 0 || context.bodies == nullptr) {
+    return exported;
+  }
+  capture::BodyMeta meta;
+  if (context.bodies->Meta(summary.request_body_id, &meta) !=
+      capture::BodyStatus::kOk) {
+    exported.status = "body_meta_missing";
+    return exported;
+  }
+  exported.total_bytes = meta.total_bytes;
+  if (meta.total_bytes == 0) return exported;
+  const std::size_t wanted = static_cast<std::size_t>(
+      std::min<uint64_t>(kExportBodyLimit, meta.total_bytes));
+  if (context.bodies->Read(summary.request_body_id, 0, wanted,
+                           &exported.text) != capture::BodyStatus::kOk) {
+    exported.text.clear();
+    exported.status = "read_failed";
+    return exported;
+  }
+  const bool more_bytes = meta.total_bytes > exported.text.size();
+  if (more_bytes) {
+    // A byte limit may cut in the middle of one UTF-8 sequence; drop only
+    // the incomplete trailing character before deciding whether it is text.
+    for (int attempt = 0;
+         attempt < 3 && !exported.text.empty() &&
+         !codec::IsValidUtf8(exported.text);
+         ++attempt) {
+      exported.text.pop_back();
+    }
+  }
+  exported.truncated = more_bytes;
+  if (!codec::IsValidUtf8(exported.text) ||
+      exported.text.find('\0') != std::string::npos) {
+    exported.text.clear();
+    exported.status = "binary_body_omitted";
+    return exported;
+  }
+  exported.status = exported.truncated ? "truncated" : "included";
+  return exported;
+}
+
+std::string SerializeExportResult(const json::Value& root,
+                                  const McpContext& context) {
+  const std::string serialized = json::Serialize(root);
+  if (!context.redact_content) return serialized;
+  // Generated code is a string, so JSON-key-based redaction cannot inspect
+  // its URL. With content protection on headers/body are already omitted;
+  // still apply the existing URL userinfo/query-token scrubber to the string.
+  return RedactJsonPayload(serialized, {});
+}
+
+void AddExportMetadata(json::Value* root, const ExportBody& body,
+                       bool headers_included) {
+  root->Set("bodyStatus", json::Value::String(body.status));
+  root->Set("bodyBytes",
+            json::Value::Integer(static_cast<int64_t>(body.text.size())));
+  root->Set("bodyTotalBytes",
+            json::Value::Integer(static_cast<int64_t>(body.total_bytes)));
+  root->Set("bodyLimitBytes",
+            json::Value::Integer(static_cast<int64_t>(kExportBodyLimit)));
+  root->Set("bodyTruncated", json::Value::Bool(body.truncated));
+  root->Set("headersIncluded", json::Value::Bool(headers_included));
+}
+
 json::Value SummaryJson(const query::RecordSummary& summary) {
   json::Value item = json::Value::Object();
   item.Set("recordId", json::Value::Integer(static_cast<int64_t>(summary.record_id)));
@@ -68,24 +225,125 @@ json::Value SummaryJson(const query::RecordSummary& summary) {
 }
 
 
-McpCallResult ListFlows(McpContext& context) {
+query::SearchDocument SearchDocumentFromSummary(
+    const query::RecordSummary& summary) {
+  query::SearchDocument document;
+  document.record_id = summary.record_id;
+  document.method = summary.method;
+  document.url = summary.url;
+  document.status = summary.status;
+  document.started_ms = summary.started_ms;
+  return document;
+}
+
+McpCallResult ListFlows(const json::Value& args, McpContext& context) {
   McpCallResult result;
   if (context.index == nullptr) {
     result.error = "index_unavailable";
     return result;
   }
-  query::QueryPage page;
-  if (context.index->Query(0, kListLimit, &page) != query::QueryStatus::kOk) {
-    result.error = "query_failed";
+  if (Has(args, "host")) {
+    result.error = "host_filter_not_indexed";
     return result;
   }
-  json::Value records = json::Value::Array();
-  for (const auto& summary : page.items) {
-    records.Push(SummaryJson(summary));
+  const bool has_method = Has(args, "method");
+  const bool has_status = Has(args, "status");
+  const int64_t offset = Number(args, "offset", 0);
+  const int64_t limit = Number(args, "limit", kListLimit);
+  if (offset < 0 || offset > std::numeric_limits<uint32_t>::max()) {
+    result.error = "invalid_offset";
+    return result;
   }
+  if (has_method && Text(args, "method").empty()) {
+    result.error = "invalid_method";
+    return result;
+  }
+  if (limit <= 0 || limit > kListLimit) {
+    result.error = "invalid_limit";
+    return result;
+  }
+  const int64_t status = Number(args, "status", -1);
+  if (has_status && (status < 100 || status > 599)) {
+    result.error = "invalid_status";
+    return result;
+  }
+
+  json::Value records = json::Value::Array();
+  uint32_t matched_total = 0;
+  uint32_t next_offset = static_cast<uint32_t>(offset + limit);
+  bool has_more = false;
+  const bool window_scoped = has_method || has_status;
+  query::QueryPage page;
+  if (!window_scoped) {
+    const query::QueryStatus query_status = context.index->Query(
+        static_cast<uint32_t>(offset), static_cast<uint32_t>(limit), &page);
+    if (query_status == query::QueryStatus::kInvalidOffset) {
+      result.error = "invalid_offset";
+      return result;
+    }
+    if (query_status != query::QueryStatus::kOk) {
+      result.error = "query_failed";
+      return result;
+    }
+    for (const auto& summary : page.items) records.Push(SummaryJson(summary));
+    matched_total = page.total;
+    next_offset = page.next_offset;
+    has_more = page.has_more;
+  } else {
+    // CaptureIndex has no native method/status index. Reuse the existing
+    // in-memory search predicate over its newest 200-summary window only.
+    if (context.index->Query(0, kListLimit, &page) != query::QueryStatus::kOk) {
+      result.error = "query_failed";
+      return result;
+    }
+    std::vector<query::SearchDocument> documents;
+    documents.reserve(page.items.size());
+    for (const auto& summary : page.items) {
+      documents.push_back(SearchDocumentFromSummary(summary));
+    }
+    query::SearchQuery query;
+    if (has_method) query.method = Text(args, "method");
+    if (has_status) {
+      query.status_from = static_cast<int>(status);
+      query.status_to = static_cast<int>(status);
+    }
+    query.offset = static_cast<uint32_t>(offset);
+    query.limit = static_cast<uint32_t>(limit);
+    const query::SearchResult filtered =
+        query::Search(documents, query, 0);
+    if (offset > filtered.total) {
+      result.error = "invalid_offset";
+      return result;
+    }
+    for (const auto& hit : filtered.hits) {
+      const auto found = std::find_if(
+          page.items.begin(), page.items.end(), [&hit](const auto& summary) {
+            return summary.record_id == hit.record_id;
+          });
+      if (found != page.items.end()) records.Push(SummaryJson(*found));
+    }
+    matched_total = filtered.total;
+    has_more = filtered.has_more;
+    next_offset = static_cast<uint32_t>(offset + filtered.hits.size());
+  }
+
   json::Value root = json::Value::Object();
   root.Set("records", records);
+  // total always describes the live index; matchedTotal is scoped to the
+  // filtered operation and, for filters, only the newest 200-record window.
   root.Set("total", json::Value::Integer(page.total));
+  root.Set("matchedTotal", json::Value::Integer(matched_total));
+  root.Set("offset", json::Value::Integer(offset));
+  root.Set("limit", json::Value::Integer(limit));
+  root.Set("nextOffset", json::Value::Integer(next_offset));
+  root.Set("hasMore", json::Value::Bool(has_more));
+  root.Set("windowScoped", json::Value::Bool(window_scoped));
+  root.Set("windowLimited",
+           json::Value::Bool(window_scoped && page.total > page.items.size()));
+  if (window_scoped) {
+    root.Set("windowSize", json::Value::Integer(page.items.size()));
+    root.Set("windowCapacity", json::Value::Integer(kListLimit));
+  }
   result.ok = true;
   result.result_json = json::Serialize(root);
   return result;
@@ -109,19 +367,13 @@ McpCallResult SearchFlows(const std::string& arguments, McpContext& context) {
   std::vector<query::SearchDocument> documents;
   documents.reserve(page.items.size());
   for (const auto& summary : page.items) {
-    query::SearchDocument document;
-    document.record_id = summary.record_id;
-    document.method = summary.method;
-    document.url = summary.url;
-    document.status = summary.status;
-    document.started_ms = summary.started_ms;
-    documents.push_back(std::move(document));
+    documents.push_back(SearchDocumentFromSummary(summary));
   }
   query::SearchQuery query;
   query.keyword = Text(args, "query");
   query.offset = static_cast<uint32_t>(Number(args, "offset", 0));
   query.limit = static_cast<uint32_t>(Number(args, "limit", 50));
-  query.fields = {query::SearchField::kUrl};
+  query.fields = {query::SearchField::kUrl, query::SearchField::kMethod};
   if (query.limit == 0) {
     query.limit = 50;
   }
@@ -139,6 +391,9 @@ McpCallResult SearchFlows(const std::string& arguments, McpContext& context) {
   json::Value root = json::Value::Object();
   root.Set("hits", hits);
   root.Set("total", json::Value::Integer(search.total));
+  root.Set("windowTotal", json::Value::Integer(page.total));
+  root.Set("windowSize", json::Value::Integer(page.items.size()));
+  root.Set("windowLimited", json::Value::Bool(page.total > page.items.size()));
   result.ok = true;
   result.result_json = json::Serialize(root);
   return result;
@@ -158,8 +413,16 @@ McpCallResult GetFlowDetail(const std::string& arguments, McpContext& context) {
     result.error = "record_not_found";
     return result;
   }
+  json::Value root = SummaryJson(summary);
+  root.Set("protocol", json::Value::String(summary.protocol));
+  root.Set("reason", json::Value::String(summary.reason));
+  root.Set("requestHeaders",
+           HeadersJson(summary.request_headers, context.redact_content));
+  root.Set("responseHeaders",
+           HeadersJson(summary.response_headers, context.redact_content));
+  root.Set("headersRedacted", json::Value::Bool(context.redact_content));
   result.ok = true;
-  result.result_json = json::Serialize(SummaryJson(summary));
+  result.result_json = json::Serialize(root);
   return result;
 }
 
@@ -426,6 +689,114 @@ McpCallResult AddFavoriteTool(const json::Value& args, McpContext& context) {
   return SuccessResult("{\"saved\":true,\"id\":\"" + id + "\"}");
 }
 
+std::string ShellSingleQuotedValue(const std::string& value) {
+  std::string escaped;
+  for (const char ch : value) {
+    if (ch == '\'') {
+      // CurlExport wraps the value in single quotes. Close the quote, add
+      // an escaped quote, then reopen the original quoted region.
+      escaped.append("'\\''");
+    } else {
+      escaped.push_back(ch);
+    }
+  }
+  return escaped;
+}
+
+std::string CurlExportForMcp(const tools::CurlRequest& request) {
+  std::string curl = tools::CurlExport(request);
+  const std::string marker = "   --data '";
+  const std::size_t position = curl.find(marker);
+  if (position != std::string::npos) {
+    // --data treats a leading @value as a file reference. Captured text must
+    // never make curl read an unrelated local file during reproduction.
+    curl.replace(position, marker.size(), "   --data-raw '");
+  }
+  return curl;
+}
+
+tools::CurlRequest ShellEscapedCurlRequest(tools::CurlRequest request) {
+  request.method = ShellSingleQuotedValue(request.method);
+  request.url = ShellSingleQuotedValue(request.url);
+  request.body = ShellSingleQuotedValue(request.body);
+  for (auto& header : request.headers) {
+    header.first = ShellSingleQuotedValue(header.first);
+    header.second = ShellSingleQuotedValue(header.second);
+  }
+  return request;
+}
+
+tools::CurlRequest BuildExportRequest(const query::RecordSummary& summary,
+                                      const ExportBody& body,
+                                      McpContext& context) {
+  tools::CurlRequest request;
+  request.method = summary.method;
+  request.url = summary.url;
+  if (!context.redact_content) {
+    request.headers = ExportHeaders(summary.request_headers);
+    request.body = body.text;
+  }
+  return request;
+}
+
+json::Value HeaderPairsJson(
+    const std::vector<std::pair<std::string, std::string>>& headers) {
+  json::Value rows = json::Value::Array();
+  for (const auto& header : headers) {
+    json::Value row = json::Value::Array();
+    row.Push(json::Value::String(header.first));
+    row.Push(json::Value::String(header.second));
+    rows.Push(std::move(row));
+  }
+  return rows;
+}
+
+std::string FetchCode(const tools::CurlRequest& request) {
+  json::Value options = json::Value::Object();
+  options.Set("method", json::Value::String(request.method));
+  if (!request.headers.empty()) {
+    // Array pairs preserve repeated header names (for example Cookie or
+    // custom multi-value fields), unlike a JSON object keyed by name.
+    options.Set("headers", HeaderPairsJson(request.headers));
+  }
+  if (!request.body.empty()) {
+    options.Set("body", json::Value::String(request.body));
+  }
+  return "fetch(" + JavascriptString(request.url) + ", " +
+         json::Serialize(options) + ")";
+}
+
+std::string PythonCode(const tools::CurlRequest& request) {
+  std::string code = "import requests\nrequests.request(" +
+                     PythonString(request.method) + ", " +
+                     PythonString(request.url);
+  if (!request.headers.empty()) {
+    json::Value headers = json::Value::Object();
+    for (const auto& header : request.headers) {
+      const json::Value* existing = nullptr;
+      for (auto& entry : headers.object) {
+        if (entry.first == header.first) {
+          existing = &entry.second;
+          break;
+        }
+      }
+      if (existing == nullptr) {
+        headers.Set(header.first, json::Value::String(header.second));
+      } else {
+        const std::string combined =
+            existing->string_value + ", " + header.second;
+        headers.Set(header.first, json::Value::String(combined));
+      }
+    }
+    code += ", headers=" + json::Serialize(headers);
+  }
+  if (!request.body.empty()) {
+    code += ", data=" + PythonString(request.body);
+  }
+  code += ")";
+  return code;
+}
+
 McpCallResult ExportFlowCurlTool(const json::Value& args, McpContext& context) {
   if (context.index == nullptr) {
     return ErrorResult("index_unavailable");
@@ -435,12 +806,14 @@ McpCallResult ExportFlowCurlTool(const json::Value& args, McpContext& context) {
       query::QueryStatus::kOk) {
     return ErrorResult("request_expired");
   }
-  tools::CurlRequest request;
-  request.method = summary.method;
-  request.url = summary.url;
+  const ExportBody body = ReadExportBody(summary, context);
+  const tools::CurlRequest request =
+      BuildExportRequest(summary, body, context);
   json::Value root = json::Value::Object();
-  root.Set("curl", json::Value::String(tools::CurlExport(request)));
-  return SuccessResult(json::Serialize(root));
+  root.Set("curl",
+           json::Value::String(CurlExportForMcp(ShellEscapedCurlRequest(request))));
+  AddExportMetadata(&root, body, !context.redact_content);
+  return SuccessResult(SerializeExportResult(root, context));
 }
 
 McpCallResult GenerateCodeTool(const json::Value& args, McpContext& context) {
@@ -453,24 +826,25 @@ McpCallResult GenerateCodeTool(const json::Value& args, McpContext& context) {
     return ErrorResult("request_expired");
   }
   const std::string language = Text(args, "language", "curl");
-  tools::CurlRequest request;
-  request.method = summary.method;
-  request.url = summary.url;
+  if (language != "curl" && language != "fetch" && language != "python") {
+    return ErrorResult("invalid_language");
+  }
+  const ExportBody body = ReadExportBody(summary, context);
+  const tools::CurlRequest request =
+      BuildExportRequest(summary, body, context);
   std::string code;
   if (language == "curl") {
-    code = tools::CurlExport(request);
+    code = CurlExportForMcp(ShellEscapedCurlRequest(request));
   } else if (language == "fetch") {
-    code = "fetch('" + summary.url + "', {method: '" + summary.method + "'})";
-  } else if (language == "python") {
-    code = "import requests\nrequests.request('" + summary.method + "', '" +
-           summary.url + "')";
+    code = FetchCode(request);
   } else {
-    return ErrorResult("invalid_language");
+    code = PythonCode(request);
   }
   json::Value root = json::Value::Object();
   root.Set("language", json::Value::String(language));
   root.Set("code", json::Value::String(code));
-  return SuccessResult(json::Serialize(root));
+  AddExportMetadata(&root, body, !context.redact_content);
+  return SuccessResult(SerializeExportResult(root, context));
 }
 
 McpCallResult ClearSessionTool(const json::Value& args, McpContext& context) {
@@ -635,7 +1009,7 @@ McpCallResult DispatchTool(const std::string& name,
     return ErrorResult("invalid_arguments");
   }
   if (name == "list_flows") {
-    return ListFlows(context);
+    return ListFlows(arguments, context);
   }
   if (name == "search_flows") {
     return SearchFlows(arguments_json, context);
