@@ -786,3 +786,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1 -SdkRoot 
 
 - 该证据只覆盖"启停回执与状态收敛、无残留扩展/tun"。5.1 仍包含"启动过程中切后台再回前台"与"错误启动在超时内进入可重试状态"两个子项，本轮未覆盖，**5.1 整项仍不判 PASS**；`unverified` 保持 11。
 - 只在 API 26 单台设备验证；API 20–25 无设备证据。
+
+## R6 落库：提交切片、门禁与推送（2026-12-13 21:00）
+
+按 `PLAN_ROUND6.md` 的 P0 执行。用户明确批准提交并推送。48 条未提交改动按主题切成 8 个提交，推送前对提交后的树重跑完整门禁。
+
+| 提交 | 范围 |
+| --- | --- |
+| `76ddb2a` feat(mcp) | `dispatcher.cpp`、`test_mcp_tools.cpp`、`SKILL.md`：详情/导出补 headers 与正文、列表分页与过滤 |
+| `0becc75` feat(ohos) | `module.json5`、`EntryAbility`、`NativeCaptureHome`、`NativeNavigation`、`check_material_policy.py`：材质禁用、空态去重、键盘避让 |
+| `83cbf80` fix(ohos) | `NativeUiStore.ets`、`ohos_native_backend_ui_test.cjs`：停止回执携带操作终态 |
+| `0f46cfb` chore(sdk) | 23 个文件：基线迁到 `26.0.0.105 Release`、`target=260000026`、工具与工作流断言、文档路径 |
+| `c74e73d` fix(gate) | `storage_inventory.py`、`test_storage_inventory.py`、`writers.md`、`ci_native.ps1`：契约内容校验 + SDK 根前置校验 |
+| `48337bf` chore(git) | `.gitignore` 增规则，两个 `.tsbuildinfo` 移出索引（文件保留在磁盘） |
+| `bec03bb` docs | 门禁文档、安装覆盖、出站策略的 TLS 草案、`review.md` 的 R6/R7 证据 |
+| `0dd6030` docs(plan) | `PLAN_ROUND6.md`、`OPTIMIZATION_PROMPTS_ROUND6.md`、`spec/` 两个特性规格 |
+
+- **门禁**：`build/ci-r6-commit.log`、`build/ci-r6-commit.exit.txt` 为 **CI_EXIT=0**；CTest **65/65**、Node **189/189**、material-policy 自检 4/4 + 85 个 `.ets` 0 违规、Debug/Release HAP 与 API 20 兼容包通过、审计 `blocking=0`/`contract_mismatch=0`/`integration_errors=0`/`unverified=11`/`stable_error=53`/`runtime_error=46`；`CI_TOTAL 95.57 s`。
+- **变异验证（契约校验）**：在 `contracts/writers.md` 追加一行 → `--check` 退出 **1** 并报 `stale writers.md` → 恢复后退出 **0**，`contracts/` 无残留改动。
+- **推送**：首次 `git push` 报 `schannel: failed to receive handshake`（已知偶发），重试后 `f8fb77d..0dd6030 master -> master`；`git rev-list --count origin/master..master` 为 0。
+- **未变**：23/42/13/43/22 契约计数、22 条存储路径、`flutter.` 前缀编码、脱敏策略、`unverified=11`。未改发布 workflow 的语义、未取消跟踪 `dist/unsigned`、未读签名材料。
