@@ -1028,6 +1028,14 @@ HAR 脱敏核对（`session.har`，6 条合成记录）：`Authorization` 与 `C
 
 **诚实边界**：本轮只重跑大正文、页边界与 offset 翻页子项；P4 的首次失败证据保留不覆盖，迟到响应与消息标签翻页观察项未重测，**5.7 整项不重新宣布 pass**；5.2 / 5.10 的 inconclusive 判定不变。设备与主机已按 P5 同样标准清理（抓包停、config 还原、fport `[Empty]`、无监听/VPN 残留、源站停止、`exports/` 空）。
 
+## R7 落库：新版本构建、门禁与推送（2026-12-13 23:00）
+
+用户要求"构建新版本并推送代码"，即对本轮改动给出提交/推送批准。工作区 20 个修改文件 + 未跟踪的 `PLAN_ROUND7.md` 合成 **1 个提交** `48f3bf4`（`fix(ohos): R7 round-up - upstream retry, archive MCP, UTF-8-safe dispatch`，21 files / +1602 / -44）。按 R6 惯例，`/build/` 下的门禁日志、设备截图与 HAP 产物不纳入源码提交。
+
+- **新版本构建**：完整门禁 `build/ci-r7-release.log`（工具限制从 Bash 调用 PowerShell，且 `pwsh` 不在 PowerShell 工具 PATH，故用 Windows PowerShell 5.1 进程级放行执行策略后运行 `tool/ci_native.ps1`）。脚本正常结束、`CI_TOTAL 96.16 s`：CTest **65/65**、Node **191/191**、material-policy 自检 4/4、API 20 兼容包与 Debug/Release HAP 均 `BUILD SUCCESSFUL` 且内容检查通过、`blocking=0`；契约 23/42/13/43/22 与审计 `unverified=11`/`stable_error=53`/`runtime_error=48` 未变。
+- **产物**：`build/native-delivery/Release/entry-default-signed.hap`（10,296,630 B，SHA-256 `8a6cf562219326ad847cf524dbadb86afa6e73464cfdf5164359350e892887a4`）、`build/native-delivery/Debug/entry-default-signed.hap`（15,435,409 B，SHA-256 `78b9b6f223b8969f4666ca52ce4bd334aa4941a52a5c24a1a78bfd2f4efb0f39`）、`build/artifact-hashes-{debug,release}.json`。manifest 明确仅为指纹，不是可复现构建证明。未打标签、未改 `AppScope/app.json5` 版本号、未创建 Release、未动 `dist/unsigned`。
+- **推送**：`git push origin master` 一次成功（`be36503..48f3bf4  master -> master`，无 schannel 重试），`git rev-list --count origin/master..master` = 0，工作区干净。未读签名材料。
+
 ## R7 收口状态表（诚实）
 
 | 条目 | 状态 | 证据 / 未完成原因 |
@@ -1038,6 +1046,6 @@ HAR 脱敏核对（`session.har`，6 条合成记录）：`Authorization` 与 `C
 | P2 历史归档读取 | **完成** | 代码 + `TestHistoryArchive` + 变异 + `SKILL.md` + 完整门禁退出 0 |
 | P3 Toast | **完成** | 两张真机截图、根因证据、`docs/ohos-ci-gate.md` 更新 |
 | P3 后台命令 | **完成（结论为不可用）** | 9 次记录 + 回前台恢复证据；未改产品代码，作为已知边界记录 |
-| 完整门禁日志 | **完成** | `build/ci-r7-p2.log`（96.52 s）、`build/ci-r7-p3.log`（90.30 s）与修复后 `build/ci-r7-fix.log`（93.34 s，Node 191/191）均 `CI_EXIT=0` |
+| 完整门禁日志 | **完成** | `build/ci-r7-p2.log`（96.52 s）、`build/ci-r7-p3.log`（90.30 s）与修复后 `build/ci-r7-fix.log`（93.34 s，Node 191/191）均 `CI_EXIT=0`；推送前 `build/ci-r7-release.log`（96.16 s）脚本正常结束、`blocking=0` |
 | 外部条件 P4 | **blocked** | 需 AGC 凭据 / runner / 工具链镜像 / 额外设备，非代码问题 |
-| 提交与推送 | **未做** | 本轮改动仍在工作区，未获提交/推送批准 |
+| 提交与推送 | **完成** | `48f3bf4` 已推送 `origin/master`（`be36503..48f3bf4`），`origin/master..master` = 0；详见「R7 落库」段 |
