@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <utility>
@@ -131,13 +132,200 @@ json::Value HeadersJson(const std::vector<http1::Header>& headers,
   return rows;
 }
 
+// Strict decoder for archive payloads. The history archive writes bodies as
+// base64 with `=` padding, so a malformed string is a corrupt archive rather
+// than something to salvage: report failure instead of silently dropping bytes
+// the way a lenient decoder would.
+bool DecodeBase64(const std::string& input, std::string* output) {
+  static const char* alphabet =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  int table[256];
+  for (int& slot : table) slot = -1;
+  for (int index = 0; index < 64; ++index) {
+    table[static_cast<unsigned char>(alphabet[index])] = index;
+  }
+  output->clear();
+  output->reserve(input.size() * 3 / 4);
+  int buffer = 0;
+  int bits = 0;
+  std::size_t padding = 0;
+  for (const char ch : input) {
+    if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') continue;
+    if (ch == '=') {
+      ++padding;
+      continue;
+    }
+    if (padding != 0) return false;
+    const int value = table[static_cast<unsigned char>(ch)];
+    if (value < 0) return false;
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      output->push_back(static_cast<char>((buffer >> bits) & 0xff));
+    }
+  }
+  if (padding > 2) return false;
+  return true;
+}
+
+// Resolves an optional `historyId` argument to an archived HAR line. History
+// archives are append-only HAR-per-line files written by
+// HistoryCoordinator::AppendLine; they hold no in-memory stream frames and no
+// body store entry, so every history-backed read is served from the archive
+// text alone.
+//
+// `historyId` accepts the archive `name` reported by list_histories or its
+// `path`. Both are validated against the coordinator's history directory so a
+// crafted identifier cannot escape it (no `..`, no absolute path, no
+// separator).
+struct HistoryTarget {
+  bool requested = false;
+  std::string name;
+  std::string path;
+  std::string error;
+};
+
+bool SafeArchiveName(const std::string& candidate) {
+  if (candidate.empty()) return false;
+  if (candidate == "." || candidate == "..") return false;
+  for (const char ch : candidate) {
+    if (ch == '/' || ch == '\\' || ch == ':' || ch == '\0') return false;
+  }
+  // Reject Windows drive-relative and reserved device forms that survive the
+  // separator check above.
+  if (candidate.size() >= 2 && candidate[1] == ':') return false;
+  return true;
+}
+
+HistoryTarget ResolveHistoryTarget(const json::Value& args,
+                                   McpContext& context) {
+  HistoryTarget target;
+  if (!Has(args, "historyId")) return target;
+  target.requested = true;
+  const std::string identifier = Text(args, "historyId");
+  if (identifier.empty()) {
+    target.error = "invalid_history_id";
+    return target;
+  }
+  if (context.history == nullptr) {
+    target.error = "history_unavailable";
+    return target;
+  }
+  capture::HistoryIndex index;
+  std::string load_error;
+  if (!context.history->LoadIndex(&index, &load_error)) {
+    target.error = load_error.empty() ? "history_index_failed" : load_error;
+    return target;
+  }
+  const std::filesystem::path history_dir =
+      std::filesystem::path(context.history->history_dir())
+          .lexically_normal();
+  for (const auto& entry : index.entries) {
+    const std::filesystem::path candidate =
+        std::filesystem::path(entry.path).lexically_normal();
+    // list_histories reports `name` as the archive stem, while the archive on
+    // disk keeps its `.txt` suffix. Accept the stem, the file name and the
+    // absolute path so every identifier the API exposes resolves to one file.
+    const std::string stem = std::filesystem::path(entry.name).stem().string();
+    if (identifier != entry.name && identifier != stem &&
+        identifier != candidate.filename().string() &&
+        identifier != entry.path) {
+      continue;
+    }
+    if (candidate.parent_path() != history_dir) {
+      target.error = "history_path_outside_support";
+      return target;
+    }
+    if (!SafeArchiveName(candidate.filename().string())) {
+      target.error = "invalid_history_id";
+      return target;
+    }
+    target.name = stem.empty() ? entry.name : stem;
+    target.path = candidate.string();
+    return target;
+  }
+  // An unknown identifier is reported as not-found rather than silently falling
+  // back to the live index, which would answer about a different record.
+  target.error = "history_not_found";
+  return target;
+}
+
+// Reads one archived HAR entry. The archive stores one serialized HAR entry per
+// line, so a line index addresses a record.
+bool ReadHistoryEntry(const HistoryTarget& target, int64_t line_index,
+                      json::Value* entry, std::string* error) {
+  if (line_index < 0) {
+    *error = "invalid_record_index";
+    return false;
+  }
+  const capture::ArchiveReadReport page =
+      capture::HistoryCoordinator::ReadArchivePage(
+          target.path, static_cast<uint32_t>(line_index), 1);
+  if (!page.ok()) {
+    *error = page.error.empty() ? "history_read_failed" : page.error;
+    return false;
+  }
+  if (page.lines.empty()) {
+    *error = "record_not_found";
+    return false;
+  }
+  json::Value parsed;
+  if (!json::Parse(page.lines.front(), &parsed).ok || !parsed.IsObject()) {
+    *error = "history_entry_malformed";
+    return false;
+  }
+  *entry = std::move(parsed);
+  return true;
+}
+
+// Converts the HAR `headers` array into the same shape the live path returns so
+// callers do not have to branch on the source.
+json::Value HarHeadersJson(const json::Value* har_object, bool redacted) {
+  json::Value rows = json::Value::Array();
+  if (redacted || har_object == nullptr) return rows;
+  const json::Value* headers = Find(*har_object, "headers");
+  if (headers == nullptr || !headers->IsArray()) return rows;
+  for (const auto& header : headers->array) {
+    if (!header.IsObject()) continue;
+    const std::string name = Text(header, "name");
+    if (name.empty() || name.front() == ':') continue;
+    json::Value row = json::Value::Object();
+    row.Set("name", json::Value::String(name));
+    row.Set("value", json::Value::String(Text(header, "value")));
+    rows.Push(std::move(row));
+  }
+  return rows;
+}
+
+// Returns the decoded `text` of a HAR content/postData object together with its
+// declared encoding. History bodies are stored as base64 when binary, which the
+// caller decodes only when content redaction is off.
+struct HarPayload {
+  bool present = false;
+  bool base64 = false;
+  std::string text;
+};
+
+HarPayload ReadHarPayload(const json::Value* owner, const std::string& key) {
+  HarPayload payload;
+  if (owner == nullptr) return payload;
+  const json::Value* container = Find(*owner, key);
+  if (container == nullptr || !container->IsObject()) return payload;
+  const json::Value* text = Find(*container, "text");
+  if (text == nullptr || !text->IsString()) return payload;
+  payload.text = text->AsString("");
+  payload.present = !payload.text.empty();
+  payload.base64 = LowerAscii(Text(*container, "encoding")) == "base64";
+  return payload;
+}
+
 struct ExportBody {
   std::string text;
   std::string status = "absent";
   uint64_t total_bytes = 0;
   bool truncated = false;
 };
-
 ExportBody ReadExportBody(const query::RecordSummary& summary,
                           McpContext& context) {
   ExportBody exported;
@@ -351,13 +539,83 @@ McpCallResult ListFlows(const json::Value& args, McpContext& context) {
 
 McpCallResult SearchFlows(const std::string& arguments, McpContext& context) {
   McpCallResult result;
-  if (context.index == nullptr) {
-    result.error = "index_unavailable";
-    return result;
-  }
   json::Value args;
   if (!json::Parse(arguments, &args).ok || !args.IsObject()) {
     args = json::Value::Object();
+  }
+  // A history-scoped search reads one archive and reports hits by
+  // `recordIndex` inside it. Archived records have no live recordId, so mixing
+  // both sources in one result would produce identifiers the caller cannot use.
+  const HistoryTarget history = ResolveHistoryTarget(args, context);
+  if (history.requested) {
+    if (!history.error.empty()) {
+      result.error = history.error;
+      return result;
+    }
+    const std::string keyword = LowerAscii(Text(args, "query"));
+    const int64_t offset = Number(args, "offset", 0);
+    const int64_t limit = Number(args, "limit", 50);
+    if (offset < 0 || offset > std::numeric_limits<uint32_t>::max()) {
+      result.error = "invalid_offset";
+      return result;
+    }
+    if (limit <= 0 || limit > static_cast<int64_t>(kListLimit)) {
+      result.error = "invalid_limit";
+      return result;
+    }
+    const capture::ArchiveReadReport archive =
+        capture::HistoryCoordinator::ReadArchive(history.path);
+    if (!archive.ok()) {
+      result.error = archive.error.empty() ? "history_read_failed"
+                                           : archive.error;
+      return result;
+    }
+    json::Value hits = json::Value::Array();
+    uint32_t matched = 0;
+    uint32_t emitted = 0;
+    bool has_more = false;
+    for (std::size_t index = 0; index < archive.lines.size(); ++index) {
+      json::Value entry;
+      if (!json::Parse(archive.lines[index], &entry).ok || !entry.IsObject())
+        continue;
+      const json::Value* request = Find(entry, "request");
+      const std::string method =
+          request != nullptr ? Text(*request, "method") : "";
+      const std::string url = request != nullptr ? Text(*request, "url") : "";
+      if (!keyword.empty() && LowerAscii(method).find(keyword) ==
+                                  std::string::npos &&
+          LowerAscii(url).find(keyword) == std::string::npos) {
+        continue;
+      }
+      if (matched++ < static_cast<uint32_t>(offset)) continue;
+      if (emitted >= static_cast<uint32_t>(limit)) {
+        has_more = true;
+        break;
+      }
+      const json::Value* response = Find(entry, "response");
+      json::Value item = json::Value::Object();
+      item.Set("recordIndex", json::Value::Integer(static_cast<int64_t>(index)));
+      item.Set("method", json::Value::String(method));
+      item.Set("url", json::Value::String(url));
+      item.Set("status",
+               json::Value::Integer(response != nullptr ? Number(*response, "status")
+                                                       : 0));
+      hits.Push(item);
+      ++emitted;
+    }
+    json::Value root = json::Value::Object();
+    root.Set("source", json::Value::String("history"));
+    root.Set("historyId", json::Value::String(history.name));
+    root.Set("hits", hits);
+    root.Set("total", json::Value::Integer(static_cast<int64_t>(matched)));
+    root.Set("hasMore", json::Value::Bool(has_more));
+    result.ok = true;
+    result.result_json = json::Serialize(root);
+    return result;
+  }
+  if (context.index == nullptr) {
+    result.error = "index_unavailable";
+    return result;
   }
   query::QueryPage page;
   if (context.index->Query(0, kListLimit, &page) != query::QueryStatus::kOk) {
@@ -401,12 +659,59 @@ McpCallResult SearchFlows(const std::string& arguments, McpContext& context) {
 
 McpCallResult GetFlowDetail(const std::string& arguments, McpContext& context) {
   McpCallResult result;
+  json::Value args = json::Value::Object();
+  json::Parse(arguments, &args);
+  // A history-backed read is served entirely from the archive, so it must be
+  // dispatched before the live-index guard: an archived record has no entry in
+  // the in-memory index and would otherwise be reported as record_not_found.
+  const HistoryTarget history = ResolveHistoryTarget(args, context);
+  if (history.requested) {
+    if (!history.error.empty()) {
+      result.error = history.error;
+      return result;
+    }
+    json::Value entry;
+    std::string read_error;
+    if (!ReadHistoryEntry(history, Number(args, "recordIndex", 0), &entry,
+                          &read_error)) {
+      result.error = read_error;
+      return result;
+    }
+    const json::Value* request = Find(entry, "request");
+    const json::Value* response = Find(entry, "response");
+    json::Value root = json::Value::Object();
+    root.Set("source", json::Value::String("history"));
+    root.Set("historyId", json::Value::String(history.name));
+    root.Set("historyPath", json::Value::String(history.path));
+    root.Set("recordIndex", json::Value::Integer(Number(args, "recordIndex", 0)));
+    root.Set("method",
+             json::Value::String(request != nullptr ? Text(*request, "method") : ""));
+    root.Set("url",
+             json::Value::String(request != nullptr ? Text(*request, "url") : ""));
+    root.Set("status", json::Value::Integer(
+                           response != nullptr ? Number(*response, "status") : 0));
+    root.Set("reason", json::Value::String(
+                           response != nullptr ? Text(*response, "statusText") : ""));
+    root.Set("protocol", json::Value::String(
+                             request != nullptr ? Text(*request, "httpVersion") : ""));
+    root.Set("startedDateTime",
+             json::Value::String(Text(entry, "startedDateTime")));
+    root.Set("requestHeaders",
+             HarHeadersJson(request, context.redact_content));
+    root.Set("responseHeaders",
+             HarHeadersJson(response, context.redact_content));
+    root.Set("headersRedacted", json::Value::Bool(context.redact_content));
+    // Archives never carry the live stream frames; say so explicitly instead of
+    // returning an empty list that reads as "there were none".
+    root.Set("framesAvailable", json::Value::Bool(false));
+    result.ok = true;
+    result.result_json = json::Serialize(root);
+    return result;
+  }
   if (context.index == nullptr) {
     result.error = "index_unavailable";
     return result;
   }
-  json::Value args = json::Value::Object();
-  json::Parse(arguments, &args);
   query::RecordSummary summary;
   if (context.index->Find(static_cast<uint64_t>(Number(args, "recordId")),
                           &summary) != query::QueryStatus::kOk) {
@@ -432,14 +737,74 @@ McpCallResult GetFlowBody(const std::string& arguments, McpContext& context) {
     result.error = "raw_content_redacted";
     return result;
   }
+  json::Value args = json::Value::Object();
+  json::Parse(arguments, &args);
+  const std::string direction = Text(args, "direction", "response");
+  // Archived bodies live inline in the HAR entry as base64 text, so they are
+  // read from the archive and sliced with the same offset/length contract the
+  // live body store uses.
+  const HistoryTarget history = ResolveHistoryTarget(args, context);
+  if (history.requested) {
+    if (!history.error.empty()) {
+      result.error = history.error;
+      return result;
+    }
+    json::Value entry;
+    std::string read_error;
+    if (!ReadHistoryEntry(history, Number(args, "recordIndex", 0), &entry,
+                          &read_error)) {
+      result.error = read_error;
+      return result;
+    }
+    const json::Value* request = Find(entry, "request");
+    const json::Value* response = Find(entry, "response");
+    const HarPayload payload =
+        direction == "request" ? ReadHarPayload(request, "postData")
+                               : ReadHarPayload(response, "content");
+    if (!payload.present) {
+      result.error = "body_not_found";
+      return result;
+    }
+    std::string decoded;
+    if (payload.base64) {
+      if (!DecodeBase64(payload.text, &decoded)) {
+        result.error = "body_decode_failed";
+        return result;
+      }
+    } else {
+      decoded = payload.text;
+    }
+    const auto offset = Number(args, "offset", 0);
+    const auto length = Number(args, "length", 4096);
+    if (offset < 0 || static_cast<uint64_t>(offset) > decoded.size()) {
+      result.error = "invalid_offset";
+      return result;
+    }
+    if (length < 0 || length > 65536) {
+      result.error = "invalid_length";
+      return result;
+    }
+    const uint64_t count = std::min<uint64_t>(
+        static_cast<uint64_t>(length), decoded.size() - static_cast<uint64_t>(offset));
+    json::Value root = json::Value::Object();
+    root.Set("source", json::Value::String("history"));
+    root.Set("historyId", json::Value::String(history.name));
+    root.Set("direction", json::Value::String(direction));
+    root.Set("totalBytes",
+             json::Value::Integer(static_cast<int64_t>(decoded.size())));
+    root.Set("base64",
+             json::Value::String(Base64(decoded.substr(
+                 static_cast<std::size_t>(offset), static_cast<std::size_t>(count)))));
+    root.Set("length", json::Value::Integer(static_cast<int64_t>(count)));
+    result.ok = true;
+    result.result_json = json::Serialize(root);
+    return result;
+  }
   if (context.index == nullptr || context.bodies == nullptr) {
     result.error = "body_store_unavailable";
     return result;
   }
-  json::Value args = json::Value::Object();
-  json::Parse(arguments, &args);
   const uint64_t record_id = static_cast<uint64_t>(Number(args, "recordId"));
-  const std::string direction = Text(args, "direction", "response");
   query::RecordSummary summary;
   if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
     result.error = "record_not_found";
@@ -470,12 +835,22 @@ McpCallResult GetFlowMessages(const std::string& arguments,
     result.error = "raw_content_redacted";
     return result;
   }
+  json::Value args = json::Value::Object();
+  json::Parse(arguments, &args);
+  // History archives store one HAR entry per line and never persist the live
+  // stream frames, so a history request has a defined answer: this capability
+  // does not exist for archives. Returning an empty frame list would read as
+  // "the record had no frames", which is a different and false claim.
+  const HistoryTarget history = ResolveHistoryTarget(args, context);
+  if (history.requested) {
+    result.error = history.error.empty() ? "frames_unavailable_for_history"
+                                        : history.error;
+    return result;
+  }
   if (context.index == nullptr) {
     result.error = "index_unavailable";
     return result;
   }
-  json::Value args = json::Value::Object();
-  json::Parse(arguments, &args);
   std::vector<std::string> frames;
   if (context.index->FramePage(
           static_cast<uint64_t>(Number(args, "recordId")),

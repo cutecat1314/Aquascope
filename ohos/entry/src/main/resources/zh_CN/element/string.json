@@ -2539,6 +2539,18 @@
     {
       "name": "native_media_preview",
       "value": "媒体预览"
+    },
+    {
+      "name": "native_error_native_dispatch_failed",
+      "value": "读取详情失败，请重试"
+    },
+    {
+      "name": "native_error_native_initialization_failed",
+      "value": "原生服务初始化失败，请重启应用"
+    },
+    {
+      "name": "native_error_native_not_initialized",
+      "value": "原生服务未就绪，请重启应用"
     }
   ]
 }

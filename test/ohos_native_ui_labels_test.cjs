@@ -232,3 +232,15 @@ test('TLS failures keep six distinct messages and the retriable flag', () => {
   // An unmapped code must still fall back to the raw text, not to a TLS message.
   assert.equal(NativeUiErrors.message('tls_not_a_code'), 'tls_not_a_code');
 });
+
+test('N-API boundary error codes never render as raw identifiers', () => {
+  const { fixture } = require('./support/native_runtime.cjs');
+  const { NativeUiErrors } = fixture().load('nativeui/NativeUiErrors', path.dirname(ets));
+  for (const code of ['native_dispatch_failed', 'native_not_initialized',
+                      'native_initialization_failed']) {
+    const message = NativeUiErrors.message(code);
+    assert.notEqual(message, code, code + ' must be localized');
+    assert.equal(message.id, 'app.string.native_error_' + code, code);
+  }
+  assert.equal(NativeUiErrors.message('not_a_real_code'), 'not_a_real_code');
+});

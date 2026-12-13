@@ -116,12 +116,31 @@ void TestImport() {
   Check(crud.Size() == 1, "all-invalid import leaves collection intact");
 }
 
+void TestJsonStringEscapes() {
+  // Windows clients hand us absolute paths, and a path written with single
+  // backslashes (`C:\Users\x`) contains escapes that RFC 8259 does not define.
+  // Rejecting the document would discard every other field too, so an unknown
+  // escape is kept as the literal character.
+  const Value value = Parse(R"({"path":"C:\Users\x\a.txt"})");
+  const Value* path = value.Find("path");
+  Check(path != nullptr && path->string_value == "C:\\Users\\x\\a.txt",
+        "json keeps a backslash that starts no defined escape");
+  const Value standard = Parse(R"({"path":"C:\\Users\\x"})");
+  const Value* escaped = standard.Find("path");
+  Check(escaped != nullptr && escaped->string_value == "C:\\Users\\x",
+        "json still folds a doubled backslash into one");
+  Check(aquascope::json::Serialize(Parse(R"({"p":"a\qb"})")) ==
+            R"({"p":"a\\qb"})",
+        "json re-escapes a literal backslash on serialize");
+}
+
 }  // namespace
 
 int main() {
   TestCrudLifecycle();
   TestInvalidPatternAndRollback();
   TestImport();
+  TestJsonStringEscapes();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d crud check(s) failed\n", g_failures);
     return 1;

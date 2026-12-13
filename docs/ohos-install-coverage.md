@@ -123,6 +123,10 @@ signed False (signing block 0 bytes, 0 META-INF entries)
 | ASan/UBSan/libFuzzer | 原生开发/CI | **blocked：本机缺 ASan/UBSan 运行库，libFuzzer 未形成运行证据**；不能写已通过 | 在具备 compiler-rt 的工具链或 CI 镜像构建并运行，保留命令、退出码、语料/崩溃与修复记录 |
 | `dist/unsigned` 发布资产 | 维护者 | **保持方案 C**：继续跟踪现有 HAP；本轮未迁移、未改 workflow、未取消跟踪 | 只有单独获批后才调整；发布时核对标签提交与资产 SHA-256，避免旧标签/旧 HAP |
 
+### R7 状态复核（2026-12-13 22:15）
+
+本轮不解除任何 blocked 项，只更新可核验事实：`hdc list targets` 现为 `5MT0226331013880`（API 26 Release），R7 P0/P1/P3 已留下真机证据（远程边界判定、源站链路与 502 根因修复、Toast 明暗两张截图、后台命令结论），完整门禁 `build/ci-r7-p2.log` 退出 0。但 `docs/ohos-device-acceptance-matrix.md` 的 5.2 / 5.7 / 5.10 等逐项矩阵证据仍未齐，`unverified=11` 保持不变，因此"11 项设备验收"仍为 **blocked**（原因从"无设备"变为"设备可用但逐项验收未执行"）。AGC 证书、release profile、runner、sanitizer、x86_64、API 25/27 与市场材料状态均未变。任何一项的解除都必须有对应新证据，不得用本机门禁或历史真机结论替代。
+
 ### 发布执行顺序
 
 1. 先确定新版本号与目标市场 ABI；提升版本属于独立发布决定，本轮不修改 `AppScope/app.json5`。

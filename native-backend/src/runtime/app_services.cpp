@@ -7,6 +7,7 @@
 
 #include "../export/exporter.h"
 #include "../codec/compression.h"
+#include "../codec/text_preview.h"
 #include "../storage/json_value.h"
 #include "../tools/tools.h"
 #include "../tools/json_tree.h"
@@ -135,9 +136,18 @@ struct InteractionGuard {
 };
 
 bool LooksBinary(const std::string& data) {
-  const std::size_t count = std::min<std::size_t>(256, data.size());
-  for (std::size_t index = 0; index < count; ++index) {
-    if (data[index] == '\0') {
+  // The page is embedded in a JSON string and handed to ArkTS through
+  // napi_create_string_utf8, so raw bytes that are not valid UTF-8 would make
+  // the whole dispatch result unparsable. Inspect the entire page: a sample
+  // whose first NUL or invalid byte appears after byte 256 used to slip
+  // through as "text" and surface as native_dispatch_failed in the UI.
+  if (!codec::IsValidUtf8(data)) {
+    return true;
+  }
+  for (const char ch : data) {
+    const unsigned char byte = static_cast<unsigned char>(ch);
+    if (byte == 0 ||
+        (byte < 0x20 && byte != '\t' && byte != '\n' && byte != '\r')) {
       return true;
     }
   }
@@ -421,13 +431,27 @@ DispatchResult AppServices::Body(const std::string& payload) {
   if (mode == "hex") {
     text = HexText(data, static_cast<std::size_t>(offset));
   } else if (mode == "json") {
-    json::Value document;
-    if (!json::Parse(data, &document).ok) {
-      return Failure("invalid_json");
+    if (LooksBinary(data)) {
+      // Asking for JSON on a binary page is not an invalid-JSON error; show
+      // the hex dump so the request stays readable instead of failing.
+      mode = "hex";
+      text = HexText(data, static_cast<std::size_t>(offset));
+    } else {
+      json::Value document;
+      if (!json::Parse(data, &document).ok) {
+        return Failure("invalid_json");
+      }
+      text = json::Serialize(document);
     }
-    text = json::Serialize(document);
   } else {
     text = data;
+  }
+  if (mode != "hex" && !codec::IsValidUtf8(text)) {
+    // An explicit TEXT/JSON request on binary bytes cannot be embedded in the
+    // UTF-8 dispatch result. Degrade to the hex dump rather than producing an
+    // unparsable payload that the UI would report as native_dispatch_failed.
+    mode = "hex";
+    text = HexText(data, static_cast<std::size_t>(offset));
   }
   root.Set("mode", json::Value::String(mode));
   root.Set("text", json::Value::String(text));

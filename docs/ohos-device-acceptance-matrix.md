@@ -317,3 +317,36 @@ python tool/device_acceptance.py --hdc "<SDK>\default\openharmony\toolchains\hdc
 4. **第 4 轮（外部设备）**：API 20–24 逐档；25/27+ 与 runner/sanitizer/发布材料保持独立阻塞清单。
 
 只有当每项都有明确最终状态、清理复核和脱敏证据，且 `review.md` 已追加实际结果，才称为“未覆盖项已收口”。即使全部主机和 API 26 测试通过，也不自动减少 `unverified=11`；审计映射更新必须另行核对。
+
+---
+
+# R7 P5 实执行记录（2026-12-13，API 26 / SGT-AL10 / 7.0.0.130）
+
+本轮按上文 P2 的前置记录要求执行 **5.2 / 5.7 / 5.10** 三项。产物集中在 `build/device-test/r7-p4/`：`preflight.json`（提交 `be36503`、Debug HAP SHA-256、设备/API/系统、43 工具、`redactContent` 原值、规则/hosts/VPN/转发初始状态）、逐项 `case-5.2.json` / `case-5.7.json` / `case-5.10.json`、`manual.json`、`acceptance-summary.json` 与仅含合成数据的 UI 截图。`tool/device_acceptance.py --only 5.2,5.7,5.10` 输出 **fail 1 / inconclusive 2**，`deviceConclusion: not_verified`、`hostOnly: true`，未改 `unverified`。
+
+| 项目 | 最终状态 | 已确认 | 未确认 / 缺陷 |
+| --- | --- | --- | --- |
+| 5.2 | **inconclusive** | HTTP 代理入口 4/4（1 KiB/1 MiB 上传下载）：线路 SHA-256 == 源站头 == 详情头 == `get_flow_body` 分页重组哈希；二进制导出 `binary_body_omitted` 且 `bodyTotalBytes` 如实 | TUN 入口公网请求止于 502（无头），TUN 字节一致性、TLS h2 逐流记录、完成的上游响应均未确认。临时 `hosts.json` 映射导致原生后端未启动，该探针立即还原并排除在判定外，不重跑覆盖 |
+| 5.7 | **fail** | 手势切换头部/正文/JSON/消息、请求/响应、自动/TEXT/HEX/JSON；HEX 转储正确；SSE 消息页 8 帧；离开重进新详情正确；无永久 loading | **R7P4-57-1**：100 KiB 正文标签渲染原始错误码 `native_dispatch_failed`、`0-0 / 0 B`、正文空（同页 90 B 正常），违反"不得把原始错误码直接抛到 UI"，大正文页边界/截断提示无法验证。观察项：消息标签翻页按钮无响应（不判失败） |
+| 5.10 | **inconclusive** | 系统面板取消显示「已取消」且无成功提示、确认显示「已保存」；Download 项数 38→39（`body.bin`）→40（`capture.har`）；`files/exports/` 前后均空；HAR 中 `Authorization`/`Cookie` 遮蔽为 `***`；UI 无 zip 导出入口 | 系统选择器只授予所选文件权限，已保存文件字节/SHA-256/可解析性无法与源比对；URL userinfo 脱敏未构造样例；自定义 `X-Aq-Secret` 明文保留属既有固定名单策略边界，不记回归 |
+
+后续待办（不覆盖首次失败证据）：
+
+1. ~~修复 R7P4-57-1 后单独重跑 5.7 的大正文与页边界子项，保留原 `5.7-15-large-body-p1.jpeg` 失败证据。~~ **2026-12-13 已完成，见下方「R7 P6 修复与复验」；首次失败证据原样保留。**
+2. TUN 入口字节一致性与 TLS h2 逐流记录需**可确认路径**的受控源站；不得再用导致后端不启动的 hosts 映射方式。
+3. 5.10 需提供可读取的保存目标或授权导出通道，才能完成哈希/解析比对与 URL userinfo 脱敏验证。
+4. 其余 5.3 / 5.5 / 5.6 / 5.13 / 5.16 / 5.14 与 P0 / P1-B / P3 仍按上文计划未执行；`unverified=11` 不降。
+
+清理复核：抓包停止，`ui_config.json` 还原 `enabled=false, redactContent=true`，`hosts.json` 还原，`fport ls` 为 `[Empty]`（该 hdc 版本 `fport ls` 同时列出正向/反向任务），设备 9127/9099/18080 无 LISTEN、无 `vpn-tun` 与 `:vpn` 进程，主机测试源站进程已结束，`files/exports/` 为空。
+
+---
+
+# R7 P6 修复与复验（2026-12-13，R7P4-57-1）
+
+**根因**：`AppServices::LooksBinary()` 只看前 256 字节的 NUL；合成样本首个 NUL 在第 408 字节并含非法 UTF-8 字节，auto 模式判为文本，原始二进制进入 JSON 字符串，经 N-API UTF-8 转换后 ArkTS `JSON.parse` 失败，`NativeCore.invoke` 返回 `native_dispatch_failed` 且该码未本地化，最终把原始错误码显示到 UI。
+
+**修复**：`app_services.cpp`（整页 `codec::IsValidUtf8` + 控制字符检测；显式 TEXT/JSON 对二进制降级 hex；末尾 UTF-8 守卫）、`json_value.cpp`（`SerializeString` 校验 UTF-8 序列并转义游离高字节）、`NativeUiErrors.ets`（三个 N-API 边界码本地化）与三份 `string.json` 资源。变异验证（退回旧判定 → 新用例失败 → 恢复通过）、CI 门禁 `build/ci-r7-fix.log` 退出 0（CTest 65/65、Node 191/191、Debug/Release HAP 通过、`blocking=0`、契约与审计计数不变）。
+
+**真机复验**（`build/device-test/r7-p5/case-5.7-fix.json`，7 张截图，新 Debug HAP `6f2144aa…`）：100 KiB 记录在 auto 模式显示 hex 转储与 `0–4096 / 102400 B`，无错误码；「下一页」生效为 `4096–8192 / 102400 B`（hex 偏移 `00001000`）；TEXT / HEX / JSON 显式模式均安全显示 hex，不再出现 `native_dispatch_failed` 或 `invalid_json`。
+
+**状态**：R7P4-57-1 判为 **fixed_and_reverified**，覆盖大正文、TEXT/HEX/JSON、页边界与 offset 翻页子项。按"不覆盖首次失败"原则，P4 的 fail 证据与 `acceptance-summary.json` 的 fail 1 / inconclusive 2 保留不变；迟到响应、消息标签翻页观察项未重测，**5.7 整项不重新宣布 pass**，5.2 / 5.10 仍为 inconclusive。设备与主机清理复核同 P5 标准全绿。

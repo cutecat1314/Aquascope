@@ -1,5 +1,6 @@
 #include "app_services.h"
 #include "json_value.h"
+#include "../src/codec/text_preview.h"
 
 #include <chrono>
 #include <cstdio>
@@ -277,10 +278,134 @@ void TestServices() {
   std::filesystem::remove_all(root, code);
 }
 
+void TestBinaryBodyPage() {
+  const std::string root = TempRoot();
+  aquascope::capture::BodyStore bodies(root + "/bodies", 8 * 1024 * 1024);
+  // Deterministic sample from the device acceptance origin: no NUL in the
+  // first 256 bytes, first NUL at byte 408, plus 0xFE/0xFF and stray high
+  // bytes. The old LooksBinary only scanned the first 256 bytes for NUL, so
+  // this page was emitted as raw "text" and broke the N-API UTF-8 boundary.
+  std::string sample;
+  sample.reserve(102400);
+  for (std::size_t i = 0; i < 102400; ++i) {
+    sample.push_back(static_cast<char>(((i * 37 + 11) ^ (i >> 7)) & 0xFF));
+  }
+  uint64_t response_body = 0;
+  bodies.Create(7, 1, 0, &response_body);
+  bodies.Append(response_body,
+                reinterpret_cast<const uint8_t*>(sample.data()), sample.size(),
+                true);
+  bodies.Flush(response_body);
+
+  aquascope::query::CaptureIndex index(&bodies);
+  aquascope::query::RecordSummary summary;
+  summary.record_id = 7;
+  summary.response_body_id = response_body;
+  summary.method = "GET";
+  summary.url = "https://binary.test/download?size=102400";
+  summary.status = 200;
+  summary.response_bytes = sample.size();
+  index.Add(summary);
+
+  aquascope::capture::HistoryCoordinator history(root, root + "/history");
+  aquascope::capture::FavoriteStore favorites;
+  aquascope::tools::ReplayManager replay;
+  aquascope::runtime::AppServicePorts ports;
+  aquascope::runtime::AppServices services(&bodies, &index, &history, &favorites,
+                                          &replay, ports);
+  aquascope::runtime::BackendRouter router(
+      [&services](const std::string& method, const std::string& payload) {
+        return services.Handle(method, payload);
+      });
+  auto dispatch = [&router](const std::string& method,
+                            const std::string& payload) {
+    aquascope::runtime::DispatchRequest request;
+    request.method = method;
+    request.payload = payload;
+    return router.Dispatch(request, 1000);
+  };
+
+  const std::string base = "{\"id\":7,\"side\":\"response\",\"offset\":0,\"limit\":4096";
+  for (const std::string mode : {"auto", "text", "json"}) {
+    const auto result =
+        dispatch("getBody", base + (mode == "auto" ? "" : ",\"mode\":\"" + mode + "\"") + "}");
+    Check(result.ok, ("binary body page dispatch succeeds in " + mode + " mode").c_str());
+    if (!result.ok) continue;
+    Check(aquascope::codec::IsValidUtf8(result.output),
+          ("binary body payload is valid UTF-8 in " + mode + " mode").c_str());
+    aquascope::json::Value parsed;
+    Check(aquascope::json::Parse(result.output, &parsed).ok,
+          ("binary body payload parses in " + mode + " mode").c_str());
+    const auto* mode_value = parsed.IsObject() ? parsed.Find("mode") : nullptr;
+    Check(mode_value != nullptr && mode_value->IsString() &&
+              mode_value->string_value == "hex",
+          ("binary body degrades to hex in " + mode + " mode").c_str());
+    const auto* text_value = parsed.IsObject() ? parsed.Find("text") : nullptr;
+    Check(text_value != nullptr && text_value->IsString() &&
+              text_value->string_value.find("00000000  ") == 0,
+          ("hex dump rendered in " + mode + " mode").c_str());
+    Check(result.output.find("\"total\":102400") != std::string::npos &&
+              result.output.find("\"next\":4096") != std::string::npos,
+          ("page boundary metadata intact in " + mode + " mode").c_str());
+  }
+
+  // A valid UTF-8 page must still render as text (no false binary positives).
+  aquascope::capture::BodyStore text_bodies(root + "/text_bodies", 1024);
+  uint64_t text_body = 0;
+  const std::string utf8 = "中文abc\n";
+  text_bodies.Create(8, 1, 0, &text_body);
+  text_bodies.Append(text_body,
+                     reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size(), true);
+  text_bodies.Flush(text_body);
+  aquascope::query::CaptureIndex text_index(&text_bodies);
+  aquascope::query::RecordSummary text_summary;
+  text_summary.record_id = 8;
+  text_summary.response_body_id = text_body;
+  text_summary.response_bytes = utf8.size();
+  text_index.Add(text_summary);
+  aquascope::runtime::AppServices text_services(
+      &text_bodies, &text_index, &history, &favorites, &replay, ports);
+  const auto text_result =
+      text_services.Handle("getBody", "{\"id\":8,\"offset\":0,\"limit\":4096}");
+  Check(text_result.ok && text_result.output.find("\"mode\":\"text\"") !=
+                              std::string::npos,
+        "valid UTF-8 body stays in text mode");
+  Check(text_result.ok &&
+            aquascope::codec::IsValidUtf8(text_result.output),
+        "text body payload is valid UTF-8");
+
+  std::error_code code;
+  std::filesystem::remove_all(root, code);
+}
+
+void TestSerializeUtf8Safety() {
+  auto root = aquascope::json::Value::Object();
+  std::string raw;
+  raw.push_back(static_cast<char>(0xff));
+  raw.push_back('A');
+  raw.push_back(static_cast<char>(0x9f));
+  root.Set("text", aquascope::json::Value::String(raw));
+  const std::string out = aquascope::json::Serialize(root);
+  Check(aquascope::codec::IsValidUtf8(out),
+        "SerializeString escapes stray high bytes into valid UTF-8");
+  Check(out.find("\\u00ff") != std::string::npos &&
+            out.find("\\u009f") != std::string::npos,
+        "stray high bytes use \\u00XX escapes");
+  aquascope::json::Value parsed;
+  Check(aquascope::json::Parse(out, &parsed).ok,
+        "escaped payload stays parsable");
+  auto unicode = aquascope::json::Value::Object();
+  unicode.Set("text", aquascope::json::Value::String("中文abc"));
+  Check(aquascope::json::Serialize(unicode).find("中文abc") != std::string::npos,
+        "well-formed UTF-8 is preserved verbatim");
+}
+
 }  // namespace
 
 int main() {
   TestServices();
+  TestBinaryBodyPage();
+  TestSerializeUtf8Safety();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d ui service check(s) failed\n", g_failures);
     return 1;

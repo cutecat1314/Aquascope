@@ -1,6 +1,7 @@
 #include "json_value.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 
@@ -268,7 +269,14 @@ class Parser {
           break;
         }
         default:
-          return Fail("invalid_escape");
+          // RFC 8259 reserves a fixed escape set, but real clients emit
+          // backslashes from unescaped Windows paths (`C:\Users\...`), and
+          // rejecting the document turns one bad field into an unparsable
+          // request. Keep both the backslash and the following character so
+          // the path survives intact and Serialize re-escapes it correctly.
+          value.push_back('\\');
+          value.push_back(escape);
+          break;
       }
     }
     return Fail("unterminated_string");
@@ -326,9 +334,58 @@ class Parser {
 };
 
 void SerializeString(const std::string& value, std::string* out) {
+  static const char* kHex = "0123456789abcdef";
   out->push_back('"');
-  for (const char ch : value) {
-    const unsigned char byte = static_cast<unsigned char>(ch);
+  for (std::size_t index = 0; index < value.size();) {
+    const unsigned char byte = static_cast<unsigned char>(value[index]);
+    if (byte >= 0x80) {
+      // A dispatch result is converted with napi_create_string_utf8 and parsed
+      // by ArkTS JSON.parse, so the whole document must be valid UTF-8. Copy
+      // well-formed multi-byte sequences verbatim; escape stray high bytes as
+      // U+00XX instead of emitting invalid UTF-8 that breaks the entire call.
+      std::size_t length = 0;
+      uint32_t code_point = 0;
+      if ((byte & 0xe0) == 0xc0) {
+        length = 2;
+        code_point = byte & 0x1f;
+      } else if ((byte & 0xf0) == 0xe0) {
+        length = 3;
+        code_point = byte & 0x0f;
+      } else if ((byte & 0xf8) == 0xf0) {
+        length = 4;
+        code_point = byte & 0x07;
+      }
+      bool valid = length != 0 && index + length <= value.size();
+      if (valid) {
+        for (std::size_t offset = 1; offset < length; ++offset) {
+          const unsigned char next =
+              static_cast<unsigned char>(value[index + offset]);
+          if ((next & 0xc0) != 0x80) {
+            valid = false;
+            break;
+          }
+          code_point = (code_point << 6) | (next & 0x3f);
+        }
+      }
+      if (valid) {
+        valid = !((length == 2 && code_point < 0x80) ||
+                  (length == 3 && code_point < 0x800) ||
+                  (length == 4 && code_point < 0x10000)) &&
+                code_point <= 0x10ffff &&
+                !(code_point >= 0xd800 && code_point <= 0xdfff);
+      }
+      if (valid) {
+        out->append(value, index, length);
+        index += length;
+        continue;
+      }
+      out->append("\\u00");
+      out->push_back(kHex[(byte >> 4) & 0xf]);
+      out->push_back(kHex[byte & 0xf]);
+      ++index;
+      continue;
+    }
+    const char ch = value[index];
     switch (ch) {
       case '"':
         out->append("\\\"");
@@ -353,7 +410,6 @@ void SerializeString(const std::string& value, std::string* out) {
         break;
       default:
         if (byte < 0x20) {
-          static const char* kHex = "0123456789abcdef";
           out->append("\\u00");
           out->push_back(kHex[(byte >> 4) & 0xf]);
           out->push_back(kHex[byte & 0xf]);
@@ -362,6 +418,7 @@ void SerializeString(const std::string& value, std::string* out) {
         }
         break;
     }
+    ++index;
   }
   out->push_back('"');
 }

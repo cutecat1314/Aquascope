@@ -1,4 +1,5 @@
 #include "http_server.h"
+#include "json_value.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -431,6 +432,39 @@ void TestServer() {
   Check(outcome.status == 200 &&
             outcome.body.find("confirm_required") != std::string::npos,
         "mcp http destructive call still requires confirmation");
+
+  // A JSON-RPC client escapes every separator in an absolute path, so a
+  // Windows archive path arrives as `C:\\Users\\...`. If the parser rejected
+  // the escapes it would drop the whole request as unparsable, which the client
+  // can only see as an empty 200. Drive the real path through the wire format.
+  {
+    aquascope::capture::HistoryEntry archive;
+    Check(history.Materialize(
+              "1710000000001.txt",
+              {R"({"_id":"h1","request":{"method":"GET","url":"https://mcp.test/archived",)"
+               R"("httpVersion":"HTTP/1.1","headers":[]},)"
+               R"("response":{"status":200,"statusText":"OK","httpVersion":"HTTP/1.1",)"
+               R"("headers":[],"content":{"size":0,"mimeType":"text/plain","text":""}}})"},
+              1710000000001LL, &archive, &error),
+          "mcp http history fixture written");
+    aquascope::capture::HistoryIndex history_index;
+    history.LoadIndex(&history_index, &error);
+    history_index.entries.push_back(archive);
+    history.CommitIndex(&history_index, &error);
+
+    aquascope::json::Value arguments = aquascope::json::Value::Object();
+    arguments.Set("historyId", aquascope::json::Value::String(archive.path));
+    arguments.Set("recordIndex", aquascope::json::Value::Integer(0));
+    const std::string escaped = aquascope::json::Serialize(arguments);
+    Check(escaped.find("\\\\") != std::string::npos,
+          "mcp http escaped archive path carries separators as JSON escapes");
+    outcome = aquascope::tools::ExecuteHttp(
+        McpSpec(first_port, CallBody(9, "get_flow_detail", escaped)));
+    Check(outcome.status == 200 &&
+              outcome.body.find("https://mcp.test/archived") !=
+                  std::string::npos,
+          "mcp http parses escaped separators in tool arguments");
+  }
   auto confirmed =
       McpSpec(first_port, CallBody(4, "clear_session", "{\"confirm\":true}"));
   outcome = aquascope::tools::ExecuteHttp(confirmed);

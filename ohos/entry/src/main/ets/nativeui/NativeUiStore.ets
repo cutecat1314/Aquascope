@@ -549,7 +549,17 @@ export class NativeUiStore {
 
   private static notify(message: ResourceStr): void {
     try {
-      NativeUiStore.uiContext?.getPromptAction().showToast({ message: message, duration: 1500 });
+      // The device's AceTheme has no toast_pattern (`AceTheme ... not contains
+      // toast_pattern!`), so the system toast pattern supplies neither a
+      // background nor a readable text color and only its shadow is visible.
+      // Supply the app's own light/dark palette instead of depending on the
+      // missing theme resource.
+      NativeUiStore.uiContext?.getPromptAction().showToast({
+        message: message,
+        duration: 1500,
+        backgroundColor: $r('app.color.native_surface'),
+        textColor: $r('app.color.native_text')
+      });
     } catch (_) {
       // The window can already be gone while a late callback arrives.
     }

@@ -10,6 +10,12 @@
 #include <set>
 #include <thread>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
+
 #include "http2/connection.h"
 #include "net/listener.h"
 #include "net/stream.h"
@@ -76,12 +82,20 @@ struct Origin {
 };
 std::unique_ptr<net::Stream> ConnectProxy(uint16_t proxy, uint16_t origin,
                                           const std::string& ca,
-                                          bool h2 = false) {
+                                          bool h2 = false,
+                                          const std::string& transport = "") {
   std::string error;
   auto stream = net::Stream::Connect("127.0.0.1", proxy, &error);
   if (!stream) throw std::runtime_error(error);
-  stream->Write("CONNECT 127.0.0.1:" + std::to_string(origin) +
-                " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+  const std::string authority = "127.0.0.1:" + std::to_string(origin);
+  // `transport` marks a CONNECT that carries cleartext HTTP. Without it the
+  // proxy cannot tell the tunnel apart from TLS and takes the raw Tunnel()
+  // path, which never runs the HTTP/1.1 exchange under test.
+  stream->Write("CONNECT " + authority + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+                (transport.empty() ? std::string()
+                                   : "X-Aquascope-Transport: " + transport +
+                                         "\r\n") +
+                "\r\n");
   std::string head;
   if (!stream->Head(&head) || head.find("200") == std::string::npos)
     throw std::runtime_error("CONNECT failed");
@@ -807,6 +821,75 @@ int main() {
             "a closed idle origin leg is replaced instead of failing the request");
       Check(accepts.load() == 2,
             "the replacement uses a brand new origin connection");
+    }
+
+    {
+      // A cleartext origin that accepts and closes without answering must not
+      // surface as a 502 for an idempotent request: the upstream leg has
+      // produced no response bytes yet, so the request is replayed once on a
+      // fresh connection.
+      std::atomic<int> accepts{0};
+      Origin closing_before_head([&](net::Stream& stream) {
+        const int index = ++accepts;
+        std::string head;
+        if (!stream.Head(&head)) return;
+        if (index == 1) {
+          // Half close before the socket is released: closing a socket that
+          // still has unread inbound bytes makes the stack answer with RST,
+          // which the proxy's read sees as ECONNRESET. A FIN models the real
+          // failure under test, an origin that closes before answering.
+          shutdown(static_cast<int>(stream.socket()), 0);
+          return;
+        }
+        const std::string body = "replayed-" + std::to_string(index);
+        stream.Write("HTTP/1.1 200 OK\r\nContent-Length: " +
+                     std::to_string(body.size()) + "\r\n\r\n" + body);
+      });
+      // This case exercises the HTTP/1.1 upstream retry inside Exchange, so the
+      // client must land on the transaction path rather than a raw tunnel. The
+      // tunnel marker is the documented way to say "this CONNECT carries
+      // cleartext HTTP"; without it the proxy falls back to Tunnel() because
+      // SSL is enabled and there is no TLS record to decrypt.
+      {
+        const std::string authority =
+            "127.0.0.1:" + std::to_string(closing_before_head.port());
+        auto raw = ConnectProxy(app.port(), closing_before_head.port(), "",
+                                false, "http");
+        raw->Write("GET /replay HTTP/1.1\r\nHost: " + authority +
+                   "\r\nConnection: close\r\n\r\n");
+        const std::string replayed = Response(*raw);
+        Check(replayed == "200:replayed-2",
+              "an origin that closes before any response head is retried once");
+        Check(accepts.load() == 2,
+              "the retry opens a new origin connection instead of reusing the "
+              "dead one");
+      }
+    }
+
+    {
+      // The same origin failure must stay a 502 for a non-idempotent method:
+      // the origin may already have applied the request, so replaying it would
+      // duplicate the side effect.
+      std::atomic<int> accepts{0};
+      Origin closing_post([&](net::Stream& stream) {
+        ++accepts;
+        std::string head;
+        if (!stream.Head(&head)) return;
+        // Same half close as the idempotent case: model an origin that drops
+        // the connection before producing any response byte.
+        shutdown(static_cast<int>(stream.socket()), 0);
+      });
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(closing_post.port());
+      auto client =
+          ConnectProxy(app.port(), closing_post.port(), "", false, "http");
+      client->Write("POST /charge HTTP/1.1\r\nHost: " + authority +
+                    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      const std::string response = Response(*client);
+      Check(response.rfind("502:", 0) == 0,
+            "a closed origin still yields 502 for a non-idempotent request");
+      Check(accepts.load() == 1,
+            "a non-idempotent request is never replayed");
     }
 
     {

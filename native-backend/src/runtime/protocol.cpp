@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <future>
 #include <map>
@@ -1282,23 +1283,47 @@ bool ProtocolSession::Exchange(
       http1::HasHeader(request.headers, "Content-Length"))
     Set(&request.headers, "Content-Length",
         std::to_string(e->request_body.size()));
-  if (!upstream->Write(http1::SerializeRequestHead(request)) ||
-      !upstream->Write(e->request_body)) {
-    *error = "upstream_write_failed";
-    return false;
-  }
   http1::ResponseHead response;
   std::string head;
   std::size_t used;
-  do {
-    if (!upstream->Head(&head) ||
-        http1::ParseResponseHead(head, &used, &response, error) !=
+  // A fresh upstream can die between connect and the first response byte: the
+  // origin may reset the connection, or the TLS peer may close during the
+  // handshake. Nothing has been observed by the client yet at this point, so a
+  // single reconnect is safe for idempotent methods and prevents a spurious
+  // 502. Non-idempotent requests are never replayed because the origin may
+  // already have applied them.
+  const bool may_retry = (call == nullptr || call->retry_safe) &&
+                         Idempotent(e->method);
+  for (int attempt = 0;; ++attempt) {
+    const std::string head_wire = http1::SerializeRequestHead(request);
+    if (!upstream->Write(head_wire) || !upstream->Write(e->request_body)) {
+      *error = "upstream_write_failed";
+      if (!may_retry || attempt != 0) return false;
+    } else {
+      bool head_ok = false;
+      bool retryable = false;
+      do {
+        if (!upstream->Head(&head)) {
+          // A closed or reset peer is worth one reconnect; a partial head that
+          // parsed as malformed is not, because the origin is reachable and
+          // answering.
+          retryable = true;
+          break;
+        }
+        if (http1::ParseResponseHead(head, &used, &response, error) !=
             http1::ParseStatus::kOk) {
-      *error = "response_head_incomplete";
-      return false;
+          *error = "response_head_incomplete";
+          break;
+        }
+        head_ok = true;
+      } while (response.status >= 100 && response.status < 200 &&
+               response.status != 101);
+      if (head_ok) break;
+      if (!may_retry || attempt != 0 || !retryable) return false;
     }
-  } while (response.status >= 100 && response.status < 200 &&
-           response.status != 101);
+    upstream.reset();
+    if (!connect_upstream()) return false;
+  }
   e->status = response.status;
   e->response_reason = response.reason;
   e->response_headers = response.headers;

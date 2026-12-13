@@ -531,6 +531,280 @@ void TestDispatch() {
   std::filesystem::remove_all(root, code);
 }
 
+// Archived flows are reachable through the same three read tools by passing
+// `historyId`, without adding any tool to the surface. These checks pin the
+// contract: the archive is the only source, identifiers cannot escape the
+// history directory, and a capability the archive does not have is reported as
+// such instead of as an empty result.
+void TestHistoryArchive() {
+  const std::string root = TempRoot();
+  aquascope::capture::HistoryCoordinator history(root, root + "/history");
+  std::string error;
+  const std::string first_line =
+      R"({"_id":"h1","startedDateTime":"2024-03-09T16:00:00.000Z",)"
+      R"("request":{"method":"GET","url":"https://archive.test/alpha?token=url-secret",)"
+      R"("httpVersion":"HTTP/1.1","headers":[{"name":"Accept","value":"text/plain"},)"
+      R"({"name":"Authorization","value":"Bearer archive-secret"}],)"
+      R"("postData":{"text":"cGF5bG9hZA==","encoding":"base64"}},)"
+      R"("response":{"status":201,"statusText":"Created","httpVersion":"HTTP/1.1",)"
+      R"("headers":[{"name":"Content-Type","value":"text/plain"},)"
+      R"({"name":"Set-Cookie","value":"session=archive-cookie"}],)"
+      R"("content":{"size":11,"mimeType":"text/plain","text":"aGVsbG8td29ybGQ=","encoding":"base64"}}})";
+  const std::string second_line =
+      R"({"_id":"h2","startedDateTime":"2024-03-09T16:00:01.000Z",)"
+      R"("request":{"method":"POST","url":"https://archive.test/beta",)"
+      R"("httpVersion":"HTTP/1.1","headers":[]},)"
+      R"("response":{"status":204,"statusText":"No Content","httpVersion":"HTTP/1.1",)"
+      R"("headers":[],"content":{"size":0,"mimeType":"text/plain","text":""}}})";
+  aquascope::capture::HistoryEntry entry;
+  Check(history.Materialize("1710000000000.txt",
+                            {first_line, second_line}, 1710000000000LL, &entry,
+                            &error),
+        "history archive fixture written");
+  aquascope::capture::HistoryIndex history_index;
+  history.LoadIndex(&history_index, &error);
+  history_index.entries.push_back(entry);
+  history.CommitIndex(&history_index, &error);
+
+  aquascope::capture::BodyStore store(root + "/bodies", 1024 * 1024);
+  aquascope::query::CaptureIndex index(&store);
+  aquascope::tools::ReplayManager replay;
+  aquascope::mcp::RuleService rules;
+  aquascope::capture::FavoriteStore favorites;
+  aquascope::runtime::AppServicePorts ports;
+  aquascope::runtime::AppServices app(&store, &index, &history, &favorites,
+                                     &replay, ports);
+  aquascope::mcp::McpContext context;
+  context.index = &index;
+  context.bodies = &store;
+  context.history = &history;
+  context.replay = &replay;
+  context.rules = &rules;
+  context.favorites = &favorites;
+  context.app = &app;
+  context.redact_content = false;
+
+  auto result = aquascope::mcp::DispatchTool(
+      "get_flow_detail",
+      R"({"historyId":"1710000000000","recordIndex":0})", context);
+  Check(result.ok && result.result_json.find("\"source\":\"history\"") !=
+                         std::string::npos &&
+            result.result_json.find("\"historyId\":\"1710000000000\"") !=
+                std::string::npos &&
+            result.result_json.find("\"method\":\"GET\"") != std::string::npos &&
+            result.result_json.find("\"status\":201") != std::string::npos &&
+            result.result_json.find("\"reason\":\"Created\"") !=
+                std::string::npos &&
+            result.result_json.find("\"protocol\":\"HTTP/1.1\"") !=
+                std::string::npos,
+        "mcp detail reads an archived record by historyId");
+  Check(result.ok && result.result_json.find("\"name\":\"Accept\"") !=
+                         std::string::npos &&
+            result.result_json.find("\"name\":\"Content-Type\"") !=
+                std::string::npos &&
+            result.result_json.find("\"headersRedacted\":false") !=
+                std::string::npos &&
+            result.result_json.find("\"framesAvailable\":false") !=
+                std::string::npos,
+        "mcp detail reports archived headers and states frames are absent");
+  if (!result.ok) {
+    std::fprintf(stderr, "history detail error=%s\n", result.error.c_str());
+  }
+
+  // The same archive must resolve through the full file name and through the
+  // absolute path list_histories reports, not just the stem.
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail",
+      R"({"historyId":"1710000000000.txt","recordIndex":1})", context);
+  Check(result.ok && result.result_json.find("\"method\":\"POST\"") !=
+                         std::string::npos,
+        "mcp detail accepts the archive file name as historyId");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail",
+      "{\"historyId\":\"" + entry.path + "\",\"recordIndex\":1}", context);
+  Check(result.ok && result.result_json.find("\"status\":204") !=
+                         std::string::npos,
+        "mcp detail accepts the archive path as historyId");
+  if (!result.ok) {
+    std::fprintf(stderr, "history path detail error=%s path=%s\n",
+                 result.error.c_str(), entry.path.c_str());
+  }
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail", R"({"recordIndex":1})", context);
+  std::fprintf(stderr, "history recordIndex-only actual=%s err=%s\n",
+               result.result_json.c_str(), result.error.c_str());
+
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail",
+      R"({"historyId":"1710000000000","recordIndex":9})", context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp detail reports an out-of-range archive record index");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail",
+      R"({"historyId":"1710000000000","recordIndex":-1})", context);
+  Check(!result.ok && result.error == "invalid_record_index",
+        "mcp detail rejects a negative archive record index");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail", R"({"historyId":"missing","recordIndex":0})", context);
+  Check(!result.ok && result.error == "history_not_found",
+        "mcp detail does not fall back to the live index for an unknown archive");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail", R"({"historyId":"","recordIndex":0})", context);
+  Check(!result.ok && result.error == "invalid_history_id",
+        "mcp detail rejects an empty historyId");
+
+  // Path escape attempts must be refused by the identifier guard, never by a
+  // filesystem probe that could read a neighbouring file.
+  for (const char* escape :
+       {"../1710000000000", "../../support", "C:/Windows/win.ini",
+        "sub/1710000000000"}) {
+    result = aquascope::mcp::DispatchTool(
+        "get_flow_detail",
+        std::string("{\"historyId\":\"") + escape + "\",\"recordIndex\":0}",
+        context);
+    Check(!result.ok && result.error.rfind("history_", 0) == 0,
+          "mcp detail refuses a historyId that escapes the archive directory");
+  }
+
+  // The identifier guard above only sees ids that match a known entry. A
+  // tampered or migrated index can also point an entry outside the history
+  // directory, so pin the directory check itself instead of relying on a
+  // filesystem probe to reject it.
+  {
+    aquascope::capture::HistoryIndex tampered;
+    history.LoadIndex(&tampered, &error);
+    tampered.entries[0].name = "outside";
+    tampered.entries[0].path =
+        (std::filesystem::path(root) / "outside.txt").string();
+    history.CommitIndex(&tampered, &error);
+    result = aquascope::mcp::DispatchTool(
+        "get_flow_detail", R"({"historyId":"outside","recordIndex":0})",
+        context);
+    Check(!result.ok && result.error == "history_path_outside_support",
+          "mcp detail refuses an index entry outside the history directory");
+    history.CommitIndex(&history_index, &error);
+  }
+
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body",
+      R"({"historyId":"1710000000000","recordIndex":0,"direction":"response"})",
+      context);
+  Check(result.ok && result.result_json.find("\"totalBytes\":11") !=
+                         std::string::npos &&
+            result.result_json.find("aGVsbG8td29ybGQ=") != std::string::npos,
+        "mcp body decodes an archived base64 payload");
+  if (!result.ok) {
+    std::fprintf(stderr, "history body error=%s\n", result.error.c_str());
+  }
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body",
+      R"({"historyId":"1710000000000","recordIndex":0,"direction":"response",)"
+      R"("offset":6,"length":5})",
+      context);
+  Check(result.ok && result.result_json.find("\"length\":5") !=
+                         std::string::npos &&
+            result.result_json.find("d29ybGQ=") != std::string::npos,
+        "mcp body slices an archived payload by offset and length");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body",
+      R"({"historyId":"1710000000000","recordIndex":0,"direction":"request"})",
+      context);
+  Check(result.ok && result.result_json.find("cGF5bG9hZA==") !=
+                         std::string::npos,
+        "mcp body reads an archived request payload");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body",
+      R"({"historyId":"1710000000000","recordIndex":0,"direction":"response",)"
+      R"("offset":99})",
+      context);
+  Check(!result.ok && result.error == "invalid_offset",
+        "mcp body rejects an offset past the archived payload");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body",
+      R"({"historyId":"1710000000000","recordIndex":0,"length":65537})",
+      context);
+  Check(!result.ok && result.error == "invalid_length",
+        "mcp body keeps the page bound for archived payloads");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body", R"({"historyId":"1710000000000","recordIndex":1})",
+      context);
+  Check(!result.ok && result.error == "body_not_found",
+        "mcp body reports an absent archived payload instead of empty bytes");
+
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_messages",
+      R"({"historyId":"1710000000000","recordIndex":0,"start":0,"count":10})",
+      context);
+  Check(!result.ok && result.error == "frames_unavailable_for_history",
+        "mcp messages states that archived records carry no frames");
+
+  context.redact_content = true;
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail",
+      R"({"historyId":"1710000000000","recordIndex":0})", context);
+  Check(result.ok && result.result_json.find("\"headersRedacted\":true") !=
+                         std::string::npos &&
+            result.result_json.find("archive-secret") == std::string::npos &&
+            result.result_json.find("archive-cookie") == std::string::npos &&
+            result.result_json.find("\"requestHeaders\":[]") !=
+                std::string::npos,
+        "mcp archived detail redacts header arrays while protection is enabled");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body", R"({"historyId":"1710000000000","recordIndex":0})",
+      context);
+  Check(!result.ok && result.error == "raw_content_redacted",
+        "mcp archived body stays denied while protection is enabled");
+  context.redact_content = false;
+
+  result = aquascope::mcp::DispatchTool(
+      "search_flows",
+      R"({"historyId":"1710000000000","query":"beta","limit":10})", context);
+  Check(result.ok && result.result_json.find("\"source\":\"history\"") !=
+                         std::string::npos &&
+            result.result_json.find("\"recordIndex\":1") != std::string::npos &&
+            result.result_json.find("\"total\":1") != std::string::npos,
+        "mcp search reads a single archive and reports archive record indices");
+  result = aquascope::mcp::DispatchTool(
+      "search_flows",
+      R"({"historyId":"1710000000000","query":"get","limit":10})", context);
+  Check(result.ok && result.result_json.find("\"recordIndex\":0") !=
+                         std::string::npos &&
+            result.result_json.find("archive.test/alpha") != std::string::npos,
+        "mcp search matches an archived method case-insensitively");
+  result = aquascope::mcp::DispatchTool(
+      "search_flows",
+      R"({"historyId":"1710000000000","query":"archive.test","limit":1})",
+      context);
+  Check(result.ok && result.result_json.find("\"hasMore\":true") !=
+                         std::string::npos,
+        "mcp search reports more archived hits beyond the page");
+  result = aquascope::mcp::DispatchTool(
+      "search_flows",
+      R"({"historyId":"1710000000000","query":"gamma","limit":10})", context);
+  Check(result.ok && result.result_json.find("\"total\":0") !=
+                         std::string::npos,
+        "mcp search returns an empty page for an archive miss");
+  result = aquascope::mcp::DispatchTool(
+      "search_flows", R"({"historyId":"missing","query":"x"})", context);
+  Check(!result.ok && result.error == "history_not_found",
+        "mcp search refuses an unknown archive instead of scanning the index");
+
+  // Without a historyId every tool keeps its live behaviour, so the extension
+  // is additive rather than a behaviour change for existing callers.
+  result = aquascope::mcp::DispatchTool("get_flow_detail", R"({"recordId":1})",
+                                       context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp detail without historyId still reads only the live index");
+  result = aquascope::mcp::DispatchTool("search_flows", R"({"query":"x"})",
+                                       context);
+  Check(result.ok && result.result_json.find("\"source\"") ==
+                         std::string::npos,
+        "mcp search without historyId keeps the live result shape");
+
+  std::error_code code;
+  std::filesystem::remove_all(root, code);
+}
+
 void TestNetworkTools() {
   const RawSocket listener = socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in address{};
@@ -612,6 +886,7 @@ int main() {
   }
 #endif
   TestDispatch();
+  TestHistoryArchive();
   TestNetworkTools();
 #ifdef _WIN32
   WSACleanup();

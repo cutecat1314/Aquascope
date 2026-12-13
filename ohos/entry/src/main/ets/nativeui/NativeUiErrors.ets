@@ -79,6 +79,11 @@ export class NativeUiErrors {
       case 'media_file_unavailable': return $r('app.string.native_error_media_file_unavailable');
       case 'media_type_unsupported': return $r('app.string.native_error_media_type_unsupported');
       case 'message_expired': return $r('app.string.native_error_message_expired');
+      // N-API boundary codes produced by NativeCore.ets are not in the C++
+      // error contract, but they still must not reach a screen as raw text.
+      case 'native_dispatch_failed': return $r('app.string.native_error_native_dispatch_failed');
+      case 'native_initialization_failed': return $r('app.string.native_error_native_initialization_failed');
+      case 'native_not_initialized': return $r('app.string.native_error_native_not_initialized');
       case 'native_not_ready': return $r('app.string.native_error_native_not_ready');
       case 'native_route_required': return $r('app.string.native_error_native_route_required');
       case 'native_ui_disposed': return $r('app.string.native_error_native_ui_disposed');

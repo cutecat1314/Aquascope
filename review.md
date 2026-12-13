@@ -833,3 +833,211 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1 -SdkRoot 
 
 - 未在设备上制造真实的证书过期、主机名不匹配、不受信链与握手失败场景；真机只覆盖既有错误提示路径，真实 TLS 场景仍需单独设备证据。
 - 未关闭 TLS 校验、未新增权限、未改 `kPublicOnly` 出站策略、未改 native 分类。
+
+## R7 P0：MCP 远程边界判定为误报（2026-12-13 21:14）
+
+R7 记录的"远程边界 inconclusive"（主机对 `10.18.213.203:9127` TCP connect 成功、匿名请求 `RemoteDisconnected`）**撤回**，判定为误报。
+
+### 判定依据
+
+| 事实 | 观测 |
+| --- | --- |
+| MCP 关闭时主机仍能连上该端口 | 是（应用未监听任何端口） |
+| `203.0.113.5:9127`（TEST-NET-3，不可路由） | 主机 TCP connect **成功** |
+| `10.18.213.203:59999`（设备未监听端口） | 主机 TCP connect **成功** |
+| 主机 `arp -a` 中 `10.18.213.203` | 无条目 |
+| 主机网络 | Mihomo TUN `198.18.0.1`，`HTTP(S)_PROXY=127.0.0.1:57304` |
+| 设备接口 | `rmnet0=10.18.213.203/32`（蜂窝），`wlan0` 无 IPv4 |
+| 设备 9127 监听 | 仅 `127.0.0.1:9127 LISTEN`（MCP 开启时） |
+
+连不可路由的 TEST-NET-3 地址和未监听端口都"成功"，说明 connect 由主机侧透明代理代为完成，与设备无关。匿名 `tools/list` 被 `RemoteDisconnected` 也是代理侧行为。
+
+代码层面再次印证：`NativeBackend::StartMcp()` 固定绑定 `"127.0.0.1"`，注释明确拒绝 legacy 的 all-interface 配置，所以不存在对外暴露的路径。
+
+证据：`build/device-test/r7-p0/mcp-remote-boundary-verdict.json`。
+
+## R7 P1：设备抓包链路打通，502 根因定位（2026-12-13 21:15–21:25）
+
+### 打通方法
+
+R7 的 502 是配置问题，不是网络限制。设备没有 `curl`/`nc`/`wget`/`busybox`，改用：
+
+1. 主机起受控源站 `build/device-test/r7-p1/origin.py`（18080）；
+2. `hdc rport tcp:18080 tcp:18080` 反向转发；
+3. 设备浏览器 `com.aira.browser` 访问 `http://127.0.0.1:18080/ping` —— **取到内容**，证明转发可用。
+
+`set_system_proxy` 与 `toggle_recording` 实现相同，只切换抓包、不改系统代理参数（`persist.sys.http_proxy` 未变），因此 loopback 流量不进 TUN。改用公网流量验证。
+
+### 抓包验收结果
+
+`vpn-tun` 接口 `UP`（`10.0.0.2/32`），流量进入代理。10 条记录中 2 条 200、8 条 502。
+
+**200 记录（id=3，`https://neverssl.com/`）证明 R6 修复在真机成立**：
+
+- `requestHeaders` **11 条**（Host / UA / Accept / Accept-Language / Sec-Fetch-* 等真实值）；
+- `responseHeaders` **12 条**（Date / Server: Apache/2.4.68 / Upgrade: h2,h2c 等）；
+- 正文 1900 字节可读（gzip 原始字节）；
+- `export_flow_curl` 输出含全部 `-H`，`generate_code`（python）同样带完整 headers 字典。
+
+### 502 根因（真实缺陷，已修）
+
+8 条 502 的响应正文是 `response_head_incomplete`（1 条为 `upstream_tls_verification_failed`）。
+
+`ProtocolSession` 的 HTTP/1.1 上游路径**没有任何重试**：`upstream->Head()` 失败即 `return false`，外层回 502。而同一函数的 h2 路径有 `reused && !headers_seen && retry_safe && Idempotent` 的重试。新建上游在建连后被对端重置或握手关闭时，幂等请求也会直接 502。
+
+修复：HTTP/1.1 上游在"尚未收到任何响应头"时，对幂等方法重连一次；写失败与非幂等方法不重放。新增 3 个用例：幂等重试成功（源站 accept 2 次）、POST 不重放仍 502、重试走新连接。
+
+### 工具参数不一致（未修，记录）
+
+`get_flow_detail` 用 `recordId`，`export_flow_curl`/`generate_code` 用 `id`。传错参数时导出返回 `request_expired`（语义误导），详情返回 `record_not_found`。且字符串形式的 `"1"` 被 `AsInt` 静默解析为 0，同样报 `record_not_found`。属于参数校验缺陷，未在本轮修改。
+
+### P1 验证结果（2026-12-13 21:30–21:45）
+
+修复已落地并验证：
+
+- `native-backend/src/runtime/protocol.cpp`：HTTP/1.1 上游加入一次性重连。条件为 `(call == nullptr || call->retry_safe) && Idempotent(method)`，且仅限 `attempt == 0` 且"未收到任何响应字节"（`Head()` 失败）。写失败同样走该分支；响应头解析失败（`response_head_incomplete`）**不**重试，因为源站可达且在应答。
+- `native-backend/tests/test_production_protocol.cpp`：新增 3 个用例，覆盖幂等重试成功、POST 不重放、重试使用新连接。
+
+**测试调试中发现的两个问题（值得记录）**：
+
+1. 用例最初走的是 `Tunnel()` 而非 `Exchange()`。`ConnectProxy` 发的 `CONNECT` 不带 `X-Aquascope-Transport: http`，而测试配置 `enableSsl=true`，代理无法把隧道内容当明文解密，于是回退到字节转发。用例因此完全没执行到被测代码。已给 `ConnectProxy` 增加 `transport` 参数，用例显式声明明文 HTTP 事务。
+2. 源站 handler 读完请求头后直接 `return`，socket 仍有未读入站字节，Windows 栈回 RST 而非 FIN。改为先 `shutdown(fd, 0)` 半关闭再释放，才真实模拟"源站在应答前关闭"。
+
+**门禁结果**：`ctest` **65/65 全部通过**（含 `PROTOCOL.production`）；`contract_extract.py --check` 与 `storage_inventory.py --check` 均无差异，23 方法 / 42 特性 / 13 操作 / 43 MCP 工具不变。
+
+**设备清理**：`ui_config.json` 已还原为 `nativeMcp.enabled=false, redactContent=true`；`hdc fport`/`rport` 规则已全部移除；应用已 force-stop，`vpn-tun` 接口消失，9127 无监听。
+
+## R7 P2：MCP 历史归档读取接线（2026-12-13 21:55–22:00）
+
+按卡 3 完成：**不新增 MCP 工具（43 不变）**，通过可选 `historyId` 扩展 `get_flow_detail` / `get_flow_body` / `get_flow_messages` / `search_flows`，把 `list_histories` 从"只有元数据"变成可打开的归档。
+
+### 实现与字段映射
+
+`native-backend/src/mcp/dispatcher.cpp` 新增匿名命名空间辅助：`HistoryTarget`、`SafeArchiveName`、`ResolveHistoryTarget`、`ReadHistoryEntry`、`HarHeadersJson`、`ReadHarPayload`、`DecodeBase64`（带校验的严格 base64 解码）。`historyId` 可传归档 stem（`list_histories` 的 `name`）、带 `.txt` 的文件名或绝对路径；`ResolveHistoryTarget` 只从 `HistoryIndex` 里匹配已登记条目，并校验 `candidate.parent_path() == history_dir`、`SafeArchiveName(filename)`，所以 `..`、分隔符、盘符与目录外条目分别落到 `invalid_history_id` / `history_not_found` / `history_path_outside_support`，identifier 本身从不参与路径拼接。
+
+| 工具 | 历史分支行为 |
+| --- | --- |
+| `get_flow_detail` | `source:"history"`、`historyId`、`historyPath`、`recordIndex`、`method`/`url`/`status`/`reason`/`protocol`/`startedDateTime`、`requestHeaders`/`responseHeaders`（`HarHeadersJson`）、`headersRedacted`、`framesAvailable:false` |
+| `get_flow_body` | 读 HAR `postData`/`content` 内联 base64 或纯文本，解码后按 `direction`/`offset`/`length`（4096 默认、65536 上限）切片，返回 `totalBytes`、`base64`、`length`；坏 base64 报 `body_decode_failed` |
+| `get_flow_messages` | 返回 `frames_unavailable_for_history`（归档不保存内存流帧），不返回空数组 |
+| `search_flows` | 整份归档按 URL/method 大小写不敏感匹配，返回 `source:"history"`、`recordIndex` 命中、`total`、`hasMore`，不再受 200 条内存窗口限制 |
+
+`redact_content` 与内存路径同一开关：开启时详情头数组为空且 `headersRedacted:true`，正文请求直接 `raw_content_redacted`。没有把归档写回当前索引，也没有改归档格式。
+
+### 用例与变异
+
+`native-backend/tests/test_mcp_tools.cpp` 新增独立 `TestHistoryArchive`（与 `TestDispatch` 隔开，不影响既有计数断言），覆盖：stem/文件名/绝对路径三种标识、越界与负 `recordIndex`、未知与空 `historyId`、四类逃逸标识、索引条目指向目录外、分页/越界 offset/超长 length 的正文、请求正文、缺失正文、`frames_unavailable_for_history`、脱敏开启时头与正文拒绝、`search_flows` 归档命中/大小写/分页/空结果/未知归档、以及"无 `historyId` 时四个工具保持原有实时行为"。
+
+**变异验证**：把 `ResolveHistoryTarget` 的 `candidate.parent_path() != history_dir` 检查临时改为永假 → `FAIL: mcp detail refuses an index entry outside the history directory`（`aquascope_test_mcp_tools` 退出 1）→ 恢复后退出 0。该用例是为让"去掉路径限定"这一变异真正可检出而新增的；此前四类逃逸用例因 identifier 不参与路径构造，去掉限定不会失败，属于覆盖缺口，已补上。
+
+### 顺带修掉的两个断点
+
+1. `get_flow_detail` 对 `1710000000000.txt` 不识别：`Materialize` 把 `out->name` 写成 stem（无后缀），`ResolveHistoryTarget` 原先只比 `entry.name`/stem/`entry.path`。已加入 `candidate.filename().string()` 比较。
+2. Windows 绝对路径经 JSON-RPC 传输时含 `\\`，而 `json_value.cpp` 的 `Parser` 对未知转义直接 `Fail("invalid_escape")`，导致整条请求不可解析；`test_mcp_http.cpp` 的 "escaped separators in tool arguments" 用例正是这个场景。改为**保留反斜杠与其后字符**（`value.push_back('\\'); value.push_back(escape)`），`Serialize` 会把它重新转义为 `\\`；`test_crud.cpp` 的 `TestJsonStringEscapes` 与 `test_mcp_http.cpp` 的转义回归用例覆盖。
+
+### 文档与门禁
+
+`SKILL.md` 更新：Prerequisites、flow 工具说明、`list_histories` 段、`search_flows`、详情/正文/消息子项、Known boundaries 全部改为支持 `historyId`，并写明 `recordIndex` 语义、脱敏与路径限定边界。
+
+`python tool/contract_extract.py --check` 与 `python tool/storage_inventory.py --check` 均退出 0（23 方法 / 42 特性 / 13 操作 / 43 MCP 工具 / 22 存储路径不变）。完整门禁 `tool/ci_native.ps1` **退出 0**（`build/ci-r7-p2.log`，UTF-16）：CTest 65/65、Node 190/190、material-policy 4/4、Debug/Release HAP 各 10/10、`blocking: 0`、`CI_TOTAL 96.52s`；审计 `unverified=11`、`stable_error=53` 未变，`runtime_error` 46→48（历史分支新增错误路径），不是手改计数。P3 的 ArkTS 与文档改动落地后又跑了一次最终门禁，同样 **退出 0**（`build/ci-r7-p3.log`，`CI_TOTAL 90.30s`）。
+
+## R7 P3：Toast 可见性与后台命令（2026-12-13 22:00–22:15）
+
+### Toast 根因、修复与真机证据
+
+根因不是材质 metadata 回归，也不是 `Index.ets:49` 的 `setColorMode`：设备 `hilog` 的 `AceTheme ... not contains toast_pattern!` 表明运行时 `ohos_theme` 未解析出 toast pattern；SDK `previewer/common/resources/entry/resources.txt` 里 `toast_pattern` 属于 `ohos_toast_pattern`（id `125829889`）的系统主题资源，应用侧只有 `base/dark/element/color.json` 的应用配色资源（无 `theme`/`pattern` 资源），无权也无必要补系统主题。因此按卡 4 用应用自有配色显式设置：`NativeUiStore.notify()` 的 `showToast` 增加 `backgroundColor: $r('app.color.native_surface')` 与 `textColor: $r('app.color.native_text')`（`ShowToastOptions` 自 API 12 支持，兼容范围 20–25 覆盖），随明暗模式自动切换，不硬编码色值。
+
+真机 `5MT0226331013880`（API 26 Release）安装 22:04 构建的 Debug HAP，走「工具箱 → URL → 输入 → 编码 → 复制结果」触发 `NativeUiStore.perform('copyText')` 后的 notify：
+
+| 模式 | 截图 | 观测 |
+| --- | --- | --- |
+| 暗色（跟随系统） | `build/device-test/r7-p3/toast-dark.jpeg` | 深灰圆角背板 + 浅色文字「已复制到剪贴板」，清晰可读 |
+| 浅色（偏好页切 light 并保存） | `build/device-test/r7-p3/toast-light.jpeg` | 白色圆角背板 + 深色文字，键盘弹出时自动避让，清晰可读 |
+
+验证后偏好已恢复「跟随系统」。`docs/ohos-ci-gate.md` 的 Toast 条目已补根因、修复与证据。
+
+### 后台 MCP 命令结论：**后台不可用，回前台即恢复**
+
+`build/device-test/r7-p3/background_commands.py` 在 `uitest uiInput keyEvent Home` 后连续执行 5 次只读命令与 2 轮启停（每轮 start→stop），证据 `build/device-test/r7-p3/background-commands.json`：
+
+| 序列 | 命令 | 结果 | 耗时 |
+| --- | --- | --- | --- |
+| 前台基线 | `get_proxy_status` | OK | 13 ms |
+| 后台 1 | `get_proxy_status` | OK | 6.7 ms |
+| 后台 2 | `list_histories` | OK | 21.5 ms |
+| 后台 3–5 | `list_flows` / `list_rules` / `get_certificate_status` | 均 `TimeoutError`（30 s） | ≈30 s |
+| 后台 2 轮启停 | `toggle_recording` ×4（`confirm:true`） | 4/4 超时 | ≈30 s |
+
+回前台后 `get_proxy_status` 立即成功，9127 仍为 `127.0.0.1 LISTEN`，据此判定：**平台命令依赖 UI 轮询（前台 500 ms / 后台 2000 ms），应用退到桌面后进程被挂起，MCP 命令在后台不可用**；不是服务崩溃或端口关闭。
+
+**重要边界**：回前台读到 `running:true`，说明后台那次已超时的 `toggle_recording` 启动**实际生效了**。因此后台超时不能当作"未执行"，调用方重试前必须重读状态，否则可能重复启停。已显式停止抓包，`vpn-tun` 与 `:vpn` 均无残留；`ui_config.json` 还原为 `nativeMcp.enabled=false, redactContent=true`，`hdc fport` 清空，应用 force-stop。
+
+## R7 P4：外部条件状态（未变，不假装完成）
+
+`docs/ohos-install-coverage.md` §8 的执行单状态保持原样：AGC 发布证书、release profile、自托管 runner 成功+受控失败演练、ASan/UBSan/libFuzzer、x86_64 覆盖、API 25 映射与 API 27+ SDK/设备、AGC 市场材料均为 **blocked**。本轮设备在线改变了"有设备可用"这一事实；P5 已逐项执行 5.2 / 5.7 / 5.10 三项（判定 inconclusive / fail / inconclusive），其余 8 项仍未齐，`unverified=11` 不降。
+
+## R7 P5：5.2 / 5.7 / 5.10 逐项设备验收（2026-12-13 22:20–22:40）
+
+前置记录 `build/device-test/r7-p4/preflight.json`：提交 `be36503`、Debug HAP `1d252f2a…`、设备 `5MT0226331013880`（SGT-AL10 / API 26 / 7.0.0.130）、MCP 43 工具（12 个需确认）、初始 `nativeMcp.enabled=false, redactContent=true`、规则组全空、记录 0、无转发/无 VPN 残留。证据统一在 `build/device-test/r7-p4/`，只含状态、计数、布尔断言、哈希与合成数据截图；`manual.json` 经 `tool/device_acceptance.py --only 5.2,5.7,5.10` 生成 `acceptance-summary.json`（**fail 1 / inconclusive 2**，`deviceConclusion: not_verified`，`hostOnly: true`）。
+
+链路：主机合成源站 `127.0.0.1:18080`（仅合成数据）、`fport 19127→9127` / `19099→9099`、`rport 18080→18080`、抓包会话启动。临时关闭 `redactContent` 仅用于哈希比对，结束全部还原。
+
+### 5.2 TUN 转发与字节一致性：**inconclusive**
+
+`case-5.2.json`、`case_5_2.py`。HTTP 代理入口 **4/4 全通过**：1 KiB / 1 MiB 上传与下载，线路响应 SHA-256 == 源站 `X-Aq-Sha256` == 详情头 == `get_flow_body` 分页 base64 重组哈希；导出 curl 对二进制上传返回 `binary_body_omitted` 并如实给出 `bodyTotalBytes`。
+
+未确认项：TUN 入口的公网请求最终停在 **502**（无请求/响应头），因此 TUN 入口字节一致性、TLS h2 逐流记录、完成的上游响应均无法断言。曾尝试用临时 `hosts.json` 把 TUN 流量导向受控源站，结果原生后端未启动（9127/9099 无 LISTEN）；该探针**立即还原配置并排除在判定之外**，不作为产品断言，也不重跑覆盖。按矩阵"DNS/源站异常或无法确认路径记 inconclusive"定级。
+
+### 5.7 详情、分页、HEX/TEXT 与流帧：**fail（发现产品缺陷）**
+
+`case-5.7.json` + 18 张 UI 手势截图（`5.7-*.jpeg`），MCP 只用于造合成记录，不以 MCP 断言替代渲染证据。
+
+正常部分：头部/正文/JSON/消息、请求/响应、自动/TEXT/HEX/JSON 均由手势切换；HEX 转储含偏移与字节列；SSE 记录消息页列出 **8 条流帧**（`8/8`，`5.7-09-sse-messages.jpeg`）；非流记录消息页为空态 `0 / 0` 且无永久 loading；离开重进后新 URL/头分页正确，旧响应未覆盖新详情。
+
+**缺陷 R7P4-57-1（产品级）**：`GET /download?size=102400` 的正文标签渲染原始内部错误码 **`native_dispatch_failed`**、字节区间 `0-0 / 0 B`、正文为空、`复制当前页` 禁用（`5.7-15-large-body-p1.jpeg`）；同页 90 B 正文正常（`5.7-02-body.jpeg`）。该状态在多次导出面板往返后仍持续，不是瞬时 loading，违反 5.7 "不得把原始错误码直接抛到 UI" 的通过标准；大正文的页边界与截断提示因此无法验证。
+
+观察项 R7P4-57-2：消息标签的「上一页/下一页」不改变帧列表与 `8 / 8`（`5.7-10/11/12`），因指示可能是帧数而非页码，仅记为未确认观察，不判产品失败。
+
+### 5.10 导出与系统保存面板：**inconclusive**
+
+`case-5.10.json` + 9 张面板截图（`5.10-*.jpeg`）。系统保存面板「选择路径」（仅可访问所选文件）行为成立：取消（×）显示「已取消」且无成功提示；确认（✓）显示「已保存」；Download 项数 `38 → 39`（`body.bin`）`→ 40`（`capture.har`）；`files/exports/` 在之前/期间/之后均为空，无临时残留；更多操作页无 zip 导出入口（矩阵已注明"若 UI 提供"）。
+
+HAR 脱敏核对（`session.har`，6 条合成记录）：`Authorization` 与 `Cookie` 均遮蔽为 `***`；自定义 `X-Aq-Secret: synthetic-only-value` 仍明文——现有 `WriteHarRecord` 采用固定敏感头名单，任意自定义头不归类，属**既有策略边界而非本轮回归**；URL userinfo 未构造样例，保留未验证。
+
+未确认项：系统选择器只授予所选文件访问权限，`hdc shell` 对 `/storage/media/100/local/files` 为 Permission denied，应用身份 shell 又是另一沙箱视图，因此**已保存文件的字节、SHA-256 与可解析性无法与源比对**；项数增长与「已保存」提示只是间接证据。按矩阵定级 inconclusive，不写成通过。
+
+### 清理复核
+
+抓包已停止；`ui_config.json` 还原为 `enabled=false, redactContent=true`；`hosts.json` 还原；`fport ls` 为 `[Empty]`（该 hdc 版本 `fport ls` 同时列出正向/反向任务，`rport ls` 不是合法命令）；设备侧 9127/9099/18080 无 LISTEN、`vpn-tun` 与 `:vpn` 进程均无；主机源站进程已结束，18080 无监听；`files/exports/` 为空。未改产品源码、未改 `unverified` 计数、未提交。
+
+## R7 P6：修复 R7P4-57-1 并真机复验（2026-12-13 22:45–23:00）
+
+**根因链**（`build/device-test/r7-p5/case-5.7-fix.json`）：`AppServices::LooksBinary()` 只扫描前 256 字节的 NUL，而合成样本第一个 NUL 在第 408 字节，且含 0xFE/0xFF 等非法 UTF-8 字节；auto 模式因此判为 text，把原始二进制塞进 JSON 字符串。该结果经 `napi_create_string_utf8` 传给 ArkTS 后 `JSON.parse` 失败，`NativeCore.invoke` 返回稳定错误码 `native_dispatch_failed`，详情页又未本地化该码，于是直接显示原始内部错误码与 `0-0 / 0 B`。这解释了"90 B 正常、100 KiB 失败且稳定复现"。
+
+**修复（4 处 + 资源）**：
+- `app_services.cpp`：`LooksBinary` 改为整页 `codec::IsValidUtf8` + C0 控制字符检测（复用既有 `codec/text_preview.h`，未新造轮子）；显式 TEXT / JSON 模式对二进制页安全降级为 hex；末尾再加一道 UTF-8 守卫。
+- `json_value.cpp`：`SerializeString` 逐序列校验 UTF-8，合法多字节原样保留，游离高字节转义为 `\u00XX`，保证任何 dispatch 结果都是合法 UTF-8，防止同类问题在头值、流帧、MCP 输出等路径重演。
+- `NativeUiErrors.ets`：`native_dispatch_failed`、`native_not_initialized`、`native_initialization_failed` 三个 N-API 边界码纳入本地化；`base`/`en_US`/`zh_CN` 三份 `string.json` 同步新增资源（键集保持一致）。
+
+**验证**：
+- `test_app_services.cpp` 新增 `TestBinaryBodyPage`（同一确定性 100 KiB 样本，auto/text/json 三种模式都断言 payload 合法 UTF-8、可解析、mode=hex、hex 偏移与 `total`/`next` 正确；合法中文 UTF-8 仍为 text）与 `TestSerializeUtf8Safety`；`test/ohos_native_ui_labels_test.cjs` 新增"N-API 边界错误码不得原样渲染"用例。
+- **变异验证**：把 `LooksBinary` 退回旧的 256 字节 NUL 扫描 → 新增用例失败（exit 1）→ 恢复后通过，证明用例确实抓住了旧缺陷。
+- 完整门禁 `build/ci-r7-fix.log` **CI_EXIT=0**（93.34 s）：CTest 65/65、Node **191/191**、material-policy 4/4、Debug/Release HAP 各 10/10、`blocking=0`；契约 23/42/13/43/22 不变，审计 `unverified=11`、`stable_error=53`、`runtime_error=48` 均未变；`contract_extract.py --check` 与 `storage_inventory.py --check` 退出 0。
+
+**真机复验**（新 Debug HAP `6f2144aa…`，设备 SGT-AL10 / API 26）：重新生成 100 KiB 合成记录后，用 UI 手势打开详情 → 正文（auto）显示 hex 转储 `00000000…`、`0–4096 / 102400 B`，无错误码、「复制当前页」可用；点「下一页」变为 `4096–8192 / 102400 B`、hex 偏移 `00001000`；TEXT / HEX / JSON 三种显式模式均安全显示 hex，不再出现 `native_dispatch_failed` 或 `invalid_json`。7 张截图在 `build/device-test/r7-p5/`。
+
+**诚实边界**：本轮只重跑大正文、页边界与 offset 翻页子项；P4 的首次失败证据保留不覆盖，迟到响应与消息标签翻页观察项未重测，**5.7 整项不重新宣布 pass**；5.2 / 5.10 的 inconclusive 判定不变。设备与主机已按 P5 同样标准清理（抓包停、config 还原、fport `[Empty]`、无监听/VPN 残留、源站停止、`exports/` 空）。
+
+## R7 收口状态表（诚实）
+
+| 条目 | 状态 | 证据 / 未完成原因 |
+| --- | --- | --- |
+| P0 远程边界定性 | **完成** | `build/device-test/r7-p0/mcp-remote-boundary-verdict.json`，判定误报并撤回 inconclusive |
+| P1 设备源站可达 | **完成（链路）** | `build/device-test/r7-p1/`，200 记录证明 R6 响应头修复；502 根因已修 + 3 用例 |
+| 5.2 / 5.7 / 5.10 逐项真机验收 | **已逐项执行；5.7 缺陷已修复复验** | P4 报告 `build/device-test/r7-p4/`：5.2 **inconclusive**（代理入口 4/4 全绿，TUN/TLS h2 未确认）、5.7 **fail**（100 KiB 正文渲染 `native_dispatch_failed`）、5.10 **inconclusive**（面板/暂存/脱敏成立，已保存文件字节不可取）；`acceptance-summary.json` fail 1 / inconclusive 2，其余 8 项矩阵未执行。P6 已修复 5.7 根因并在真机复验大正文/页边界/offset 翻页（`build/device-test/r7-p5/case-5.7-fix.json`），首次失败证据保留、整项不重判 pass |
+| P2 历史归档读取 | **完成** | 代码 + `TestHistoryArchive` + 变异 + `SKILL.md` + 完整门禁退出 0 |
+| P3 Toast | **完成** | 两张真机截图、根因证据、`docs/ohos-ci-gate.md` 更新 |
+| P3 后台命令 | **完成（结论为不可用）** | 9 次记录 + 回前台恢复证据；未改产品代码，作为已知边界记录 |
+| 完整门禁日志 | **完成** | `build/ci-r7-p2.log`（96.52 s）、`build/ci-r7-p3.log`（90.30 s）与修复后 `build/ci-r7-fix.log`（93.34 s，Node 191/191）均 `CI_EXIT=0` |
+| 外部条件 P4 | **blocked** | 需 AGC 凭据 / runner / 工具链镜像 / 额外设备，非代码问题 |
+| 提交与推送 | **未做** | 本轮改动仍在工作区，未获提交/推送批准 |

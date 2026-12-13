@@ -2539,6 +2539,18 @@
     {
       "name": "native_media_preview",
       "value": "Media preview"
+    },
+    {
+      "name": "native_error_native_dispatch_failed",
+      "value": "Unable to read request details, please retry"
+    },
+    {
+      "name": "native_error_native_initialization_failed",
+      "value": "Native service initialization failed, please restart the app"
+    },
+    {
+      "name": "native_error_native_not_initialized",
+      "value": "Native service is not ready, please restart the app"
     }
   ]
 }
