@@ -1380,3 +1380,36 @@ Release sha256=bf23e1f69d89240dca26246ff69ed98350c5754138f5d05ed30e73eeeb1c1f3b
 ## 7. 边界
 
 未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`；未改拦截器语义、通配符规则、脱敏名单、64 MiB 正文上限与表单 schema。本轮对 `.ets` 只做了注释级修改（`snapshot` 契约说明），未改任何 ArkTS 行为，因此不需要重新验证 ArkTS 编译；但 HAP 构建本身本轮未执行。
+
+---
+
+# R10 P2 执行记录：规则语义判定（2026-12-14，仅判定，未实施）
+
+依据 `PLAN_ROUND10.md` 的 P2 交付物。本轮**只写结论**：未动契约（23/42/13/43/22 不变）、未动存储格式、未新增 MCP 工具、未改拦截器语义、未改 ArkTS 行为。完整结论、代码行号与迁移成本见 [docs/ohos-rule-semantics-p2.md](docs/ohos-rule-semantics-p2.md)。
+
+## 1. 三项结论
+
+| 项 | 结论 | 关键证据 |
+| --- | --- | --- |
+| `update_redirect` 的“成功但无变更” | **建议改**：先加 `changed`/`matchedOperations`（兼容），错误码方案另评审 | `rules.cpp:511-521` 只给 `type=="redirect"` 的 operation 写 `redirectUrl`，未匹配也返回 `updated:true`（`815-824`）；`target_url` 在 schema 中可选（`surface.cpp:240-245`），`index` 才是必填；`test_mcp_tools.cpp:350-358` 只断言 `ok`。另有 `op:"redirect"` 别名、规则 `type` 非 redirect 两种静默失效路径 |
+| `revision` 是全局配置文档版本 | **保持整体模型**，建议改两处推进版本的行为：HTTPS 开关不再走 `CommitDocuments`；UI 相同内容保存跳过提交 | 版本来自 `.native-state.json`（`native_backend.cpp:166-168`），`CommitDocuments` 每次成功都 `++version_`（`820-823`、`856-860`）；`SetConfig("https")` 也走该路径（`739-746`）；编辑器保存/移动无内容比较（`editor.cpp:242-275`、`rule_crud.cpp:95-158`）。`SKILL.md:80` 已如实写明粗粒度，故属已文档化限制而非隐藏缺陷；不引入 per-kind revision（会牵动事务 `base_version` 与存储结构） |
+| 数组索引 / 无稳定 rule id / 跨进程同写 | **保持索引寻址**（本轮不做稳定 id）+ **建议补 UI 版本校验**；跨进程**保持单写者机制**，建议补错误本地化与外部写入检测 | 条目无 `id`（`rules.cpp:351-423`），顺序即优先级（`rewrite.cpp:438-461` 首匹配），删除导致位移；UI 保存无版本校验（`editor.cpp:61-73`、`232-258`）而 MCP 有可选 `expected_revision`。`LeaseSet` 在构造时独占 8 组锁并持有一生（`native_backend.cpp:49-73`、`write_coordinator.cpp:200-229`），第二实例初始化失败；`write_conflict`/`stale_epoch` 未入 `contracts/errors.json` 与 UI 本地化；外部直接改 SupportRoot 不受锁保护且无监听 |
+
+## 2. 三项功能：做/不做
+
+| 项 | 判断 | 理由摘要 |
+| --- | --- | --- |
+| 批量启停 | **不做** | 已有类目级开关（`remove_*(enabled)`、`set_hosts_enabled`、`save_global`）与逐条 `update_*(enabled)`；新增工具=44，改参数=动契约，且要定义部分失败语义，与“一次调用一次事务、一个 revision”冲突 |
+| 排序专用工具 | **不做** | `target_index` 已是“更新后的最终零基位置”，`target_index==index` 为 no-op；专用排序要定义比较键与稳定性，且会直接改变首匹配优先级，误用代价高 |
+| 试运行 | **不做（本版本）** | 真实试运行要跑同一拦截器链，脚本规则会执行 QuickJS 与 public-only `fetch`，不是只读；只做 URL 匹配的试运行无法验证 operation 效果；接入需新工具或新 operation，属契约变更 |
+
+## 3. 评测与未达成项（诚实）
+
+- `python3 tool/contract_extract.py --check`、`python3 tool/storage_inventory.py --check` 本轮撰写后仍退出 0；契约计数与 22 条存储路径未变。
+- `python3 tool/audit_coverage.py` 本沙箱输出 `blocking:1`、`integration_errors:["production_regression_evidence_missing"]`：缺少 CTest 生成的 `build/native-host/regression.xml`，不是本轮引入的回归，也**不能**据此声称审计通过。规划中的 `unverified=11` 在本检出同样无法复现，因为 `.codeartsdoer/specs/ohos_native_backend/requirements-trace.md` 与 `reports/baseline.json` 不存在；本文不把 `unverified=0` 当作有效结论。
+- 未运行完整门禁、未构建 Debug/Release HAP、未跑 CTest/Node 全量、无设备。
+- “外部写入会覆盖内存快照”是代码推断（无文件监听 + 提交时整体重写），未做双进程实验；`write_conflict` 的进程级行为有 `test_write_coordinator.cpp:33-56`、`122-149` 支撑，但未在真机多实例验证。
+
+## 4. 边界
+
+未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`。本轮新增 `docs/ohos-rule-semantics-p2.md` 与 `docs/README.md` 索引一行，其余为审查记录。
