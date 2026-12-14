@@ -55,6 +55,9 @@ class CertificateAuthority {
   void Rotate();
 
   std::string CaSha256() const;
+  // Public CA certificate in PEM, used to send the full chain during the
+  // intercepted TLS handshake. Never contains the private key.
+  std::string CaPem() const;
   AuthorityInfo Info() const;
   bool ExportMaterial(CertificateMaterial* out, std::string* error) const;
 

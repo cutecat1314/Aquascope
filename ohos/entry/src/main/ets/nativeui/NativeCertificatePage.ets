@@ -66,6 +66,7 @@ export struct NativeCertificatePage {
             Text(this.info.sha256).fontSize(13).maxLines(4).fontColor($r('app.color.native_text')).copyOption(CopyOptions.LocalDevice).width('100%')
             Text($r('app.string.native_ca_dates')).fontSize(12).fontColor($r('app.color.native_muted')).margin({ top: 6 })
             Text(`${this.info.validFrom}\n${this.info.validTo}`).fontSize(13).maxLines(4).fontColor($r('app.color.native_text')).width('100%')
+            Text($r('app.string.native_ca_trust_unverified')).fontSize(12).fontColor($r('app.color.native_muted')).margin({ top: 6 })
           }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
         }
         ListItem() { Text($r('app.string.native_ca_install_hint')).fontSize(12).fontColor($r('app.color.native_muted')).padding(4) }

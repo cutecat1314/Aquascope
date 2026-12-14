@@ -236,6 +236,11 @@ std::string CertificateAuthority::CaSha256() const {
   return impl_->ca_sha256;
 }
 
+std::string CertificateAuthority::CaPem() const {
+  std::lock_guard<std::recursive_mutex> guard(impl_->mutex);
+  return impl_->ca_cert != nullptr ? CertToPem(impl_->ca_cert) : std::string();
+}
+
 AuthorityInfo CertificateAuthority::Info() const {
   std::lock_guard<std::recursive_mutex> guard(impl_->mutex);
   AuthorityInfo info;

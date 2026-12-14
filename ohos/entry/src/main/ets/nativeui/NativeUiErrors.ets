@@ -21,6 +21,11 @@ export class NativeUiErrors {
       case 'spool_directory_unavailable': return $r('app.string.native_error_spool_directory_unavailable');
       case 'abi_retired': return $r('app.string.native_error_abi_retired');
       case 'batch_too_large': return $r('app.string.native_error_batch_too_large');
+      case 'ca_backup_missing': return $r('app.string.native_error_ca_backup_missing');
+      case 'ca_certificate_expired_or_not_yet_valid': return $r('app.string.native_error_ca_certificate_expired_or_not_yet_valid');
+      case 'ca_certificate_required': return $r('app.string.native_error_ca_certificate_required');
+      case 'ca_export_write_failed': return $r('app.string.native_error_ca_export_write_failed');
+      case 'ca_generation_failed': return $r('app.string.native_error_ca_generation_failed');
       case 'breakpoint_expired': return $r('app.string.native_error_breakpoint_expired');
       case 'busy': return $r('app.string.native_error_busy');
       case 'capture_busy': return $r('app.string.native_error_capture_busy');

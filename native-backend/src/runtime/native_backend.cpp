@@ -306,9 +306,20 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
     else if (name == "enable_ssl_proxying")
       result.ok = !SetConfig("https", Boolean(args, "enabled", true)).empty();
     else if (name == "get_certificate_status") {
+      const auto info = authority_.Info();
       auto status = json::Value::Object();
       status.Set("available", json::Value::Bool(authority_.Valid()));
       status.Set("sha256", json::Value::String(authority_.CaSha256()));
+      status.Set("subject", json::Value::String(info.subject));
+      status.Set("issuer", json::Value::String(info.issuer));
+      status.Set("validFrom", json::Value::String(info.valid_from));
+      status.Set("validTo", json::Value::String(info.valid_to));
+      status.Set("validNow", json::Value::Bool(info.valid_now));
+      status.Set("isCa", json::Value::Bool(info.is_ca));
+      // The app cannot read the HarmonyOS trust store, so it never reports a
+      // trusted CA; the caller has to verify the fingerprint manually.
+      status.Set("trust", json::Value::String("unverified"));
+      status.Set("trustDetectable", json::Value::Bool(false));
       result.result_json = json::Serialize(status);
       return result;
     } else if (name == "get_ssl_proxying_list") {

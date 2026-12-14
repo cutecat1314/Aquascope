@@ -392,7 +392,24 @@ bool Stream::SetCertificate(const std::string& host) {
   EVP_PKEY_free(key);
   BIO_free(cert_bio);
   BIO_free(key_bio);
-  return ok;
+  if (!ok) return false;
+  // The leaf is signed directly by the root CA, so send the chain explicitly.
+  // Clients that only build a path from the presented chain (instead of
+  // assuming the leaf issuer is already trusted) otherwise abort with an
+  // unknown-issuer alert even when the root is installed.
+  const std::string ca_pem = authority_->CaPem();
+  if (!ca_pem.empty()) {
+    BIO* ca_bio = BIO_new_mem_buf(ca_pem.data(), static_cast<int>(ca_pem.size()));
+    if (ca_bio != nullptr) {
+      X509* ca = PEM_read_bio_X509(ca_bio, nullptr, nullptr, nullptr);
+      if (ca != nullptr) {
+        SSL_add1_chain_cert(ssl_, ca);
+        X509_free(ca);
+      }
+      BIO_free(ca_bio);
+    }
+  }
+  return true;
 }
 bool Stream::StartServerTls(tls::CertificateAuthority* authority,
                             const std::string& host, bool http2,

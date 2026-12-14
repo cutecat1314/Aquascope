@@ -40,6 +40,12 @@ int main() {
       runtime::NativeBackend app(root);
       const auto first = Hash(app);
       Check(first.size()==64 && Call(app,"get").Find("valid")->AsBool(false), "bootstrap certificate metadata");
+      Check(Text(Call(app,"get"),"trust")=="unverified" &&
+                !Call(app,"get").Find("trustDetectable")->AsBool(true) &&
+                Call(app,"get").Find("chainIncluded")->AsBool(false),
+            "trust stays undetected and the chain is advertised");
+      Check(Call(app,"get").Find("leafValidityHours")->AsInt(0)==24,
+            "leaf validity is reported to the UI");
       Call(app,"export_ca",root+"/exports/ca.crt");
       Check(Read(root+"/exports/ca.crt")==Read(root+"/ca.crt"), "public CRT exact export");
       Reject(app,root,"export_ca",root+"/outside.pem");

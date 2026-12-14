@@ -27,10 +27,10 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "1592c4deed5044075a98b4665001c26bb403274c0b87184862310e4ec9b0ddb9"
+      "sha256": "afcb5d20d4ae7c0b9b09099d76b72e9a21ce9e2f775f72fa9bdb1f4ad686cd2d"
     }
   ],
-  "count": 110,
+  "count": 115,
   "errors": [
     {
       "code": "abi_retired",
@@ -61,6 +61,31 @@
       "code": "busy",
       "source": "native-core",
       "retriable": true
+    },
+    {
+      "code": "ca_backup_missing",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "ca_certificate_expired_or_not_yet_valid",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "ca_certificate_required",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "ca_export_write_failed",
+      "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "ca_generation_failed",
+      "retriable": true,
+      "source": "compatibility-contract"
     },
     {
       "code": "capture_busy",

@@ -15,6 +15,26 @@
       "retriable": false
     },
     {
+      "code": "ca_backup_missing",
+      "retriable": false
+    },
+    {
+      "code": "ca_certificate_expired_or_not_yet_valid",
+      "retriable": false
+    },
+    {
+      "code": "ca_certificate_required",
+      "retriable": false
+    },
+    {
+      "code": "ca_export_write_failed",
+      "retriable": true
+    },
+    {
+      "code": "ca_generation_failed",
+      "retriable": true
+    },
+    {
       "code": "clear_unavailable",
       "retriable": false
     },

@@ -1325,6 +1325,10 @@
       "value": "生成新证书后，请重新在系统中安装并信任该 CA 证书。"
     },
     {
+      "name": "native_ca_trust_unverified",
+      "value": "信任状态无法由应用读取：请在系统设置中安装并信任该 CA，并核对上方 SHA-256 指纹。"
+    },
+    {
       "name": "native_ca_exported",
       "value": "证书文件已保存"
     },
@@ -2107,6 +2111,26 @@
     {
       "name": "native_error_batch_too_large",
       "value": "单次批量规则数超出上限（200 条）"
+    },
+    {
+      "name": "native_error_ca_backup_missing",
+      "value": "没有可恢复的上一份根证书"
+    },
+    {
+      "name": "native_error_ca_certificate_expired_or_not_yet_valid",
+      "value": "导入的根证书已过期或尚未生效"
+    },
+    {
+      "name": "native_error_ca_certificate_required",
+      "value": "导入的文件不是根 CA 证书"
+    },
+    {
+      "name": "native_error_ca_export_write_failed",
+      "value": "无法把证书写入所选目录"
+    },
+    {
+      "name": "native_error_ca_generation_failed",
+      "value": "根证书生成失败，请重试或重启应用"
     },
     {
       "name": "native_error_breakpoint_expired",

@@ -1325,6 +1325,10 @@
       "value": "After generating a new certificate, install and trust this CA again in system settings."
     },
     {
+      "name": "native_ca_trust_unverified",
+      "value": "The app cannot read the trust store: install and trust this CA in system settings and compare the SHA-256 fingerprint above."
+    },
+    {
       "name": "native_ca_exported",
       "value": "Certificate file saved"
     },
@@ -2107,6 +2111,26 @@
     {
       "name": "native_error_batch_too_large",
       "value": "Too many rules in one batch (limit 200)"
+    },
+    {
+      "name": "native_error_ca_backup_missing",
+      "value": "No previous root CA is available to restore"
+    },
+    {
+      "name": "native_error_ca_certificate_expired_or_not_yet_valid",
+      "value": "The imported root CA is expired or not yet valid"
+    },
+    {
+      "name": "native_error_ca_certificate_required",
+      "value": "The imported file is not a root CA certificate"
+    },
+    {
+      "name": "native_error_ca_export_write_failed",
+      "value": "Failed to write the CA file to the selected folder"
+    },
+    {
+      "name": "native_error_ca_generation_failed",
+      "value": "Failed to generate the root CA; retry or restart the app"
     },
     {
       "name": "native_error_breakpoint_expired",

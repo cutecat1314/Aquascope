@@ -4,6 +4,9 @@ import { NativeUiErrors } from './NativeUiErrors';
 export class NativeCertificateInfo {
   subject: string = ''; issuer: string = ''; validFrom: string = ''; validTo: string = ''; sha256: string = '';
   valid: boolean = false; canRestore: boolean = false;
+  // Trust is never reported as true: HarmonyOS gives the app no way to read the
+  // user trust store, so the page shows an explicit "unverified" state.
+  trust: string = 'unverified'; trustDetectable: boolean = false;
 }
 export class NativeCertificateCodec {
   static readonly fileActions: string[] = ['export_ca'];
@@ -16,6 +19,8 @@ export class NativeCertificateCodec {
       !/^[0-9a-fA-F]{64}$/.test(value.sha256) || typeof value.valid !== 'boolean' || typeof value.canRestore !== 'boolean') {
       throw new Error('Invalid certificate info');
     }
+    if (value.trust !== undefined && typeof value.trust !== 'string') throw new Error('Invalid certificate info');
+    if (value.trustDetectable !== undefined && typeof value.trustDetectable !== 'boolean') throw new Error('Invalid certificate info');
     return value;
   }
   static title(action: string): Resource {

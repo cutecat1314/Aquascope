@@ -41,6 +41,13 @@ Value State(const tls::CertificateAuthority& authority, bool can_restore) {
   detail.Set("sha256", Value::String(info.sha256));
   detail.Set("valid", Value::Bool(info.is_ca && info.valid_now));
   detail.Set("canRestore", Value::Bool(can_restore));
+  // HarmonyOS does not let a third-party app read the user/system trust store,
+  // so trust stays explicitly undetected: the UI must ask the user to verify
+  // the SHA-256 fingerprint in Settings instead of claiming a trusted CA.
+  detail.Set("trust", Value::String("unverified"));
+  detail.Set("trustDetectable", Value::Bool(false));
+  detail.Set("leafValidityHours", Value::Integer(24));
+  detail.Set("chainIncluded", Value::Bool(true));
   auto result = Value::Object();
   result.Set("version", Value::Integer(1)); result.Set("feature", Value::String("certificates"));
   for (const auto* name : {"fields", "items", "actions"}) result.Set(name, Value::Array());
