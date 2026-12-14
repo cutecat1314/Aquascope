@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,37 @@ class StorageInventoryTest(unittest.TestCase):
             cwd=str(ROOT),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_check_passes_in_a_crlf_workspace(self):
+        """The inventory compares normalized text, so a Windows CRLF checkout
+        must not report every generated table as stale."""
+        def to_crlf(path):
+            path.write_bytes(
+                path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            for name in ("tool/storage_inventory.py",):
+                target = workspace / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+            for name in ("contracts", "native-backend/src",
+                         "ohos/entry/src/main/ets/backend"):
+                shutil.copytree(ROOT / name, workspace / name)
+            converted = 0
+            for path in workspace.rglob("*"):
+                if path.is_file() and path.suffix in {".py", ".cpp", ".h", ".ets",
+                                                      ".json", ".md"}:
+                    to_crlf(path)
+                    converted += 1
+            self.assertGreater(converted, 0)
+            result = subprocess.run(
+                [sys.executable, str(workspace / "tool" / "storage_inventory.py"), "--check"],
+                capture_output=True,
+                text=True,
+                cwd=str(workspace),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def run_writers_check(self, writers_text=None, missing=False):
         with tempfile.TemporaryDirectory() as temporary:

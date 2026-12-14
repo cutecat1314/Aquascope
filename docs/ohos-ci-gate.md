@@ -267,3 +267,28 @@ HarmonyOS 26.0.0 起，Dialog、Toast、AlphabetIndexer 与文本选择菜单默
 - `native-backend/src/runtime/native_backend.cpp:705`：`CommitConfig` 对 `.aquascope/config.cnf` 的单文件原子替换；位于 `control_` 临界区和后端配置组租约内，不参与多文档规则事务。
 
 其余为 `materialize.cpp`、`capture_session.cpp`、`editor.cpp`、`native_backend.cpp`、`cert_authority.cpp` 的行号漂移。当前评估：无需因此修改 `write_coordinator.cpp`；若未来允许跨进程设置写入或 CA 导出与恢复并发，应重新评估 epoch/锁协调。新增 3 个隔离测试覆盖一致、篡改、缺失；完整 `STORAGE.contract` 同时覆盖真实仓库新鲜度。
+
+## 契约哈希换行归一化（2026-12-14，R10）
+
+`tool/contract_extract.py` 原先对工作区文件直接 `sha256(read_bytes())`，而检出换行随平台变化（Windows CRLF、Linux LF）。同一份源码在两个平台算出不同哈希：在一个平台生成的 5 个契约文件（`ui-methods`、`feature-actions`、`tool-operations`、`errors`、`mcp-surface`）会让另一个平台的 `--check` 全部报 stale。R10 已实际发生一次（并入其他分支后需本地重生成）。
+
+现改为哈希前把 `\r\n` 归一化为 `\n`：换行不同、内容相同则哈希一致，只有真实编辑才改变哈希。R10 一次性重生成 5 个文件的 35 个 `sha256` 值，`count`、行号和条目均未变化。`storage_inventory.py` 与 `deps_inventory.py` 不按字节哈希，它们用 `read_text()`（通用换行）比较生成内容与源码行号、用文本匹配校验 pin，因此本身与换行无关；两者已各有 CRLF 工作区用例守护。
+
+回归用例（CTest 内）：
+
+- `CONTRACT.native`：`test_source_stamp_is_identical_for_crlf_and_lf` 证明同一内容 CRLF/LF 哈希相同且原始字节不同；`test_check_passes_in_a_crlf_workspace` 在全部转成 CRLF 的临时工作区运行 `--check` 必须退出 0。
+- `STORAGE.contract`：`test_check_passes_in_a_crlf_workspace` 用 CRLF 化的 `contracts/` + `native-backend/src` + ArkTS backend 树运行 `--check`。
+- `NATIVE.dependencies`：`test_dependency_pins_survive_crlf_provenance_records` 用 CRLF 的记录文件运行 `deps_inventory.check()`。
+
+## hvigor 临时文件占用：环境失败与代码失败分开（2026-12-14，R10）
+
+`SignHap` 阶段会创建并删除 `ohos/entry/build/default/intermediates/.../temp/signConfigCheckJson.json`。同一台机器上还有 IDE、其他 agent 会话或残留 hvigor 进程持有该文件时，构建以 `Failed to delete the file: ...\temp\signConfigCheckJson.json` 失败，重跑即通过：这是环境占用，不是代码缺陷，但原先与真实编译失败在结论上无法区分。
+
+`tool/build_ohos_native.ps1` 现在：
+
+1. 每次 `FullHap` 构建前清理 `ohos/entry/build/default/intermediates/**/temp`（只删临时目录，保留增量构建产物）。
+2. 失败输出匹配 `Failed to delete the file` 时保留首次日志到 `build/logs/hvigor-attempt1.log`，清理临时目录后**只重试一次**；重试成功给出 `HVIGOR_ENVIRONMENT_RETRY` 警告并说明首次失败属环境占用。
+3. 重试后仍为同一错误时抛出 `HVIGOR_ENVIRONMENT_BLOCKED`，附第二次日志 `build/logs/hvigor-attempt2.log`，结论写明“环境占用，非代码失败”，并提示若日志中同时存在编译诊断则按代码失败处理。
+4. 不匹配该错误串的失败不重试，直接 `HAP build failed with exit code N`，保持代码失败的原语义。
+
+本地验证（Linux + PowerShell 7.4.6，用假 hvigor 复现三种场景）：锁一次→清理后重试成功并保留首次日志；锁持续→`HVIGOR_ENVIRONMENT_BLOCKED` 且两次日志都在；纯编译错误→不重试、直接代码失败结论。**该验证只覆盖脚本分支逻辑，Windows PowerShell 5.1 + 真实 hvigor 下的 `SignHap` 复现仍需在 runner 上执行。**

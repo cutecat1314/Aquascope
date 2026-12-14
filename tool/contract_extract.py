@@ -18,9 +18,21 @@ MODELS = ROOT / 'ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets'
 RETRIABLE = {'busy', 'port_in_use', 'draining', 'stale_handle'}
 
 
+def canonical_bytes(path):
+    """Bytes used for a source stamp.
+
+    A checkout carries CRLF on Windows and LF on Linux/macOS, so hashing the raw
+    bytes made --check depend on the machine that generated the contracts: a
+    commit generated on one platform turned all five contracts stale on the
+    other. Hash the canonical LF form instead, so the same source text always
+    yields the same stamp and only real edits change a hash.
+    """
+    return path.read_bytes().replace(b'\r\n', b'\n')
+
+
 def source(path):
     return {'path': path.relative_to(ROOT).as_posix(),
-            'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+            'sha256': hashlib.sha256(canonical_bytes(path)).hexdigest()}
 
 
 def line_of(text, position):
