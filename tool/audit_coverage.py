@@ -131,6 +131,113 @@ def scan_degradations():
     return items
 
 
+# Modules that are compiled into the shipped HAP (production_sources.cmake,
+# native-backend/CMakeLists.txt library sources, ohos napi CMakeLists) but have
+# no production caller. `wired` entries must keep a caller; `legacy`, `duplicate`
+# and `gap` entries must stay unwired. A mismatch means this inventory is stale
+# and someone has to either finish the wiring or update the table.
+ORPHAN_ENTRIES = (
+    # module header, symbol, verdict, why
+    ("native-backend/src/export/zip.h", "ZipWriter", "wired",
+     "B1 zip export through export/zip_export.cpp"),
+    ("native-backend/src/export/job.h", "JobManager", "wired",
+     "B1 export queue polls it from ZipExportQueue"),
+    ("native-backend/src/remote/remote.h", "RemoteManager", "legacy",
+     "desktop-era remote device sync; HarmonyOS has no route or transport"),
+    ("native-backend/src/runtime/core_runtime.h", "CoreRuntimeTakeover", "legacy",
+     "P0 C core ABI takeover, retired by contracts/core-abi.json"),
+    ("native-backend/src/binding/environment_lifetime.h", "CloseReport", "legacy",
+     "alternate N-API layer used only by the aquascope_napi host module"),
+    ("native-backend/src/binding/async_job.h", "JobRunner", "legacy",
+     "alternate N-API layer used only by the aquascope_napi host module"),
+    ("native-backend/src/binding/event_bridge.h", "EventBridge", "legacy",
+     "compiled into the HAP but only driven by aquascope_napi"),
+    ("native-backend/src/tls/mitm.h", "MitmServer", "duplicate",
+     "live TLS interception runs through net/stream + CertificateAuthority"),
+    ("native-backend/src/streams/recorder.h", "StreamRecorder", "duplicate",
+     "captured frames live in query::CaptureIndex / capture::BodyStore"),
+    ("native-backend/src/tools/text_diff.h", "DiffLines", "duplicate",
+     "text comparison is implemented in the ArkTS tool page"),
+    ("native-backend/src/tools/advanced.h", "XmlPretty", "duplicate",
+     "tools::RunTool formats XML in tools/features.cpp; no operation routes here"),
+    ("native-backend/src/tools/advanced.h", "BuildMultipart", "duplicate",
+     "multipart bodies are assembled by script fetch/send_request, not this helper"),
+    ("native-backend/src/tools/advanced.h", "ParseMultipart", "duplicate",
+     "multipart capture parsing is not routed to this helper"),
+    ("native-backend/src/codec/text_preview.h", "PreviewText", "duplicate",
+     "body previews go through IsValidUtf8/HexPreview and tools::json_tree"),
+    ("native-backend/src/codec/text_preview.h", "PreviewJsonTree", "duplicate",
+     "JSON tree rendering is implemented in the ArkTS jsonTree page"),
+    ("native-backend/src/streams/ws.h", "WsHandshakeResponse", "duplicate",
+     "the proxy relays the upstream websocket handshake unchanged"),
+    ("native-backend/src/streams/mqtt.h", "MqttParsePublish", "duplicate",
+     "MQTT capture stores raw packets via MqttParser; publish parsing is unused"),
+    ("native-backend/src/codec/crypto_body.h", "CryptoTable", "gap",
+     "the crypto rule document is persisted and shown in the UI, but no engine "
+     "or body path reads it: capture-side decode needs a decoded-view contract"),
+)
+# A dead module may span a whole directory (for example the alternate binding
+# layer), so callers inside the same scope must not count as production callers.
+ORPHAN_SCOPES = {
+    "native-backend/src/binding/event_bridge.h": "native-backend/src/binding/*",
+    "native-backend/src/binding/async_job.h": "native-backend/src/binding/*",
+    "native-backend/src/binding/environment_lifetime.h": "native-backend/src/binding/*",
+}
+
+
+def scan_orphans():
+    roots = [REPO / "native-backend/src", REPO / "ohos/entry/src/main/cpp",
+             REPO / "ohos/entry/src/main/ets"]
+    sources = []
+    for root in roots:
+        if not root.exists():
+            continue
+        sources.extend(path for path in root.rglob("*")
+                       if path.suffix in (".cpp", ".h", ".ets"))
+    findings = []
+    for header, symbol, verdict, why in ORPHAN_ENTRIES:
+        own = {REPO / header,
+               (REPO / header).with_suffix(".cpp")}
+        scope = ORPHAN_SCOPES.get(header)
+        callers = []
+        for path in sources:
+            if path in own:
+                continue
+            if scope and path.match(scope):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if re.search(r"\b" + re.escape(symbol) + r"\b", text):
+                callers.append(str(path.relative_to(REPO)).replace("\\", "/"))
+        has_caller = bool(callers)
+        wired = verdict == "wired"
+        findings.append({
+            "module": header,
+            "symbol": symbol,
+            "verdict": verdict,
+            "why": why,
+            "callers": callers[:6],
+            "stale": has_caller != wired,
+        })
+    return findings
+
+
+def orphan_audit():
+    findings = scan_orphans()
+    stale = [item for item in findings if item["stale"]]
+    gaps = [item for item in findings if item["verdict"] == "gap"]
+    for item in findings:
+        state = "STALE" if item["stale"] else item["verdict"]
+        callers = ", ".join(item["callers"]) if item["callers"] else "no production caller"
+        print(f"{state:9} {item['symbol']:22} {item['module']}\n          {callers}")
+    print(json.dumps({"entries": len(findings),
+                      "wired": sum(1 for item in findings if item["verdict"] == "wired"),
+                      "gaps": len(gaps), "stale": len(stale)}, ensure_ascii=False))
+    return 1 if stale else 0
+
+
 def scan_ports():
     path = REPO / "ohos/entry/src/main/cpp/napi_init.cpp"
     result = {"empty_ports": False, "null_replay": False, "path": str(path)}
@@ -274,12 +381,15 @@ def main():
     parser.add_argument("--out", default=str(SPEC / "reports/P6-audit.json"))
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--ports", action="store_true")
+    parser.add_argument("--orphans", action="store_true")
     parser.add_argument("--writers", action="store_true")
     parser.add_argument("--write-trace", action="store_true")
     args = parser.parse_args()
 
     if args.self_check:
         return self_check()
+    if args.orphans:
+        return orphan_audit()
     if args.ports:
         ports = scan_ports()
         print(json.dumps(ports, ensure_ascii=False, indent=2))
