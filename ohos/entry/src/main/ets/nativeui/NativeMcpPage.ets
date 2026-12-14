@@ -1,5 +1,6 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
+import { NativeEditorState } from './NativeEditorState';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
 import { NativeCardModifier, NativeUiTheme } from './NativeUiTheme';
 import { NativeUiErrors } from './NativeUiErrors';
@@ -32,9 +33,7 @@ export struct NativeMcpPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;

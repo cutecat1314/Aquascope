@@ -1,5 +1,6 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorItem, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
+import { NativeEditorState } from './NativeEditorState';
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
@@ -33,9 +34,7 @@ export struct NativeReplayPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string, item: string = ''): Promise<void> {
     if (this.busy) return;

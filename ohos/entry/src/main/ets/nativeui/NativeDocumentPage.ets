@@ -1,5 +1,6 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
+import { NativeEditorState } from './NativeEditorState';
 import { NativeDocumentForm } from './NativeDocumentForm';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
@@ -43,15 +44,7 @@ export struct NativeDocumentPage {
   }
   /** Reuse the arrays and output instead of JSON round-tripping the whole state per keystroke. */
   private copy(): NativeEditorResult {
-    const data = new NativeEditorResult();
-    data.version = this.data.version; data.feature = this.data.feature;
-    data.fields = this.data.fields; data.actions = this.data.actions;
-    data.items = this.data.items; data.output = this.data.output;
-    data.token = this.data.token; data.target = this.data.target;
-    data.route = this.data.route; data.routeTarget = this.data.routeTarget;
-    data.selected = this.data.selected; data.offset = this.data.offset;
-    data.total = this.data.total; data.connected = this.data.connected;
-    return data;
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;

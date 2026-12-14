@@ -97,11 +97,6 @@ export struct NativeAdvancedPage {
     q.requestId = this.seedId; q.target = this.data.target || this.seedTarget;
     return q;
   }
-  private copyData(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
-  }
   private setField(id: string, value: string, reset: boolean = false): void {
     let changed: boolean = false;
     for (const field of this.data.fields) {
