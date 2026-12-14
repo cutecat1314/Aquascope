@@ -26,6 +26,8 @@ export class NativeRawRequest {
 
 @Observed
 export class NativeTrafficItem extends NativeRawRequest {
+  /** Request-actions panels toggle this instead of opening the detail page. */
+  selected: boolean = false;
   private searchIndexCache: string = '';
   private searchIndexReady: boolean = false;
   private metadataCache: string = '';
@@ -119,6 +121,8 @@ export class NativeUiStore {
   private static timer: number = -1;
   private static foreground: boolean = true;
   private static supportRoot: string = '';
+  private static selection: Set<string> = new Set<string>();
+  private static exportCancelRequested: boolean = false;
 
   static initialize(): void {
     AppStorage.setOrCreate<boolean>('nativeUiReady', false);
@@ -150,6 +154,9 @@ export class NativeUiStore {
     AppStorage.setOrCreate<boolean>('nativeUiBottomNavigation', true);
     AppStorage.setOrCreate<boolean>('nativeUiEditorDirty', false);
     AppStorage.setOrCreate<number>('nativeUiDiscardRequested', 0);
+    AppStorage.setOrCreate<number>('nativeUiSelectionCount', 0);
+    AppStorage.setOrCreate<boolean>('nativeUiExporting', false);
+    AppStorage.setOrCreate<number>('nativeUiExportProgress', 0);
   }
 
   static start(supportRoot: string): void {
@@ -158,6 +165,11 @@ export class NativeUiStore {
     NativeUiStore.initialize();
     NativeUiStore.rows.clear();
     NativeUiStore.stack = [];
+    NativeUiStore.selection.clear();
+    AppStorage.set<number>('nativeUiSelectionCount', 0);
+    AppStorage.set<boolean>('nativeUiExporting', false);
+    AppStorage.set<number>('nativeUiExportProgress', 0);
+    NativeUiStore.exportCancelRequested = false;
     NativeUiStore.platformCommand = 0; NativeUiStore.platformBusy = false;
     NativeUiStore.capturePending = false;
     if (!NativeCore.initialize(supportRoot)) {
@@ -322,6 +334,13 @@ export class NativeUiStore {
       }
     }
     NativeUiStore.rows = next;
+    if (NativeUiStore.selection.size > 0) {
+      let pruned: boolean = false;
+      NativeUiStore.selection.forEach((id: string) => {
+        if (!next.has(id)) { NativeUiStore.selection.delete(id); pruned = true; }
+      });
+      if (pruned) AppStorage.set<number>('nativeUiSelectionCount', NativeUiStore.selection.size);
+    }
     // Unchanged rows must not trigger filtering and a full LazyForEach reload
     // on every 500 ms snapshot while a request is streaming or idle.
     if (itemsChanged) AppStorage.set<NativeTrafficItem[]>('nativeUiItems', items);
@@ -341,6 +360,69 @@ export class NativeUiStore {
   static seedRequest(id: string): void {
     if (typeof id !== 'string' || id.length === 0 || id.length > 128) throw new Error('invalid_request_id');
     AppStorage.set<string>('nativeUiSeedId', id);
+  }
+
+  /** Toggle one record in the zip export selection and keep it as the context row. */
+  static toggleSelection(id: string): void {
+    if (typeof id !== 'string' || id.length === 0 || id.length > 128) throw new Error('invalid_request_id');
+    const remove: boolean = NativeUiStore.selection.has(id);
+    if (remove) NativeUiStore.selection.delete(id); else NativeUiStore.selection.add(id);
+    const item = NativeUiStore.rows.get(id);
+    if (item !== undefined) item.selected = !remove;
+    AppStorage.set<number>('nativeUiSelectionCount', NativeUiStore.selection.size);
+    NativeUiStore.seedRequest(id);
+  }
+
+  static clearSelection(): void {
+    NativeUiStore.selection.forEach((id: string) => {
+      const item = NativeUiStore.rows.get(id);
+      if (item !== undefined) item.selected = false;
+    });
+    NativeUiStore.selection.clear();
+    AppStorage.set<number>('nativeUiSelectionCount', 0);
+  }
+
+  static selectedIds(): string[] {
+    const ids: string[] = [];
+    NativeUiStore.selection.forEach((id: string) => ids.push(id));
+    return ids;
+  }
+
+  /** Preselect the request that opened the actions panel so zip export is one tap. */
+  static selectSeedIfEmpty(): void {
+    if (NativeUiStore.selection.size > 0) return;
+    const seed: string = AppStorage.get<string>('nativeUiSeedId') ?? '';
+    if (seed.length === 0 || !NativeUiStore.rows.has(seed)) return;
+    NativeUiStore.toggleSelection(seed);
+  }
+
+  static cancelExportZip(): void { NativeUiStore.exportCancelRequested = true; }
+
+  /** Export the selected records as one zip bundle (HAR plus raw bodies). */
+  static async exportZip(ids: string[]): Promise<boolean> {
+    const platform = NativeUiStore.platform;
+    if (platform === null || platform.exportZip === undefined) throw new Error('export_unavailable');
+    if (ids.length === 0) throw new Error('invalid_request_id');
+    if (AppStorage.get<boolean>('nativeUiExporting') === true) throw new Error('busy');
+    NativeUiStore.exportCancelRequested = false;
+    AppStorage.set<boolean>('nativeUiExporting', true);
+    AppStorage.set<number>('nativeUiExportProgress', 0);
+    try {
+      const saved = await platform.exportZip(ids, (ratio: number): void => {
+        AppStorage.set<number>('nativeUiExportProgress', Math.max(0, Math.min(1, ratio)));
+      }, (): boolean => NativeUiStore.exportCancelRequested);
+      if (saved === null) {
+        NativeUiStore.notify($r('app.string.native_cancelled'));
+        return false;
+      }
+      NativeUiStore.clearSelection();
+      NativeUiStore.notify($r('app.string.native_saved'));
+      return true;
+    } finally {
+      AppStorage.set<boolean>('nativeUiExporting', false);
+      AppStorage.set<number>('nativeUiExportProgress', 0);
+      NativeUiStore.exportCancelRequested = false;
+    }
   }
   /** Store the current request in the native favorite list. */
   static async addFavorite(requestId: string): Promise<boolean> {

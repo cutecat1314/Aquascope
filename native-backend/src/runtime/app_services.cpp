@@ -1,9 +1,13 @@
 #include "app_services.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <utility>
+#include <vector>
 
 #include "../export/exporter.h"
 #include "../codec/compression.h"
@@ -154,6 +158,72 @@ bool LooksBinary(const std::string& data) {
   return false;
 }
 
+// Upper bound for one zip export request. The selection arrives from the UI
+// snapshot, which is itself capped, so this only guards a hand-crafted payload.
+constexpr std::size_t kMaxExportRecords = 4096;
+
+bool ParseRecordIds(const json::Value& args, std::vector<uint64_t>* ids) {
+  const json::Value* found = Get(args, "recordIds");
+  if (found == nullptr || found->IsNull()) {
+    return false;
+  }
+  if (!found->IsArray() || found->array.empty() ||
+      found->array.size() > kMaxExportRecords) {
+    return false;
+  }
+  std::vector<uint64_t> values;
+  values.reserve(found->array.size());
+  for (const json::Value& item : found->array) {
+    if (item.IsNumber()) {
+      const int64_t value = item.AsInt(0);
+      if (value <= 0) {
+        return false;
+      }
+      const uint64_t id = static_cast<uint64_t>(value);
+      if (std::find(values.begin(), values.end(), id) == values.end()) {
+        values.push_back(id);
+      }
+      continue;
+    }
+    // The traffic list carries ids as strings.
+    if (!item.IsString() || item.string_value.empty() ||
+        item.string_value.size() > 20) {
+      return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long parsed =
+        std::strtoull(item.string_value.c_str(), &end, 10);
+    if (errno != 0 || end == nullptr || *end != '\0' || parsed == 0) {
+      return false;
+    }
+    const uint64_t id = static_cast<uint64_t>(parsed);
+    if (std::find(values.begin(), values.end(), id) == values.end()) {
+      values.push_back(id);
+    }
+  }
+  if (values.empty()) {
+    return false;
+  }
+  *ids = std::move(values);
+  return true;
+}
+
+std::string SerializeJob(const exporting::JobSnapshot& snapshot) {
+  json::Value root = json::Value::Object();
+  root.Set("version", json::Value::Integer(1));
+  root.Set("jobId", json::Value::Integer(static_cast<int64_t>(snapshot.job_id)));
+  root.Set("kind", json::Value::String(snapshot.kind));
+  root.Set("state", json::Value::String(exporting::JobStateString(snapshot.state)));
+  root.Set("processed",
+           json::Value::Integer(static_cast<int64_t>(snapshot.processed)));
+  root.Set("total", json::Value::Integer(static_cast<int64_t>(snapshot.total)));
+  root.Set("progress", json::Value::Number(std::to_string(snapshot.progress)));
+  root.Set("resultPath", json::Value::String(snapshot.result_path));
+  root.Set("error", json::Value::String(snapshot.error));
+  return json::Serialize(root);
+}
+
 }  // namespace
 
 AppServices::AppServices(capture::BodyStore* bodies, query::CaptureIndex* index,
@@ -161,7 +231,7 @@ AppServices::AppServices(capture::BodyStore* bodies, query::CaptureIndex* index,
                          capture::FavoriteStore* favorites,
                          tools::ReplayManager* replay, AppServicePorts ports)
     : bodies_(bodies), index_(index), history_(history), favorites_(favorites),
-      replay_(replay), ports_(std::move(ports)) {}
+      replay_(replay), ports_(std::move(ports)), exports_(index, bodies) {}
 
 bool AppServices::ReadRecord(uint64_t record_id,
                              query::RecordSummary* summary,
@@ -540,19 +610,70 @@ DispatchResult AppServices::ExportBodyService(const std::string& payload) {
 }
 
 DispatchResult AppServices::ExportHarService(const std::string& payload) {
-  InteractionGuard guard(ports_);
   json::Value args;
   if (!ParseObject(payload, &args)) {
     return Failure("invalid_detail_arguments");
   }
+  // Job control reuses the export entry point so the method count and the
+  // system_interaction budget stay unchanged.
+  const std::string action = Text(args, "action");
+  if (action == "status" || action == "cancel" || action == "release") {
+    const uint64_t job_id = static_cast<uint64_t>(Number(args, "jobId", 0));
+    if (job_id == 0) {
+      return Failure("invalid_request_id");
+    }
+    if (action == "cancel") {
+      exports_.Cancel(job_id);
+    }
+    if (action == "release") {
+      return Success(exports_.Release(job_id) ? "true" : "false");
+    }
+    exporting::JobSnapshot snapshot;
+    if (!exports_.Snapshot(job_id, &snapshot)) {
+      return Failure("invalid_request_id");
+    }
+    return Success(SerializeJob(snapshot));
+  }
+
   const std::string target = Text(args, "targetPath");
   if (target.empty() || index_ == nullptr) {
     return Failure("invalid_export_target");
   }
+  std::vector<uint64_t> record_ids;
+  const json::Value* ids_value = Get(args, "recordIds");
+  const bool has_selection = ids_value != nullptr && !ids_value->IsNull();
+  const bool selected = ParseRecordIds(args, &record_ids);
+  const std::string format = Text(args, "format");
+  if (has_selection && !selected) {
+    return Failure("invalid_detail_arguments");
+  }
+  if (!format.empty() && format != "zip" && format != "har") {
+    return Failure("invalid_detail_arguments");
+  }
+  if (format == "har" && selected) {
+    return Failure("invalid_detail_arguments");
+  }
+  const bool zipped = format == "zip" || selected;
+  if (zipped) {
+    if (!selected || bodies_ == nullptr) {
+      return Failure("invalid_detail_arguments");
+    }
+    const uint64_t job_id = exports_.Submit(record_ids, target);
+    if (job_id == 0) {
+      return Failure("export_unavailable");
+    }
+    exporting::JobSnapshot snapshot;
+    exports_.Snapshot(job_id, &snapshot);
+    return Success(SerializeJob(snapshot));
+  }
+  // Only the synchronous file write is a system interaction; job control and
+  // job submission return immediately and must not hold that slot.
+  InteractionGuard guard(ports_);
   const exporting::ExportReport report =
       exporting::ExportHar(index_, bodies_, target);
   return Success(report.ok() ? "true" : "false");
 }
+void AppServices::StopExports() { exports_.Stop(); }
 
 DispatchResult AppServices::RunToolService(const std::string& payload) {
   json::Value args;

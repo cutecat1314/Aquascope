@@ -183,6 +183,10 @@ export default class EntryAbility extends UIAbility {
   }
   async saveFile(bytes: Uint8Array, fileName: string): Promise<string | null> { return this.documents().saveFile(bytes, fileName); }
   async exportNativeFile(method: string, payload: string): Promise<string | null> { return this.documents().exportNativeFile(method, payload); }
+  async exportZip(recordIds: string[], progress: (ratio: number) => void,
+                  cancelled: () => boolean): Promise<string | null> {
+    return this.documents().exportZip(recordIds, progress, cancelled);
+  }
   async certificateFile(payload: string): Promise<string | null> { return this.documents().certificateFile(payload); }
   async configurationFile(payload: string): Promise<string | null> { return this.documents().configurationFile(payload); }
   async historyFile(payload: string): Promise<string | null> { return this.documents().historyFile(payload); }
@@ -413,6 +417,10 @@ class EntryNativePorts implements NativeUiPorts {
   }
   async saveImage(bytes: Uint8Array): Promise<boolean> { return (await this.owner.saveFile(bytes, 'qrcode.png')) !== null; }
   async exportFile(method: string, payload: string): Promise<string | null> { return this.owner.exportNativeFile(method, payload); }
+  async exportZip(recordIds: string[], progress: (ratio: number) => void,
+                  cancelled: () => boolean): Promise<string | null> {
+    return this.owner.exportZip(recordIds, progress, cancelled);
+  }
   async certificateFile(payload: string): Promise<string | null> { return this.owner.certificateFile(payload); }
   async configurationFile(payload: string): Promise<string | null> { return this.owner.configurationFile(payload); }
   async openUrl(url: string): Promise<boolean> { return this.owner.launchUrl(url); }

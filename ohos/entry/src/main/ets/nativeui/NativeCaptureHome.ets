@@ -75,6 +75,12 @@ struct NativeTrafficRow {
   build() {
     Column({ space: 7 }) {
       Row({ space: 8 }) {
+        if (this.selectMode) {
+          Stack() {
+            if (this.request.selected) { Circle().width(10).height(10).fill(this.accent) }
+          }.width(20).height(20).borderRadius(10)
+            .border({ width: 1.5, color: this.request.selected ? this.accent : $r('app.color.native_muted') })
+        }
         Text(this.request.method).fontSize(12).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
           .fontColor(this.accent).padding({ left: 8, right: 8, top: 4, bottom: 4 })
           .backgroundColor(this.tint).borderRadius(7).constraintSize({ minWidth: 42 })
@@ -129,7 +135,10 @@ export struct NativeCaptureHome {
   private rowCard: NativeRowCardModifier = new NativeRowCardModifier();
   private source: NativeTrafficSource = new NativeTrafficSource();
 
-  aboutToAppear(): void { this.syncRows(); }
+  aboutToAppear(): void {
+    this.syncRows();
+    if (this.actionsMode()) NativeUiStore.selectSeedIfEmpty();
+  }
 
   /** Push the filtered rows into the lazy source instead of re-running the filter per frame. */
   private syncRows(): void {
@@ -338,7 +347,7 @@ export struct NativeCaptureHome {
             LazyForEach(this.source, (item: NativeTrafficItem) => {
               ListItem() {
                 NativeTrafficRow({ request: item, selectMode: this.actionsMode(),
-                  onSelect: (id: string): void => NativeUiStore.seedRequest(id) })
+                  onSelect: (id: string): void => NativeUiStore.toggleSelection(id) })
               }
             }, (item: NativeTrafficItem) => item.id)
           }

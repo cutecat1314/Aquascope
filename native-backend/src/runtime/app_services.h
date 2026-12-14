@@ -7,6 +7,7 @@
 #include "../capture/body_store.h"
 #include "../capture/favorites.h"
 #include "../capture/materialize.h"
+#include "../export/zip_export.h"
 #include "../query/capture_index.h"
 #include "../tools/replay.h"
 #include "router.h"
@@ -37,6 +38,8 @@ class AppServices {
   DispatchResult Handle(const std::string& method, const std::string& payload);
   void SetStrictPorts(bool strict);
   bool PortsMissing(std::string* missing) const;
+  // Cancels and joins the zip export worker before the stores it reads go away.
+  void StopExports();
 
  private:
   DispatchResult Snapshot();
@@ -71,6 +74,7 @@ class AppServices {
   tools::ReplayManager* replay_ = nullptr;
   AppServicePorts ports_;
   bool strict_ports_ = false;
+  exporting::ZipExportQueue exports_;
 };
 
 }  // namespace aquascope::runtime

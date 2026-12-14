@@ -53,7 +53,7 @@ void RemoveTarget(const std::string& path) {
   std::filesystem::remove(path, error);
 }
 
-json::Value SummaryHar(const query::RecordSummary& summary) {
+json::Value BuildEntry(const query::RecordSummary& summary) {
   json::Value entry = json::Value::Object();
   entry.Set("startedDateTime",
             json::Value::String(FormatIsoUtc(summary.started_ms)));
@@ -118,7 +118,23 @@ json::Value SummaryHar(const query::RecordSummary& summary) {
   return entry;
 }
 
+RedactionConfig HarRedaction() {
+  // Protect headers on the real HAR/history path. Body literals remain an
+  // explicit separate policy because arbitrary encoded traffic cannot be
+  // classified reliably by a header-name heuristic.
+  RedactionConfig redaction;
+  redaction.header_names = {"Authorization", "Cookie", "Set-Cookie",
+                            "Proxy-Authorization", "X-Api-Key"};
+  return redaction;
+}
+
 }  // namespace
+
+json::Value BuildHarEntry(const query::RecordSummary& summary) {
+  return BuildEntry(summary);
+}
+
+RedactionConfig HarRedactionConfig() { return HarRedaction(); }
 
 const char* ExportStatusString(ExportStatus status) {
   switch (status) {
@@ -141,16 +157,10 @@ ExportReport WriteHarRecord(std::FILE* file, const query::RecordSummary& summary
                              capture::BodyStore* store, const CancelToken* cancel,
                              crypto::Sha256* hasher) {
   if(!file||!store)return Failure(ExportStatus::kInvalidArgument,"invalid_arguments");
-  auto entry=SummaryHar(summary);
+  auto entry=BuildHarEntry(summary);
   auto post=json::Value::Object();post.Set("mimeType",json::Value::String("application/octet-stream"));post.Set("text",json::Value::String("_PP_REQUEST_BODY_"));post.Set("encoding",json::Value::String("base64"));entry.Find("request")->Set("postData",post);
   auto* content=entry.Find("response")->Find("content");content->Set("text",json::Value::String("_PP_RESPONSE_BODY_"));content->Set("encoding",json::Value::String("base64"));
-  // Protect headers on the real HAR/history path. Body literals remain an
-  // explicit separate policy because arbitrary encoded traffic cannot be
-  // classified reliably by a header-name heuristic.
-  RedactionConfig redaction;
-  redaction.header_names = {"Authorization", "Cookie", "Set-Cookie",
-                            "Proxy-Authorization", "X-Api-Key"};
-  entry = RedactHarEntry(entry, redaction);
+  entry = RedactHarEntry(entry, HarRedactionConfig());
   const auto serialized=json::Serialize(entry);std::size_t offset=0;ExportReport report;
   auto write=[&](const std::string& bytes){if(ShouldStop(cancel))return false;if(std::fwrite(bytes.data(),1,bytes.size(),file)!=bytes.size())return false;if(hasher!=nullptr)hasher->Update(bytes);report.bytes_written+=bytes.size();return true;};
   for(const auto& part:std::vector<std::pair<std::string,uint64_t>>{{"_PP_REQUEST_BODY_",summary.request_body_id},{"_PP_RESPONSE_BODY_",summary.response_body_id}}){

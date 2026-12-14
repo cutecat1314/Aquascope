@@ -15,6 +15,33 @@ class NativeExportQuery {
   id: string = ''; side: string = 'response'; targetPath: string = '';
 }
 
+/** Selection export: the native side packs the HAR and the raw bodies. */
+class NativeExportZipQuery {
+  targetPath: string = '';
+  format: string = 'zip';
+  recordIds: string[] = [];
+}
+
+class NativeExportJobQuery {
+  action: string = '';
+  jobId: number = 0;
+}
+
+class NativeExportJob {
+  version: number = 1;
+  jobId: number = 0;
+  kind: string = '';
+  state: string = 'running';
+  processed: number = 0;
+  total: number = 0;
+  progress: number = 0;
+  resultPath: string = '';
+  error: string = '';
+}
+
+const EXPORT_JOB_POLL_MS: number = 150;
+const EXPORT_JOB_POLL_LIMIT: number = 2400;
+
 // System document access and private staging, shared by all native file flows.
 export class OhosDocuments {
   /** Types the native media branch accepts; kept in step with MediaMime in editor.cpp. */
@@ -193,6 +220,72 @@ export class OhosDocuments {
     } catch (error) {
       throw new Error((error as Error).message ?? 'file_operation_failed');
     }
+  }
+
+  /**
+   * Selected-record zip export. The native job runs off the dispatch thread,
+   * so this polls JobManager through the same exportHar entry point, forwards
+   * progress and cancels cooperatively before copying the finished bundle to
+   * the user-picked location.
+   */
+  async exportZip(recordIds: string[], progress: (ratio: number) => void,
+                  cancelled: () => boolean): Promise<string | null> {
+    if (recordIds.length === 0) return null;
+    const folder = `${this.context.filesDir}/exports`;
+    if (!this.exists(folder)) fileIo.mkdirSync(folder);
+    const name = 'capture.zip';
+    const path = `${folder}/${Date.now()}-${name}`;
+    let jobId: number = 0;
+    let settled: boolean = false;
+    try {
+      const query = new NativeExportZipQuery();
+      query.targetPath = path;
+      query.recordIds = recordIds;
+      const started = await NativeCore.invokeAsync('exportHar', JSON.stringify(query));
+      if (!started.ok) throw new Error(started.error);
+      jobId = (JSON.parse(started.output) as NativeExportJob).jobId;
+      if (!Number.isSafeInteger(jobId) || jobId <= 0) throw new Error('invalid_argument');
+      for (let attempt: number = 0; attempt < EXPORT_JOB_POLL_LIMIT; attempt++) {
+        if (cancelled()) await this.exportJobAction('cancel', jobId);
+        const status = await NativeCore.invokeAsync('exportHar',
+          JSON.stringify(this.exportJobQuery('status', jobId)));
+        if (!status.ok) throw new Error(status.error);
+        const snapshot = JSON.parse(status.output) as NativeExportJob;
+        progress(snapshot.progress);
+        if (snapshot.state === 'completed') {
+          settled = true;
+          return await this.saveNativePath(path, name);
+        }
+        if (snapshot.state === 'cancelled') { settled = true; return null; }
+        if (snapshot.state === 'failed') {
+          settled = true;
+          throw new Error(snapshot.error.length > 0 ? snapshot.error : 'export_unavailable');
+        }
+        await new Promise<void>((resolve: () => void) => { setTimeout(resolve, EXPORT_JOB_POLL_MS); });
+      }
+      throw new Error('busy');
+    } catch (error) {
+      throw new Error((error as Error).message ?? 'file_operation_failed');
+    } finally {
+      if (jobId > 0) {
+        if (!settled) await this.exportJobAction('cancel', jobId);
+        await this.exportJobAction('release', jobId);
+      }
+      this.removeStaged(path);
+    }
+  }
+
+  private exportJobQuery(action: string, jobId: number): NativeExportJobQuery {
+    const query = new NativeExportJobQuery();
+    query.action = action;
+    query.jobId = jobId;
+    return query;
+  }
+
+  private async exportJobAction(action: string, jobId: number): Promise<void> {
+    try {
+      await NativeCore.invokeAsync('exportHar', JSON.stringify(this.exportJobQuery(action, jobId)));
+    } catch (_) {}
   }
 
   async certificateFile(payload: string): Promise<string | null> {

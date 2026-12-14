@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -164,6 +165,44 @@ void TestServices() {
   result = dispatch("exportHar", "{\"targetPath\":\"" + har_path + "\"}");
   Check(result.ok && result.output == "true" && std::filesystem::exists(har_path),
         "ui exportHar writes");
+
+  const std::string zip_path = (std::filesystem::path(root) / "selected.zip").generic_string();
+  result = dispatch("exportHar", "{\"targetPath\":\"" + zip_path +
+                                     "\",\"format\":\"zip\",\"recordIds\":[1]}");
+  Check(result.ok && result.output.find("\"jobId\"") != std::string::npos,
+        "ui exportHar starts a selected zip job");
+  aquascope::json::Value started;
+  Check(aquascope::json::Parse(result.output, &started).ok,
+        "ui exportHar job snapshot parses");
+  const auto* started_id = started.Find("jobId");
+  const uint64_t job_id =
+      started_id != nullptr ? static_cast<uint64_t>(started_id->AsInt(0)) : 0;
+  Check(job_id > 0, "ui exportHar job id");
+  std::string state;
+  for (int attempt = 0; attempt < 400; ++attempt) {
+    result = dispatch("exportHar", "{\"action\":\"status\",\"jobId\":" +
+                                       std::to_string(job_id) + "}");
+    aquascope::json::Value snapshot;
+    if (!result.ok || !aquascope::json::Parse(result.output, &snapshot).ok) break;
+    const auto* found_state = snapshot.Find("state");
+    state = found_state != nullptr ? found_state->AsString("") : "";
+    if (state != "running") break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  Check(state == "completed", "ui exportHar selected zip completes");
+  Check(std::filesystem::exists(zip_path),
+        "ui exportHar selected zip file exists");
+  result = dispatch("exportHar", "{\"action\":\"release\",\"jobId\":" +
+                                     std::to_string(job_id) + "}");
+  Check(result.ok && result.output == "true", "ui exportHar job releases");
+  result = dispatch("exportHar", "{\"action\":\"status\",\"jobId\":" +
+                                     std::to_string(job_id) + "}");
+  Check(!result.ok && result.error == "invalid_request_id",
+        "released job is gone");
+  result = dispatch("exportHar", "{\"targetPath\":\"" + zip_path +
+                                     "\",\"format\":\"zip\"}");
+  Check(!result.ok && result.error == "invalid_detail_arguments",
+        "zip export requires a selection");
 
   result = dispatch("copyText", "hello");
   Check(result.ok && copied == "hello", "ui copyText");

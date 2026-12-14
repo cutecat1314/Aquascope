@@ -197,6 +197,22 @@
       "value": "导出 HAR"
     },
     {
+      "name": "native_export_zip",
+      "value": "导出 ZIP"
+    },
+    {
+      "name": "native_export_zip_hint",
+      "value": "ZIP 包含 capture.har 与每条记录的原始正文文件。"
+    },
+    {
+      "name": "native_export_progress",
+      "value": "%d%%"
+    },
+    {
+      "name": "native_export_selected",
+      "value": "已选 %d 条"
+    },
+    {
       "name": "native_rule_block",
       "value": "请求屏蔽"
     },

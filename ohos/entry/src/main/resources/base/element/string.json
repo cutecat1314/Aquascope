@@ -197,6 +197,22 @@
       "value": "Export HAR"
     },
     {
+      "name": "native_export_zip",
+      "value": "Export ZIP"
+    },
+    {
+      "name": "native_export_zip_hint",
+      "value": "The zip contains capture.har and one raw body file per record."
+    },
+    {
+      "name": "native_export_progress",
+      "value": "%d%%"
+    },
+    {
+      "name": "native_export_selected",
+      "value": "%d selected"
+    },
+    {
       "name": "native_rule_block",
       "value": "Block requests"
     },

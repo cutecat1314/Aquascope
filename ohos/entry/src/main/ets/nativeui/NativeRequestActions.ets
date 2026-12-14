@@ -13,6 +13,9 @@ export struct NativeRequestActionsCard {
   @StorageLink('nativeUiItems') items: NativeTrafficItem[] = [];
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
   @StorageLink('nativeUiTint') tint: string = '#1A4A6CF7';
+  @StorageLink('nativeUiSelectionCount') selectionCount: number = 0;
+  @StorageLink('nativeUiExporting') exportingZip: boolean = false;
+  @StorageLink('nativeUiExportProgress') exportProgress: number = 0;
   @State busy: boolean = false;
   @State error: string = '';
   private active: boolean = false;
@@ -52,6 +55,17 @@ export struct NativeRequestActionsCard {
     }
   }
 
+  /** Packs every selected record into one zip with a progress and cancel row. */
+  private exportSelected(): void {
+    if (this.busy || this.exportingZip) return;
+    const ids: string[] = NativeUiStore.selectedIds();
+    if (ids.length === 0) return;
+    this.error = '';
+    NativeUiStore.exportZip(ids).catch((error: Error) => {
+      if (this.active) this.error = error.message;
+    });
+  }
+
   @Builder
   action(label: ResourceStr, run: () => void) {
     Button(label).fontSize(13).constraintSize({ minHeight: 44 }).borderRadius(22)
@@ -86,6 +100,31 @@ export struct NativeRequestActionsCard {
           this.action($r('app.string.native_copy_url'), () => NativeUiStore.perform('copyUrl', this.seedId))
           this.action($r('app.string.native_favorite_add'), () => { this.favorite(); })
         }.width('100%')
+        if (this.selectionCount > 0) {
+          Text($r('app.string.native_export_selected', this.selectionCount)).fontSize(12)
+            .fontColor($r('app.color.native_muted')).width('100%')
+        }
+        Button($r('app.string.native_export_zip')).fontSize(13).constraintSize({ minHeight: 44 }).borderRadius(22)
+          .padding({ left: 14, right: 14 }).width('100%')
+          .backgroundColor($r('app.color.native_track'))
+          .fontColor($r('app.color.native_text'))
+          .enabled(!this.busy && !this.exportingZip && this.selectionCount > 0)
+          .onClick(() => this.exportSelected())
+        if (this.exportingZip) {
+          Row({ space: 10 }) {
+            Progress({ value: Math.round(this.exportProgress * 100), total: 100,
+              type: ProgressType.Linear }).layoutWeight(1).color(this.accent)
+            Text($r('app.string.native_export_progress', Math.round(this.exportProgress * 100)))
+              .fontSize(12).fontColor($r('app.color.native_muted'))
+            Button($r('app.string.native_cancel')).fontSize(12).constraintSize({ minHeight: 36 })
+              .borderRadius(18).padding({ left: 12, right: 12 })
+              .backgroundColor($r('app.color.native_track'))
+              .fontColor($r('app.color.native_text'))
+              .onClick(() => NativeUiStore.cancelExportZip())
+          }.width('100%')
+          Text($r('app.string.native_export_zip_hint')).fontSize(11).maxLines(2)
+            .fontColor($r('app.color.native_muted')).width('100%')
+        }
         if (this.busy) { LoadingProgress().width(20).height(20) }
         if (this.error.length > 0) {
           Text(NativeUiErrors.resolve(this.error)).fontSize(12).fontColor($r('app.color.native_error')).maxLines(3).width('100%')

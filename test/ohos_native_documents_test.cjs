@@ -11,7 +11,7 @@ function setup(t) {
   fs.mkdirSync(path.join(root,'exports'));
   fs.mkdirSync(path.join(root,'module'));
   const f = fixture(), calls=[];
-  let selection=[], destination=[], failure='', options;
+  let selection=[], destination=[], failure='', options, jobCancelled=false;
   f.stubs['@kit.AbilityKit']={UIAbility:class {}};
   f.stubs['@kit.ArkUI']={}; f.stubs['@kit.NetworkKit']={}; f.stubs['@ohos.pasteboard']={};
   f.stubs['@kit.ArkTS']={util:{TextEncoder:class { encodeInto(text){return new TextEncoder().encode(text);} }}};
@@ -21,6 +21,14 @@ function setup(t) {
   f.stubs['../backend/native/NativeCore']={NativeCore:{async invokeAsync(method,payload) {
     const q=JSON.parse(payload); calls.push(q);
     if (failure) return {ok:false,error:failure};
+    if(method==='exportHar'&&q.action==='cancel') { jobCancelled=true; return {ok:true,output:'true'}; }
+    if(method==='exportHar'&&q.action==='release') return {ok:true,output:'true'};
+    if(method==='exportHar'&&q.action==='status') return {ok:true,output:JSON.stringify({version:1,jobId:q.jobId,kind:'zip',
+      state:jobCancelled?'cancelled':'completed',processed:2,total:2,progress:jobCancelled?0:1,resultPath:'',error:''})};
+    if(method==='exportHar'&&q.format==='zip') {
+      fs.writeFileSync(q.targetPath,Buffer.from([80,75,3,4]));
+      return {ok:true,output:JSON.stringify({version:1,jobId:9,kind:'zip',state:'running',processed:0,total:2,progress:0,resultPath:'',error:''})};
+    }
     if(method==='exportBody'||method==='exportHar') {
       fs.writeFileSync(q.targetPath,Buffer.from([48,0,255,128]));return {ok:true,output:''};
     }
@@ -57,7 +65,8 @@ function setup(t) {
   const config=(feature,action)=>ability.configurationFile(JSON.stringify({feature,action,fields:[]}));
   const history=action=>ability.historyFile(JSON.stringify({feature:'history',action,token:'a'.repeat(64)}));
   const body=method=>ability.exportNativeFile(method,JSON.stringify({id:'request-1',side:'response'}));
-  return {root,calls,run,config,history,body,io,options:()=>options,select:value=>selection=value,save:value=>destination=value,fail:value=>failure=value};
+  const zip=(ids,progress,cancelled)=>ability.exportZip(ids,progress,cancelled);
+  return {root,calls,run,config,history,body,zip,io,options:()=>options,select:value=>selection=value,save:value=>destination=value,fail:value=>failure=value};
 }
 test('certificate exports preserve binary bytes and delete temporary private files',async t=>{
   const f=setup(t), destination=f.root+'/saved.crt';f.save([destination]);
@@ -113,6 +122,30 @@ test('HAR selection size limit is checked before copying oversized source data',
   const f=setup(t),source=f.root+'/large.har';const fd=fs.openSync(source,'w');fs.ftruncateSync(fd,67108865);fs.closeSync(fd);f.select([source]);
   await assert.rejects(f.history('history_import'),/selected_file_too_large/);assert.equal(f.calls.length,0);
   assert.deepEqual(fs.readdirSync(f.root+'/imports'),[]);
+});
+
+test('selected records export as one zip bundle and poll the native job to completion',async t=>{
+  const f=setup(t),destination=f.root+'/saved.zip';f.save([destination]);
+  const ratios=[];
+  const uri=await f.zip(['1','2'],ratio=>ratios.push(ratio),()=>false);
+  assert.equal(uri,destination);
+  assert.deepEqual(f.options().newFileNames,['capture.zip']);
+  const start=f.calls.find(call=>call.format==='zip');
+  assert.deepEqual(start.recordIds,['1','2']);
+  assert.ok(start.targetPath.startsWith(f.root+'/module/exports/'));
+  assert.ok(start.targetPath.endsWith('-capture.zip'));
+  assert.ok(ratios.includes(1));
+  assert.deepEqual(f.calls.filter(call=>call.action).map(call=>call.action),['status','release']);
+  assert.equal(fs.existsSync(start.targetPath),false);
+  assert.deepEqual(fs.readdirSync(f.root+'/module/exports'),[]);
+});
+test('cancelling a zip export reports no save and removes the staged bundle',async t=>{
+  const f=setup(t),destination=f.root+'/saved.zip';f.save([destination]);
+  assert.equal(await f.zip(['1'],()=>{},()=>true),null);
+  assert.deepEqual(f.calls.filter(call=>call.action).map(call=>call.action),['cancel','status','release']);
+  assert.equal(f.calls.length,4);
+  assert.equal(fs.existsSync(f.calls[0].targetPath),false);
+  assert.deepEqual(fs.readdirSync(f.root+'/module/exports'),[]);
 });
 
 test('body and live capture exports keep their URI result and module staging through the shared document service',async t=>{

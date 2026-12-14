@@ -1,13 +1,17 @@
 #include "body_store.h"
+#include "capture_index.h"
 #include "job.h"
 #include "redaction.h"
 #include "zip.h"
+#include "zip_export.h"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -230,6 +234,118 @@ void TestRedaction() {
         "certificate export does not redact");
 }
 
+void AddRecord(aquascope::capture::BodyStore* store,
+               aquascope::query::CaptureIndex* index, uint64_t record_id,
+               const std::string& request_body,
+               const std::string& response_body,
+               const std::string& url = "") {
+  aquascope::query::RecordSummary summary;
+  summary.record_id = record_id;
+  summary.method = "POST";
+  summary.url = url.empty()
+                    ? "https://example.test/record/" + std::to_string(record_id)
+                    : url;
+  summary.status = 200;
+  summary.protocol = "HTTP/1.1";
+  summary.started_ms = 1700000000000 + static_cast<int64_t>(record_id);
+  store->Create(record_id, 0, 0, &summary.request_body_id);
+  store->Create(record_id, 1, 0, &summary.response_body_id);
+  store->Append(summary.request_body_id,
+                reinterpret_cast<const uint8_t*>(request_body.data()),
+                request_body.size(), true);
+  store->Flush(summary.request_body_id);
+  store->Append(summary.response_body_id,
+                reinterpret_cast<const uint8_t*>(response_body.data()),
+                response_body.size(), true);
+  store->Flush(summary.response_body_id);
+  summary.request_bytes = request_body.size();
+  summary.response_bytes = response_body.size();
+  summary.request_headers = {{"Authorization", "Bearer zip-secret"},
+                             {"X-Keep", "visible"}};
+  index->Add(summary);
+}
+
+void TestHarZipBundle() {
+  ResetRoot();
+  aquascope::capture::BodyStore store(g_root + "/bodies", 1024 * 1024);
+  aquascope::query::CaptureIndex index(&store);
+  AddRecord(&store, &index, 7, "zip-request-payload", "zip-response-payload",
+            "https://zip-user:zip-pass@example.test/api");
+
+  const std::string target = g_root + "/selected.zip";
+  uint64_t last_total = 0;
+  uint64_t last_processed = 0;
+  const auto report = aquascope::exporting::ExportHarZip(
+      &index, &store, {7}, target, nullptr,
+      [&](uint64_t processed, uint64_t total) {
+        last_processed = processed;
+        last_total = total;
+      });
+  Check(report.ok(), "selected zip export succeeds");
+  Check(last_total == 2 && last_processed == 2,
+        "zip progress reports both record steps");
+
+  const std::string bundle = ReadFile(target);
+  const auto names = ZipNames(bundle);
+  Check(names.size() == 4, "zip bundle entry count");
+  Check(names[0] == "bodies/7-request.bin" &&
+            names[1] == "bodies/7-response.bin" &&
+            names[2] == "capture.har" && names[3] == "manifest.json",
+        "zip bundle entry names");
+  Check(bundle.find("zip-secret") == std::string::npos,
+        "zip HAR redacts authorization");
+  Check(bundle.find("zip-user:zip-pass") == std::string::npos,
+        "zip HAR redacts URL userinfo");
+  Check(bundle.find("\"_aquascopeBodyFile\":\"bodies/7-response.bin\"") !=
+            std::string::npos,
+        "zip HAR references the stored response body");
+  Check(bundle.find("zip-response-payload") != std::string::npos,
+        "zip stores the raw response body");
+  Check(bundle.find("\"har\":\"capture.har\"") != std::string::npos,
+        "zip manifest points at the HAR");
+
+  const std::string missing = g_root + "/missing.zip";
+  Check(!aquascope::exporting::ExportHarZip(&index, &store, {999}, missing).ok(),
+        "unknown record fails the zip export");
+  Check(!std::filesystem::exists(missing),
+        "failed zip export removes the partial file");
+  Check(!aquascope::exporting::ExportHarZip(&index, &store, {}, missing).ok(),
+        "empty selection fails the zip export");
+}
+
+void TestZipQueueLifecycle() {
+  ResetRoot();
+  aquascope::capture::BodyStore store(g_root + "/queue-bodies", 1024 * 1024);
+  aquascope::query::CaptureIndex index(&store);
+  AddRecord(&store, &index, 1, "queued-request", "queued-response");
+  AddRecord(&store, &index, 2, "second-request", "second-response");
+
+  aquascope::exporting::ZipExportQueue queue(&index, &store);
+  Check(queue.Submit({}, g_root + "/ignored.zip") == 0,
+        "queue rejects an empty selection");
+  const std::string target = g_root + "/queued.zip";
+  const uint64_t job_id = queue.Submit({1, 2}, target);
+  Check(job_id != 0, "queue accepts a selection");
+
+  aquascope::exporting::JobSnapshot snapshot;
+  Check(queue.Snapshot(job_id, &snapshot), "queued job is visible");
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (snapshot.state == aquascope::exporting::JobState::kRunning &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    queue.Snapshot(job_id, &snapshot);
+  }
+  Check(snapshot.state == aquascope::exporting::JobState::kCompleted,
+        "queued job completes");
+  Check(snapshot.progress >= 1.0, "queued job reaches full progress");
+  Check(snapshot.result_path == target && std::filesystem::exists(target),
+        "queued job reports its file");
+  Check(queue.Release(job_id), "finished job releases");
+  Check(!queue.Snapshot(job_id, &snapshot), "released job is gone");
+  queue.Stop();
+}
+
 void TestExportFormats() {
   ResetRoot();
   const std::string path = g_root + "/formats.zip";
@@ -265,6 +381,8 @@ int main() {
   TestZipFormats();
   TestZipCancelCleansUp();
   TestExportFormats();
+  TestHarZipBundle();
+  TestZipQueueLifecycle();
   TestJobLifecycle();
   TestRedaction();
   std::error_code error;

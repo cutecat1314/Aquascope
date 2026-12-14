@@ -677,6 +677,7 @@ void NativeBackend::Stop() {
   }
   detached.reset();
   platform_changed_.notify_all();
+  if (services_) services_->StopExports();
   engine_.pauses().StopCapture();
   mcp_.Stop();
   capture_.Stop();

@@ -59,6 +59,9 @@ add_library(aquascope_core STATIC
   src/query/capture_index.cpp
   src/export/exporter.cpp
   src/export/redaction.cpp
+  src/export/zip.cpp
+  src/export/job.cpp
+  src/export/zip_export.cpp
   src/binding/async_job.cpp
   src/binding/event_bridge.cpp
   src/binding/environment_lifetime.cpp
@@ -256,14 +259,12 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/http1)
   add_test(NAME SEARCH.core COMMAND aquascope_test_search)
 
-  add_executable(aquascope_test_export_service tests/test_export_service.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/export/zip.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/export/redaction.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/export/job.cpp)
+  add_executable(aquascope_test_export_service tests/test_export_service.cpp)
   target_link_libraries(aquascope_test_export_service PRIVATE aquascope_core)
   target_include_directories(aquascope_test_export_service PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/export
     ${CMAKE_CURRENT_SOURCE_DIR}/src/capture
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/query
     ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
   add_test(NAME EXPORT.service COMMAND aquascope_test_export_service)
 
@@ -593,8 +594,7 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
   find_path(PERF3_ZSTD_INCLUDE zstd.h REQUIRED)
   find_path(PERF3_BROTLI_INCLUDE brotli/encode.h REQUIRED)
   find_library(PERF3_BROTLIENC_LIBRARY NAMES brotlienc REQUIRED)
-  add_executable(aquascope_test_perf_p3 tests/test_perf_p3.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/export/zip.cpp)
+  add_executable(aquascope_test_perf_p3 tests/test_perf_p3.cpp)
   target_link_libraries(aquascope_test_perf_p3 PRIVATE aquascope_core
     ZLIB::ZLIB ${PERF3_BROTLIENC_LIBRARY})
   target_include_directories(aquascope_test_perf_p3 PRIVATE

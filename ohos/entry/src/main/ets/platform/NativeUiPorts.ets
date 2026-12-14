@@ -12,6 +12,9 @@ export interface NativeUiPorts {
   copyText(text: string): Promise<boolean>;
   saveImage(bytes: Uint8Array): Promise<boolean>;
   exportFile(method: string, payload: string): Promise<string | null>;
+  /** Selected-record zip export with progress and cooperative cancel. */
+  exportZip?(recordIds: string[], progress: (ratio: number) => void,
+             cancelled: () => boolean): Promise<string | null>;
   certificateFile?(payload: string): Promise<string | null>;
   configurationFile?(payload: string): Promise<string | null>;
   openUrl?(url: string): Promise<boolean>;
