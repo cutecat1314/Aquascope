@@ -1413,3 +1413,46 @@ Release sha256=bf23e1f69d89240dca26246ff69ed98350c5754138f5d05ed30e73eeeb1c1f3b
 ## 4. 边界
 
 未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`。本轮新增 `docs/ohos-rule-semantics-p2.md` 与 `docs/README.md` 索引一行，其余为审查记录。
+
+---
+
+# R11 档 B3 评估记录：稳定 rule id（2026-12-14，仅方案，未实施）
+
+依据 `PLAN_ROUND11.md` 档 B3 的“只出方案不动实现”。本轮**未改代码、未改契约文件、未改存储格式、未新增 MCP 工具**；未触碰 `contracts/`、`native-backend/`、ArkTS 源码与对应测试文件（另一同事正在做 zip 导出接线）。完整方案、代码行号与迁移/回滚步骤见 [docs/ohos-rule-identity-b3.md](docs/ohos-rule-identity-b3.md)。
+
+## 1. 基线
+
+- `git fetch` 后 `3bdc24b` 可取；`master`、`origin/master`、`HEAD` 三者一致，即基线为 `3bdc24b`。备选基线 `ab987ab` 在本仓库不可解析（shallow 克隆，`git cat-file -t` 报 `Not a valid object name`），**无法给出与它的差异**。
+- 与 `PLAN_ROUND11.md` §四自述不一致：本检出 `contracts/errors.json` 为 **106**（非 109），且 `platform_state_unconfirmed` / `platform_operation_busy` / `runtime_closed` 在 `contracts/` 与 `NativeUiErrors.ets` 中均不存在，即 **A1 改动不在此基线**。引用 R11 数字以本文实测为准。
+
+## 2. 结论
+
+| 项 | 结论 | 关键证据 |
+| --- | --- | --- |
+| 是否做稳定 id | **建议做，有条件且分期**；排在 P0（UI 版本校验）之后，与 B1/B2 串行 | 收益边界见下格 |
+| `id` 的真实收益 | 只覆盖：不带 `expected_revision` 的客户端、UI 编辑器（无版本校验）、外部恢复导致的重排与 revision ABA、未来多写者 | `SKILL.md:80`；`editor.cpp:252-258`；`docs/ohos-rule-semantics-p2.md` §2.2 |
+| 已正确带 `expected_revision` 的客户端 | **`id` 的安全增量接近 0**：同进程内 revision 匹配即意味着没有提交发生，旧 `index` 仍指向同一对象 | `native_backend.cpp:820-823`、`856-860`；`dispatcher.cpp:1531-1540` |
+| 原命题校正 | “跨进程并发互写”在当前实现下不成立：`LeaseSet` 独占 8 组锁使第二实例初始化直接失败；VPN 扩展是独立进程但不写规则存储 | `native_backend.cpp:49-73`；`write_coordinator.cpp:200-263`；`module.json5:44-50`；`VpnState.ets:15-16` |
+| `id` 不能替代什么 | 不能替代 revision（同一目标被整条替换时仍丢更新）；不能替代租约（多实例互斥） | `rule_crud.cpp:84-104`（UI 保存整条替换） |
+| 不做 | 删除 `index`、per-rule revision、`id` 进 sidecar 命名、`id` 作为排序键 | `rewrite.cpp:438-461`（数组顺序即优先级） |
+
+## 3. 方案要点
+
+- **生成与持久化**：`<prefix>_<32 hex>`（`blk`/`bkp`/`map`/`rwt`/`scr`），`RAND_bytes` 128 bit，不用时间戳/计数器；写入现有 5 个规则文档条目的可选 `id` 字段，**不新增存储路径**（22 条不变）。5 个文件在契约里是 `unknown_field_policy: preserve`，生产加载原样解析、提交只改 sidecar 引用字段，所以旧构建会保留 `id`。
+- **迁移**：`LoadRules` 之后、`engine_.Apply` 之前做一次性回填；有改动才提交，走 `CommitDocuments` 单事务（一次 `version+1`）；幂等，二次启动零写入；失败降级为“无 id、按 index”，不阻断启动。
+- **回滚**：首选装回旧包（`id` 被当作未知字段保留）；事务层有 `.bak` + journal 与 `RecoverTransactions`；离线清理脚本可选且不进契约；无不可逆点。
+- **MCP 影响**：24 个规则工具中 13 个输入 schema 变化（6 `update_*`、2 detail 的 `required [index]` → anyOf `[id]`/`[index]`；5 `remove_*` 的 anyOf 变三项），工具总数不变；`expected_revision` 语义保持不变，二者正交不可互替；结果补 `id`；新增 `rule_not_found`（`retriable:false`），须进 baseline 才会出现在 `errors.json`（106 → 107）。
+- **并存策略**：P1 只输出 `id`、P2 双轨寻址、P3 把 `index` 文档化为“位置快照”但不删除；同时给 `id` 与冲突 `index` → `invalid_argument`。
+- **UI 侧**：`NativeRulePage` 把 `item.id` 当不透明字符串回传，native 解析即可，**ArkTS 零改动**；但 `RuleCrud::Update` 整条替换，必须强制保留原 `id`，否则每次保存都换 id。
+- **分期**：P0 UI 版本校验（S）→ P1 id 可观测（M，**不可单独发布**）→ P2 双轨寻址（M）→ P3 文档降级（S）。
+- **前置条件**：契约变更批准；与 B1 串行（同改 `surface.cpp`/`native_backend.cpp`/`test_mcp_http.cpp`）；Windows runner 全量门禁；可安装设备做 UI 走查；迁移/回滚演练；确定 `rule_not_found` 是否入稳定契约。
+
+## 4. 判据与未达成项（诚实）
+
+- 已执行并通过：`python3 tool/contract_extract.py --check`、`python3 tool/storage_inventory.py --check` 均退出 0；契约计数 23/42/13/43、22 条存储路径、106 个错误码未变。
+- `python3 tool/audit_coverage.py` 本沙箱输出 `blocking:1`、`integration_errors:["production_regression_evidence_missing"]`（缺 `build/native-host/regression.xml`），不是本轮引入的回归，也**不能**据此声称审计通过。
+- 本沙箱无 `pwsh`/`cmake`/`g++`/`powershell`、无 DevEco SDK、无设备，因此未跑 CTest/Node 全量、未构建 Debug/Release HAP、未做设备与多实例验证。方案中“实现后会怎样”的判断均为代码路径推断；“旧构建保留未知字段”这一回滚前提也需要一次实测（旧包 + 新数据）才算证据。
+
+## 5. 边界
+
+未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`。本轮新增 `docs/ohos-rule-identity-b3.md` 与 `docs/README.md` 索引一行，`review.md` 仅追加本节，其余文件未改动。
