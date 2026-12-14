@@ -2341,8 +2341,16 @@
       "value": "QR input limit exceeded"
     },
     {
+      "name": "native_error_remote_source_insecure",
+      "value": "Remote script URL must be https"
+    },
+    {
       "name": "native_error_remote_source_limit",
       "value": "Remote source limit exceeded"
+    },
+    {
+      "name": "native_error_remote_source_unavailable",
+      "value": "Remote script could not be downloaded; retry later"
     },
     {
       "name": "native_error_replay_expired",

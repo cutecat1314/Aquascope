@@ -349,6 +349,9 @@ bool RuleToolSchema(const std::string& name, json::Value* properties,
     properties->Set("script", SchemaString());
     properties->Set("remote_url", SchemaString());
     properties->Set("remoteUrl", SchemaString());
+    // Explicit re-pull of remote_url, bypassing the cache lifetime. The pull
+    // itself is https-only, public-only, capped and non-fatal on failure.
+    properties->Set("refresh", SchemaBool());
     properties->Set("enabled", SchemaBool());
     if (create) required->push_back("urls");
   }

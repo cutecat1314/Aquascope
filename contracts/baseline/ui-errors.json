@@ -291,8 +291,16 @@
       "retriable": false
     },
     {
+      "code": "remote_source_insecure",
+      "retriable": false
+    },
+    {
       "code": "remote_source_limit",
       "retriable": false
+    },
+    {
+      "code": "remote_source_unavailable",
+      "retriable": true
     },
     {
       "code": "replay_expired",

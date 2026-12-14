@@ -279,6 +279,11 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
   mcp_context_.favorites = &favorites_;
   mcp_context_.replay = &replay_;
   mcp_context_.rules = &mcp_rules_;
+  // Remote rule scripts are pulled through the same public-only http client as
+  // script fetch(), capped and non-fatal: a failed pull is reported on the
+  // rule and never fails the rule write.
+  mcp_rules_.SetRemoteFetcher(
+      [this](const std::string& url) { return FetchRemoteScript(url); });
   mcp_context_.app = services_.get();
   mcp_context_.ca_directory = ca_directory_;
   mcp_context_.ca_pem = upstream_ca_pem_;
@@ -1038,6 +1043,39 @@ mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
   }
   return protect_result(result);
 }
+script::RemoteFetchOutcome NativeBackend::FetchRemoteScript(
+    const std::string& url) {
+  script::RemoteFetchOutcome outcome;
+  if (!script::IsFetchableRemoteScriptUrl(url)) {
+    outcome.error = "remote_source_insecure";
+    return outcome;
+  }
+  tools::HttpSpec spec;
+  spec.url = url;
+  spec.timeout_ms = script::kRemoteScriptTimeoutMs;
+  // Rule scripts are shared artifacts: never let a URL probe loopback, private
+  // ranges or cloud metadata, and never follow a redirect out of https.
+  spec.scope = tools::OutboundScope::kPublicOnly;
+  spec.max_body_bytes = script::kMaxRemoteScriptBytes;
+  spec.follow_redirects = false;
+  spec.ca_directory = ca_directory_;
+  spec.ca_pem = upstream_ca_pem_;
+  const tools::HttpOutcome result = tools::ExecuteHttp(spec);
+  if (!result.ok || result.status < 200 || result.status > 299) {
+    // Keep one stable token: transport details would leak target internals into
+    // a rule document and the UI error map has no per-transport message.
+    outcome.error = "remote_source_unavailable";
+    return outcome;
+  }
+  if (result.body.size() > script::kMaxRemoteScriptBytes) {
+    outcome.error = "remote_source_limit";
+    return outcome;
+  }
+  outcome.ok = true;
+  outcome.content = result.body;
+  return outcome;
+}
+
 void NativeBackend::SavePreferences() {
   if (closed_.load()) throw std::runtime_error("runtime_closed");
   const std::string serialized = json::Serialize(preferences_);

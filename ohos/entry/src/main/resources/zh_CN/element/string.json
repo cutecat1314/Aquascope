@@ -2341,8 +2341,16 @@
       "value": "二维码输入超出上限"
     },
     {
+      "name": "native_error_remote_source_insecure",
+      "value": "远程脚本地址必须是 https"
+    },
+    {
       "name": "native_error_remote_source_limit",
       "value": "远程来源超出上限"
+    },
+    {
+      "name": "native_error_remote_source_unavailable",
+      "value": "远程脚本下载失败，请稍后重试"
     },
     {
       "name": "native_error_replay_expired",

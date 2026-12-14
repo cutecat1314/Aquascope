@@ -15,7 +15,7 @@
     },
     {
       "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "658559d0eb481e351f4318929d57369322eb62bdffb829d622312bae61400fae"
+      "sha256": "892503245cd41df0c29e86130b753cd901628e9112b432a809525d4456600e47"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -27,10 +27,10 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "b7d00570fd4fcc12e43ba1fda8439d0515c662ae80a6dd5165495dec4e2399da"
+      "sha256": "1592c4deed5044075a98b4665001c26bb403274c0b87184862310e4ec9b0ddb9"
     }
   ],
-  "count": 108,
+  "count": 110,
   "errors": [
     {
       "code": "abi_retired",
@@ -368,8 +368,18 @@
       "source": "compatibility-contract"
     },
     {
+      "code": "remote_source_insecure",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "remote_source_limit",
       "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "remote_source_unavailable",
+      "retriable": true,
       "source": "compatibility-contract"
     },
     {

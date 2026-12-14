@@ -10,6 +10,7 @@
 
 #include "../interceptors/report.h"
 #include "../mcp/http_server.h"
+#include "../script/remote_loader.h"
 #include "../storage/transaction_store.h"
 #include "../tls/cert_authority.h"
 #include "app_services.h"
@@ -33,6 +34,10 @@ class NativeBackend {
   std::string Editor(const std::string& payload);
   std::string Config();
   bool CommitDocuments(const json::Value& documents, std::string* error);
+  // Public-only, https-only transport used by both the MCP rule tools and the
+  // UI script editor for `remote_url`. It never probes loopback or private
+  // ranges and is capped by the remote-script limits.
+  script::RemoteFetchOutcome FetchRemoteScript(const std::string& url);
   uint16_t port() const { return capture_.port(); }
   uint16_t mcp_port() const { return mcp_.port(); }
   uint64_t applied_version() const { return version_; }

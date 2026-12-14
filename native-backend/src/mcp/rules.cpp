@@ -1,6 +1,7 @@
 #include "rules.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -221,6 +222,7 @@ bool ValidateRuleArguments(const std::string& operation,
     }
   }
   if (kind == "script" && (create || update)) {
+    CheckBool(args, "refresh", &valid);
     if (const auto* urls = Get(args, "urls"); urls != nullptr) {
       if (urls->IsString()) {
         if (urls->string_value.empty()) valid = false;
@@ -293,6 +295,26 @@ bool Boolean(const json::Value& value, const std::string& key,
   const json::Value* found = Get(value, key);
   return found != nullptr && found->IsBool() ? found->AsBool(fallback)
                                              : fallback;
+}
+
+// Script create/update results describe what the remote pull actually did, so
+// a client can tell a fetched body from a cache hit or a fetch failure without
+// re-reading the rule.
+void AddRemoteReport(json::Value* root, const json::Value& item) {
+  if (root == nullptr) return;
+  const std::string url = Text(item, "remoteUrl");
+  if (url.empty()) return;
+  json::Value remote = json::Value::Object();
+  remote.Set("url", json::Value::String(url));
+  if (const int64_t fetched_at = Number(item, "remoteFetchedAt", 0);
+      fetched_at > 0) {
+    remote.Set("fetchedAt", json::Value::Integer(fetched_at));
+    remote.Set("sha256", json::Value::String(Text(item, "remoteSha256")));
+    remote.Set("bytes", json::Value::Integer(Number(item, "remoteBytes", 0)));
+  }
+  const std::string error = Text(item, "remoteError");
+  if (!error.empty()) remote.Set("error", json::Value::String(error));
+  root->Set("remote", remote);
 }
 
 json::Value StringArray(const json::Value& args) {
@@ -594,6 +616,12 @@ json::Value RuleSummary(const json::Value& item, const std::string& kind) {
     const json::Value* urls = Get(item, "urls");
     summary.Set("urls", urls != nullptr ? *urls : json::Value::Array());
     summary.Set("remoteUrl", json::Value::String(Text(item, "remoteUrl")));
+    const int64_t fetched_at = Number(item, "remoteFetchedAt", 0);
+    if (fetched_at > 0)
+      summary.Set("remoteFetchedAt", json::Value::Integer(fetched_at));
+    const std::string remote_error = Text(item, "remoteError");
+    if (!remote_error.empty())
+      summary.Set("remoteError", json::Value::String(remote_error));
   }
   if (kind == "breakpoint") {
     summary.Set("interceptRequest",
@@ -619,6 +647,55 @@ bool RuleService::ParseRevision(const json::Value& args, int64_t* revision) {
   if (!IntegerValue(*value, &parsed) || parsed < 0) return false;
   if (revision != nullptr) *revision = parsed;
   return true;
+}
+
+int64_t RuleService::NowMs() const {
+  if (now_) return now_();
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+void RuleService::SyncRemoteScript(json::Value* item, const json::Value& args,
+                                   int64_t previous_fetched_at_ms,
+                                   const std::string& previous_url,
+                                   const std::string& previous_script) {
+  if (item == nullptr) return;
+  script::RemoteSyncRequest request;
+  request.url = Text(*item, "remoteUrl");
+  request.previous_url = previous_url;
+  request.previous_fetched_at_ms = previous_fetched_at_ms;
+  const std::string authored = Text(args, "script");
+  // A UI form round-trips the cached body it was shown; that must not look
+  // like a hand-written script, or the cache lifetime could never expire.
+  request.has_authored_script =
+      !authored.empty() && authored != previous_script;
+  request.refresh = Boolean(args, "refresh", false);
+  if (request.url.empty()) {
+    // Clearing the reference also clears the fetch metadata. The cached script
+    // text stays: it is now just an inline body the user can keep editing.
+    script::EraseKey(item, "remoteFetchedAt");
+    script::EraseKey(item, "remoteSha256");
+    script::EraseKey(item, "remoteBytes");
+    script::EraseKey(item, "remoteError");
+    return;
+  }
+  const script::RemoteSyncResult synced =
+      script::SyncRemoteScript(request, remote_fetcher_, NowMs());
+  if (synced.fetched) {
+    item->Set("script", json::Value::String(synced.content));
+    item->Set("remoteFetchedAt", json::Value::Integer(synced.fetched_at_ms));
+    item->Set("remoteSha256", json::Value::String(synced.sha256));
+    item->Set("remoteBytes",
+              json::Value::Integer(static_cast<int64_t>(synced.bytes)));
+    script::EraseKey(item, "remoteError");
+  } else if (!synced.error.empty()) {
+    // A failed refresh keeps the previous cached body and records why; the
+    // rule write itself still succeeds.
+    item->Set("remoteError", json::Value::String(synced.error));
+  } else if (synced.cached) {
+    script::EraseKey(item, "remoteError");
+  }
 }
 
 RuleService::RuleService() {
@@ -1044,12 +1121,16 @@ RuleResult RuleService::Create(const std::string& kind,
   }
   json::Value item = MakeItem(kind, args);
   item.Set("id", json::Value::String(id));
+  if (kind == "script") SyncRemoteScript(&item, args, 0, std::string(),
+                                         std::string());
+  const json::Value stored = item;
   rules->Push(std::move(item));
   json::Value root = json::Value::Object();
   root.Set("created", json::Value::Bool(true));
   root.Set("id", json::Value::String(id));
   root.Set("index", json::Value::Integer(index));
   root.Set("url", json::Value::String(Text(args, "url")));
+  if (kind == "script") AddRemoteReport(&root, stored);
   if (kind == "block") {
     root.Set("type", json::Value::String(BlockType(args)));
   }
@@ -1144,8 +1225,17 @@ RuleResult RuleService::Update(const std::string& kind,
   // A rule update replaces business fields only: the identity the caller
   // addressed survives even when the payload carries a different id.
   const std::string kept_id = Text(*item, "id");
+  const int64_t previous_fetched_at =
+      kind == "script" ? Number(*item, "remoteFetchedAt", 0) : 0;
+  const std::string previous_remote_url =
+      kind == "script" ? Text(*item, "remoteUrl") : std::string();
+  const std::string previous_script =
+      kind == "script" ? Text(*item, "script") : std::string();
   MergeFields(kind, args, item);
   if (!kept_id.empty()) item->Set("id", json::Value::String(kept_id));
+  if (kind == "script")
+    SyncRemoteScript(item, args, previous_fetched_at, previous_remote_url,
+                     previous_script);
   if (target_index != index) {
     json::Value* rules = found->second.Find("rules");
     json::Value moved = std::move(rules->array[static_cast<std::size_t>(index)]);
@@ -1168,6 +1258,8 @@ RuleResult RuleService::Update(const std::string& kind,
   root.Set("url", json::Value::String(Text(final_item == nullptr ? *item
                                                                  : *final_item,
                                             "url")));
+  if (kind == "script")
+    AddRemoteReport(&root, final_item == nullptr ? *item : *final_item);
   return Success(json::Serialize(root));
 }
 
@@ -1218,6 +1310,17 @@ RuleResult RuleService::ScriptDetail(const json::Value& args) const {
   root.Set("urls", urls != nullptr ? *urls : json::Value::Array());
   root.Set("enabled", json::Value::Bool(Boolean(*item, "enabled", true)));
   root.Set("remoteUrl", json::Value::String(Text(*item, "remoteUrl")));
+  if (const int64_t fetched_at = Number(*item, "remoteFetchedAt", 0);
+      fetched_at > 0) {
+    root.Set("remoteFetchedAt", json::Value::Integer(fetched_at));
+    root.Set("remoteSha256", json::Value::String(Text(*item, "remoteSha256")));
+    root.Set("remoteBytes",
+             json::Value::Integer(Number(*item, "remoteBytes", 0)));
+  }
+  if (const std::string remote_error = Text(*item, "remoteError");
+      !remote_error.empty()) {
+    root.Set("remoteError", json::Value::String(remote_error));
+  }
   root.Set("script", json::Value::String(Text(*item, "script")));
   return Success(json::Serialize(root));
 }

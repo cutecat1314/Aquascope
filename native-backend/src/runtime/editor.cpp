@@ -299,6 +299,44 @@ std::string NativeBackend::Editor(const std::string& payload) {
       interceptors::CrudResult result;
       if (action == "save") {
         auto value = Parse(text("rule"));
+        if (kind == "script" && value.IsObject()) {
+          // The UI editor pulls remote_url through the same public-only,
+          // https-only, capped transport as the MCP tools. A failed pull is
+          // recorded on the rule as remoteError and never blocks the save.
+          script::RemoteSyncRequest request;
+          request.url = Text(value, "remoteUrl", Text(value, "remote_url"));
+          request.refresh = Boolean(value, "refresh", false);
+          std::string previous_script;
+          std::string previous_url;
+          int64_t previous_fetched_at = 0;
+          if (selected >= 0 && selected < static_cast<int64_t>(list.size())) {
+            const Value& previous = list[static_cast<std::size_t>(selected)];
+            previous_url = Text(previous, "remoteUrl");
+            previous_fetched_at = Number(previous, "remoteFetchedAt", 0);
+            previous_script = Text(previous, "script");
+          }
+          const std::string authored = Text(value, "script");
+          request.has_authored_script =
+              !authored.empty() && authored != previous_script;
+          request.previous_url = previous_url;
+          request.previous_fetched_at_ms = previous_fetched_at;
+          const script::RemoteSyncResult synced = script::SyncRemoteScript(
+              request,
+              [this](const std::string& url) {
+                return FetchRemoteScript(url);
+              },
+              NowMs());
+          if (synced.fetched) {
+            value.Set("script", Value::String(synced.content));
+            value.Set("remoteFetchedAt", Value::Integer(synced.fetched_at_ms));
+            value.Set("remoteSha256", Value::String(synced.sha256));
+            value.Set("remoteBytes",
+                      Value::Integer(static_cast<int64_t>(synced.bytes)));
+            script::EraseKey(&value, "remoteError");
+          } else if (!synced.error.empty()) {
+            value.Set("remoteError", Value::String(synced.error));
+          }
+        }
         if (HasRuleIdentity(kind)) {
           const bool updating =
               selected >= 0 && selected < static_cast<int64_t>(list.size());

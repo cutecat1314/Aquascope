@@ -105,7 +105,9 @@ export class NativeUiErrors {
       case 'picker_already_active': return $r('app.string.native_error_picker_already_active');
       case 'port_in_use': return $r('app.string.native_error_port_in_use');
       case 'qr_input_limit': return $r('app.string.native_error_qr_input_limit');
+      case 'remote_source_insecure': return $r('app.string.native_error_remote_source_insecure');
       case 'remote_source_limit': return $r('app.string.native_error_remote_source_limit');
+      case 'remote_source_unavailable': return $r('app.string.native_error_remote_source_unavailable');
       case 'replay_expired': return $r('app.string.native_error_replay_expired');
       case 'request_expired': return $r('app.string.native_error_request_expired');
       case 'rollback_failed': return $r('app.string.native_error_rollback_failed');

@@ -1573,6 +1573,153 @@ void TestRuleBatchAndSort() {
   }
 }
 
+void TestRemoteScriptPull() {
+  // Policy is pure and testable without sockets.
+  Check(aquascope::script::IsFetchableRemoteScriptUrl("https://cdn.test/a.js"),
+        "https remote script urls are fetchable");
+  Check(!aquascope::script::IsFetchableRemoteScriptUrl("http://cdn.test/a.js"),
+        "plaintext remote script urls are never fetched");
+  Check(!aquascope::script::IsFetchableRemoteScriptUrl(""),
+        "empty remote script urls are not fetchable");
+  Check(aquascope::script::RemoteScriptCacheFresh(1000, 1000 + 10),
+        "a fresh remote cache entry is reused");
+  Check(!aquascope::script::RemoteScriptCacheFresh(
+            1000, 1000 + aquascope::script::kRemoteScriptTtlMs + 1),
+        "an expired remote cache entry is refetched");
+  Check(!aquascope::script::RemoteScriptCacheFresh(0, 1000),
+        "a rule without a fetch timestamp is never fresh");
+
+  aquascope::mcp::RuleService rules;
+  rules.set_revision(5);
+  int64_t now = 1700000000000;
+  rules.SetNowForTest([&now] { return now; });
+  int fetches = 0;
+  std::string last_url;
+  bool fail_fetch = false;
+  std::string fail_error;
+  std::string body = "function onRequest(c,r){return r;}";
+  rules.SetRemoteFetcher([&](const std::string& url) {
+    ++fetches;
+    last_url = url;
+    aquascope::script::RemoteFetchOutcome outcome;
+    if (fail_fetch) {
+      outcome.error = fail_error;
+      return outcome;
+    }
+    outcome.ok = true;
+    outcome.content = body;
+    return outcome;
+  });
+  aquascope::mcp::McpContext context;
+  context.rules = &rules;
+  auto call = [&](const std::string& name, const std::string& arguments) {
+    return aquascope::mcp::DispatchTool(name, arguments, context);
+  };
+  auto detail = [&]() {
+    return call("get_script_detail", R"({"index":0})").result_json;
+  };
+
+  const auto created = call(
+      "create_script",
+      R"({"urls":"https://remote.test/*","remote_url":"https://cdn.test/a.js"})");
+  Check(created.ok && fetches == 1 && last_url == "https://cdn.test/a.js",
+        "create_script pulls the remote script once");
+  Check(created.result_json.find("\"remote\":{") != std::string::npos &&
+            created.result_json.find("\"sha256\":\"") != std::string::npos &&
+            created.result_json.find("\"bytes\":") != std::string::npos,
+        "create result reports the pulled body");
+  const std::string first_detail = detail();
+  Check(first_detail.find("\"script\":\"function onRequest") !=
+                std::string::npos &&
+            first_detail.find("\"remoteFetchedAt\":1700000000000") !=
+                std::string::npos &&
+            first_detail.find("\"remoteSha256\":\"") != std::string::npos &&
+            first_detail.find("\"remoteError\"") == std::string::npos,
+        "the pulled body is cached on the rule with its hash and timestamp");
+
+  auto cached = call("update_script", R"({"index":0,"enabled":true})");
+  Check(cached.ok && fetches == 1,
+        "saving an unchanged rule reuses the cached remote body inside its TTL");
+  Check(detail().find("\"script\":\"function onRequest") != std::string::npos,
+        "a cache hit keeps the stored body");
+
+  now += 5000;
+  auto refreshed =
+      call("update_script", R"({"index":0,"refresh":true})");
+  Check(refreshed.ok && fetches == 2 &&
+            detail().find("\"remoteFetchedAt\":1700000005000") !=
+                std::string::npos,
+        "refresh:true forces a re-pull and a new fetch timestamp");
+
+  now += aquascope::script::kRemoteScriptTtlMs + 1;
+  auto expired = call("update_script", R"({"index":0,"enabled":true})");
+  Check(expired.ok && fetches == 3,
+        "an expired cache entry is refreshed on the next rule save");
+
+  const std::string good_body = body;
+  body.assign(aquascope::script::kMaxRemoteScriptBytes + 1, 'x');
+  now += 1000;
+  const auto limited =
+      call("update_script", R"({"index":0,"refresh":true})");
+  Check(limited.ok && limited.result_json.find("remote_source_limit") !=
+                          std::string::npos,
+        "an oversized remote body is rejected with remote_source_limit");
+  Check(detail().find("\"script\":\"function onRequest") != std::string::npos,
+        "a rejected remote body keeps the previous cached script");
+  body = good_body;
+
+  fail_fetch = true;
+  fail_error = "";
+  now += 1000;
+  const auto failed =
+      call("update_script", R"({"index":0,"refresh":true})");
+  Check(failed.ok && failed.result_json.find("remote_source_unavailable") !=
+                         std::string::npos &&
+            detail().find("\"remoteError\":\"remote_source_unavailable\"") !=
+                std::string::npos,
+        "a transport failure is reported as remote_source_unavailable");
+  Check(detail().find("\"script\":\"function onRequest") != std::string::npos,
+        "a failed refresh keeps the last good script body");
+  fail_fetch = false;
+
+  // A UI save posts back the body it showed; that must still honour the TTL.
+  now += aquascope::script::kRemoteScriptTtlMs + 1;
+  const auto resaved = call(
+      "update_script", "{\"index\":0,\"script\":\"" + good_body + "\"}");
+  Check(resaved.ok && fetches == 6,
+        "saving the cached body back still refreshes an expired copy");
+
+  const auto insecure = call(
+      "create_script",
+      R"({"urls":"https://plain.test/*","remote_url":"http://cdn.test/b.js"})");
+  Check(insecure.ok &&
+            insecure.result_json.find("remote_source_insecure") !=
+                std::string::npos,
+        "http remote urls stay stored metadata but are never fetched");
+  Check(fetches == 6, "a plaintext remote url does not reach the transport");
+
+  const auto authored = call(
+      "create_script",
+      R"json({"urls":"https://typed.test/*","remote_url":"https://cdn.test/c.js","script":"local()"})json");
+  const auto authored_detail = call("get_script_detail", R"({"index":2})");
+  Check(authored.ok && fetches == 6 && authored_detail.ok &&
+            authored_detail.result_json.find("\"script\":\"local()\"") !=
+                std::string::npos,
+        "an authored script is not overwritten by a remote pull");
+
+  const auto cleared =
+      call("update_script", R"({"index":0,"remote_url":""})");
+  Check(cleared.ok &&
+            detail().find("\"remoteUrl\":\"\"") != std::string::npos &&
+            detail().find("\"remoteFetchedAt\"") == std::string::npos &&
+            detail().find("\"remoteError\"") == std::string::npos,
+        "clearing remote_url drops the fetch metadata but keeps the body");
+  const auto typed_refresh =
+      call("update_script", R"({"index":0,"refresh":1})");
+  Check(!typed_refresh.ok && typed_refresh.error == "invalid_argument",
+        "a non-boolean refresh is invalid_argument");
+}
+
 }  // namespace
 
 int main() {
@@ -1588,6 +1735,7 @@ int main() {
   TestRuleMovementAndRevision();
   TestRuleIdentityAddressing();
   TestRuleBatchAndSort();
+  TestRemoteScriptPull();
   TestHistoryArchive();
   TestNetworkTools();
 #ifdef _WIN32
