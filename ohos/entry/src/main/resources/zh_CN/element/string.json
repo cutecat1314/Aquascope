@@ -1081,6 +1081,10 @@
       "value": "启用规则"
     },
     {
+      "name": "native_form_revision",
+      "value": "配置版本"
+    },
+    {
       "name": "native_form_type",
       "value": "屏蔽类型"
     },

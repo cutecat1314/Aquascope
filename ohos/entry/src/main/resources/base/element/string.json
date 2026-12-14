@@ -1081,6 +1081,10 @@
       "value": "Enable rule"
     },
     {
+      "name": "native_form_revision",
+      "value": "Configuration revision"
+    },
+    {
       "name": "native_form_type",
       "value": "Block type"
     },

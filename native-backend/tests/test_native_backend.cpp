@@ -493,6 +493,48 @@ int main(int argc, char** argv) {
       Check(legacy_update.ok &&
                 app.applied_version() == revision_before_move + 3,
             "legacy caller without expected_revision remains compatible");
+      // P0: the rule editor round trips the revision it rendered, so a save
+      // built from a stale view is rejected instead of overwriting a rule set
+      // another writer already replaced.
+      auto editor_view = Parse(Editor(app, "breakpoint", "get"));
+      const std::string stale_revision = Field(editor_view, "revision");
+      Check(!stale_revision.empty(),
+            "rule editor exposes the configuration revision it rendered");
+      const auto editor_fixture = app.CallMcp(
+          "create_breakpoint", R"({"url":"https://editor-stale.invalid/*"})");
+      Check(editor_fixture.ok, "rule editor revision fixture created");
+      const auto revision_after_editor_fixture = app.applied_version();
+      auto stale_save = Value::Object();
+      stale_save.Set("revision", Value::String(stale_revision));
+      stale_save.Set(
+          "rule",
+          Value::String("{\"url\":\"https://editor-stale.invalid/*\","
+                        "\"enabled\":true}"));
+      std::string stale_error;
+      try {
+        Editor(app, "breakpoint", "save", stale_save);
+      } catch (const std::exception& error) { stale_error = error.what(); }
+      Check(stale_error == "rules_changed" &&
+                app.applied_version() == revision_after_editor_fixture &&
+                Parse(app.CallMcp("list_rules", "{}").result_json)
+                        .Find("breakpoints")
+                        ->Find("rules")
+                        ->array.size() == 1,
+            "stale rule editor save is rejected and never reaches the store");
+      auto fresh_view = Parse(Editor(app, "breakpoint", "get"));
+      auto fresh_save = Value::Object();
+      fresh_save.Set("revision", Value::String(Field(fresh_view, "revision")));
+      fresh_save.Set(
+          "rule",
+          Value::String("{\"url\":\"https://editor-fresh.invalid/*\","
+                        "\"enabled\":true}"));
+      Editor(app, "breakpoint", "save", fresh_save);
+      Check(app.applied_version() == revision_after_editor_fixture + 1 &&
+                Parse(app.CallMcp("list_rules", "{}").result_json)
+                        .Find("breakpoints")
+                        ->Find("rules")
+                        ->array.size() == 2,
+            "rule editor save with the current revision still commits");
       revision_to_survive_restart = app.applied_version();
 
       auto rule = Value::Object();

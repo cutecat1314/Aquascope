@@ -233,6 +233,24 @@ std::string NativeBackend::Editor(const std::string& payload) {
     auto list = Items(doc);
     if (action == "new") selected = -1;
     if (!get && action != "edit" && action != "new" && action != "export") {
+      // The rule editor is a writer too: refuse a save whose view predates a
+      // commit from MCP or another editor action. The revision field round
+      // trips through the normal field transport, so stale UIs cannot
+      // overwrite a rule they never read.
+      const std::string requested = text("revision");
+      if (!requested.empty()) {
+        int64_t requested_revision = -1;
+        try {
+          std::size_t used = 0;
+          requested_revision = std::stoll(requested, &used);
+          if (used != requested.size()) requested_revision = -1;
+        } catch (...) {
+          requested_revision = -1;
+        }
+        if (requested_revision < 0 ||
+            static_cast<uint64_t>(requested_revision) != version_.load())
+          throw std::runtime_error("rules_changed");
+      }
       std::vector<std::string> required =
           kind == "hosts"         ? std::vector<std::string>{"host"}
           : kind == "environment" ? std::vector<std::string>{"id", "name"}
@@ -332,6 +350,7 @@ std::string NativeBackend::Editor(const std::string& payload) {
     }
     Field(&state, "enabled", Boolean(doc, "enabled") ? "true" : "false",
           "bool");
+    Field(&state, "revision", std::to_string(version_.load()));
     Field(&state, "rule", Pretty(edited), "json");
     Actions(&state, {"get", "new", "save", "delete", "up", "down", "import",
                      "export", "save_global"});
