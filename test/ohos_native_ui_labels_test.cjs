@@ -98,7 +98,8 @@ test('empty states and selection semantics offer a recovery action across list s
     'NativePausedPage.ets': ['native_paused_empty_hint', "openFeature('breakpoint')"],
     'NativeReplayPage.ets': ['native_replay_empty_hint', "this.run('new')"],
     'NativeRulePage.ets': ['native_form_rules_empty', "this.run('new')"],
-    'NativeToolsPage.ets': ['native_tool_search_empty_hint', "this.query = ''"]
+    'NativeToolsPage.ets': ['native_tool_search_empty_hint', "this.query = ''"],
+    'NativeFeatureHub.ets': ['native_search_empty_hint', "this.query = ''"]
   };
   for (const [file, markers] of Object.entries(expected)) {
     const source = read(path.join(ets, file));

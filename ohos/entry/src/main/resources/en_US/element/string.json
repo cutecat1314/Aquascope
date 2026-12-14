@@ -2006,7 +2006,7 @@
     },
     {
       "name": "native_ws_hint",
-      "value": "One JSON string per message"
+      "value": "One message per line. Each send opens a session and keeps its messages."
     },
     {
       "name": "native_script_console",
@@ -2567,6 +2567,22 @@
     {
       "name": "native_body_empty",
       "value": "No body content"
+    },
+    {
+      "name": "native_ws_empty",
+      "value": "Send a message to see the session frames."
+    },
+    {
+      "name": "native_script_console_empty",
+      "value": "Run the script to see console output."
+    },
+    {
+      "name": "native_mcp_port_pending",
+      "value": "Port changed. Stop and start the service to apply it."
+    },
+    {
+      "name": "native_copy_json",
+      "value": "Copy JSON"
     }
   ]
 }

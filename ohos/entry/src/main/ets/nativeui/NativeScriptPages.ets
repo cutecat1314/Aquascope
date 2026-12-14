@@ -367,7 +367,7 @@ export struct NativeJavascriptPage {
               Button($r('app.string.native_copy_output')).fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
                 .enabled(!this.busy && this.console.length > 0).onClick(() => NativeUiStore.perform('copyText', this.console))
             }.width('100%')
-            Text(this.console.length > 0 ? this.console : $r('app.string.native_form_output_empty'))
+            Text(this.console.length > 0 ? this.console : $r('app.string.native_script_console_empty'))
               .fontSize(13).fontFamily(NativeUiTheme.MONO).fontColor($r('app.color.native_text'))
               .copyOption(CopyOptions.LocalDevice).width('100%')
           }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
@@ -432,24 +432,29 @@ export struct NativeWebSocketPage {
     this.received();
     return this.frameBase + index;
   }
-  private async run(action: string): Promise<void> {
-    if (this.busy) return;
+  private async run(action: string): Promise<boolean> {
+    if (this.busy) return false;
     this.busy = true; this.error = '';
     const query = new NativeEditorQuery('websocket', action);
     query.fields = this.data.fields;
     try {
       const raw = await NativeUiStore.invoke('editor', JSON.stringify(query));
-      if (!this.active) return;
-      if (raw === null) return;
+      if (!this.active) return false;
+      if (raw === null) return false;
       this.data = NativeAdvancedCodec.parse(raw, 'websocket');
-    } catch (error) { if (this.active) this.error = (error as Error).message; }
+      return true;
+    } catch (error) {
+      if (this.active) this.error = (error as Error).message;
+      return false;
+    }
     finally { if (this.active) this.busy = false; }
   }
-  private send(): void {
+  /** The draft is only cleared once native confirmed the session completed. */
+  private async send(): Promise<void> {
+    if (this.busy) return;
     const lines = this.draft.split('\n').map((line: string) => line.trim()).filter((line: string) => line.length > 0);
-    this.setValue('messages', JSON.stringify(lines));
-    this.draft = '';
-    this.run('run');
+    if (lines.length > 0) this.setValue('messages', JSON.stringify(lines));
+    if (await this.run('run') && this.active && lines.length > 0) this.draft = '';
   }
   build() {
     Column({ space: 10 }) {
@@ -484,7 +489,8 @@ export struct NativeWebSocketPage {
         }
         if (this.received().length === 0) {
           ListItem() {
-            Text($r('app.string.native_form_output_empty')).fontSize(13).fontColor($r('app.color.native_muted')).padding(16).width('100%')
+            Text($r('app.string.native_ws_empty')).fontSize(13).fontColor($r('app.color.native_muted'))
+              .padding(16).width('100%').textAlign(TextAlign.Center)
           }
         }
         ForEach(this.received(), (message: string, index: number) => {

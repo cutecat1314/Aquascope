@@ -2006,7 +2006,7 @@
     },
     {
       "name": "native_ws_hint",
-      "value": "每条消息一个 JSON 字符串"
+      "value": "每行一条消息；每次发送会建立会话并保留收发内容。"
     },
     {
       "name": "native_script_console",
@@ -2567,6 +2567,22 @@
     {
       "name": "native_body_empty",
       "value": "无正文内容"
+    },
+    {
+      "name": "native_ws_empty",
+      "value": "发送消息后可在这里查看会话内容。"
+    },
+    {
+      "name": "native_script_console_empty",
+      "value": "运行脚本后可在这里查看控制台输出。"
+    },
+    {
+      "name": "native_mcp_port_pending",
+      "value": "端口已修改，停止并重新启动服务后生效。"
+    },
+    {
+      "name": "native_copy_json",
+      "value": "复制 JSON"
     }
   ]
 }

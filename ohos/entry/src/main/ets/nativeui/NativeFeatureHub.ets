@@ -2,6 +2,7 @@ import { NativeUiStore } from './NativeUiStore';
 import { NativeFeatureLink, NativeUiCatalog } from './NativeUiCatalog';
 import { NativeRowCardModifier, NativeSectionTitleModifier, NativeUiTheme } from './NativeUiTheme';
 import { NativeUiGlyphs } from './NativeUiGlyphs';
+import { NativeEmptyState } from './NativeEmptyState';
 
 @Component
 export struct NativeFeatureHub {
@@ -94,8 +95,10 @@ export struct NativeFeatureHub {
         if (this.entries('settings').length === 0 && (this.view === 'settings' ||
           this.entries('traffic').length + this.entries('rules').length + this.entries('tools').length === 0)) {
           ListItem() {
-            Text($r('app.string.native_no_matches')).fontSize(14).fontColor($r('app.color.native_muted'))
-              .padding(32).width('100%').textAlign(TextAlign.Center)
+            NativeEmptyState({ title: $r('app.string.native_no_matches'),
+              hint: $r('app.string.native_search_empty_hint'),
+              actionLabel: $r('app.string.native_clear'), symbol: $r('sys.symbol.magnifyingglass'),
+              onAction: () => this.query = '' })
           }
         }
       }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 }).scrollBar(BarState.Off)

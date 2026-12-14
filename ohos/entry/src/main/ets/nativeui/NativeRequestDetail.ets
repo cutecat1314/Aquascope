@@ -328,6 +328,13 @@ export struct NativeRequestDetail {
       if (this.tab === 'headers') { this.headersView() }
       else if (this.tab === 'body') { this.bodyView() }
       else if (this.tab === 'tree') {
+        Row() {
+          Blank()
+          Button($r('app.string.native_copy_json')).fontSize(12).constraintSize({ minHeight: 36 })
+            .backgroundColor(Color.Transparent).fontColor(this.accent)
+            .enabled(this.treeDocument.length > 0)
+            .onClick(() => NativeUiStore.perform('copyText', this.treeDocument))
+        }.width('100%').padding({ left: 12, right: 12 })
         Scroll() {
           if (this.treeDocument.length > 0) { NativeJsonTree({ document: this.treeDocument, readOnly: true }) }
         }.layoutWeight(1).width('100%').padding(12)

@@ -15,6 +15,8 @@ export struct NativeMcpPage {
   @State error: ResourceStr = '';
   @State notice: ResourceStr = '';
   private active: boolean = false;
+  /** Port last confirmed by native, used to explain an unapplied edit. */
+  private confirmedPort: string = '';
   private card: NativeCardModifier = new NativeCardModifier();
 
   aboutToAppear(): void { this.active = true; this.run('get'); }
@@ -30,6 +32,12 @@ export struct NativeMcpPage {
       if (field.id === id) field.value = value;
     }
     this.data = this.copy();
+    // The port is only read by the native start action, so an edit while the
+    // service is running would otherwise look saved but never take effect.
+    if (id === 'port') {
+      if (this.data.connected && value !== this.confirmedPort) this.notice = $r('app.string.native_mcp_port_pending');
+      else this.notice = '';
+    }
   }
   private copy(): NativeEditorResult {
     return NativeEditorResult.snapshot(this.data);
@@ -44,6 +52,7 @@ export struct NativeMcpPage {
       if (!this.active) return;
       if (raw === null) { this.notice = $r('app.string.native_cancelled'); return; }
       this.data = NativeAdvancedCodec.parse(raw, 'mcp');
+      this.confirmedPort = this.field('port');
       NativeUiStore.notifyMcpChanged(this.data.connected);
       if (action === 'start') this.notice = $r('app.string.native_mcp_running');
       if (action === 'stop') this.notice = $r('app.string.native_mcp_stopped');
