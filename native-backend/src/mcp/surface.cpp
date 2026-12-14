@@ -92,6 +92,21 @@ json::Value SchemaIndex(bool minimum = true) {
   return field;
 }
 
+// Stable rule identity: the three-letter kind prefix plus 128 random bits.
+json::Value SchemaRuleId() {
+  json::Value field = json::Value::Object();
+  field.Set("type", json::Value::String("string"));
+  field.Set("pattern", json::Value::String("^[a-z]{3}_[0-9a-f]{32}$"));
+  return field;
+}
+
+json::Value SchemaRequired(const char* field) {
+  json::Value entry = json::Value::Object();
+  entry.Set("required", json::Value::Array());
+  entry.Find("required")->array.push_back(json::Value::String(field));
+  return entry;
+}
+
 json::Value RewriteValueProperties() {
   auto properties = json::Value::Object();
   for (const char* key : {"key", "value", "redirectUrl", "target_url",
@@ -152,22 +167,22 @@ bool RuleToolSchema(const std::string& name, json::Value* properties,
   const bool host = name == "add_host" || name == "remove_host" ||
                     name == "set_hosts_enabled";
   if (update || detail) {
+    // Dual-track addressing: the stable id is preferred, while the positional
+    // index stays valid for every existing client.
+    properties->Set("id", SchemaRuleId());
     properties->Set("index", SchemaIndex());
-    required->push_back("index");
+    any_of->Push(SchemaRequired("id"));
+    any_of->Push(SchemaRequired("index"));
   }
   if (update && name != "update_hosts")
     properties->Set("target_index", SchemaIndex());
   if (remove && !host) {
+    properties->Set("id", SchemaRuleId());
     properties->Set("index", SchemaIndex());
     properties->Set("enabled", SchemaBool());
-    auto by_index = json::Value::Object();
-    by_index.Set("required", json::Value::Array());
-    by_index.Find("required")->array.push_back(json::Value::String("index"));
-    auto by_category = json::Value::Object();
-    by_category.Set("required", json::Value::Array());
-    by_category.Find("required")->array.push_back(json::Value::String("enabled"));
-    any_of->Push(std::move(by_index));
-    any_of->Push(std::move(by_category));
+    any_of->Push(SchemaRequired("id"));
+    any_of->Push(SchemaRequired("index"));
+    any_of->Push(SchemaRequired("enabled"));
   }
 
   if (host) {

@@ -42,6 +42,10 @@ class RuleService {
  private:
   json::Value* Item(const std::string& kind, int64_t index);
   const json::Value* Item(const std::string& kind, int64_t index) const;
+  // Dual-track addressing: an id wins over an index, and both must agree when
+  // a caller sends them together.
+  bool ResolveRuleIndex(const std::string& kind, const json::Value& args,
+                        int64_t* index, std::string* error) const;
 
   std::map<std::string, json::Value> documents_;
   json::Value hosts_;

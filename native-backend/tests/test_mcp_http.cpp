@@ -535,14 +535,14 @@ void TestServer() {
       return fields;
     };
     const std::vector<std::pair<std::string, std::string>> expected_required = {
-        {"get_rewrite_detail", "index"}, {"get_script_detail", "index"},
-        {"create_block", "url"}, {"update_block", "index"},
-        {"create_breakpoint", "url"}, {"update_breakpoint", "index"},
-        {"create_map_local", "url"}, {"update_map_local", "index"},
-        {"create_rewrite", "url"}, {"update_rewrite", "index"},
+        {"get_rewrite_detail", ""}, {"get_script_detail", ""},
+        {"create_block", "url"}, {"update_block", ""},
+        {"create_breakpoint", "url"}, {"update_breakpoint", ""},
+        {"create_map_local", "url"}, {"update_map_local", ""},
+        {"create_rewrite", "url"}, {"update_rewrite", ""},
         {"create_redirect", "url,target_url"},
-        {"update_redirect", "index"},
-        {"create_script", "urls"}, {"update_script", "index"},
+        {"update_redirect", ""},
+        {"create_script", "urls"}, {"update_script", ""},
         {"add_host", "pattern"}, {"remove_host", "pattern"},
         {"set_hosts_enabled", "enabled"}};
     for (const auto& expected : expected_required) {
@@ -553,14 +553,30 @@ void TestServer() {
               ("schema required fields: " + expected.first + " expected " +
                expected.second + " got " + required_fields(tool)).c_str());
     }
+    for (const auto& name : {"get_rewrite_detail", "get_script_detail",
+                             "update_block", "update_breakpoint",
+                             "update_map_local", "update_rewrite",
+                             "update_redirect", "update_script"}) {
+      const auto* id = property(find_tool(name), "id");
+      Check(id != nullptr && id->Find("type")->AsString("") == "string" &&
+                id->Find("pattern") != nullptr,
+            ("schema exposes a stable id: " + std::string(name)).c_str());
+      const auto* tool = find_tool(name);
+      const auto* schema = tool == nullptr ? nullptr : tool->Find("inputSchema");
+      const auto* any_of = schema == nullptr ? nullptr : schema->Find("anyOf");
+      Check(any_of != nullptr && any_of->IsArray() && any_of->array.size() == 2,
+            ("id or index addressing advertised: " + std::string(name))
+                .c_str());
+    }
     for (const char* name : {"remove_block", "remove_breakpoint",
                              "remove_map_rule", "remove_rewrite_rule",
                              "remove_script"}) {
       const auto* tool = find_tool(name);
       const auto* any_of = tool == nullptr ? nullptr
           : tool->Find("inputSchema")->Find("anyOf");
-      Check(any_of != nullptr && any_of->IsArray() && any_of->array.size() == 2,
-            ("remove schema offers index/category form: " + std::string(name))
+      Check(any_of != nullptr && any_of->IsArray() && any_of->array.size() == 3,
+            ("remove schema offers id/index/category form: " +
+             std::string(name))
                 .c_str());
     }
     const auto* update_rewrite = find_tool("update_rewrite");

@@ -2361,6 +2361,10 @@
       "value": "规则已过期"
     },
     {
+      "name": "native_error_rule_not_found",
+      "value": "该规则已不存在，请重新读取规则列表"
+    },
+    {
       "name": "native_error_rule_size_limit",
       "value": "规则大小超出上限"
     },

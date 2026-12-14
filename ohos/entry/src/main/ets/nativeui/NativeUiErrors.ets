@@ -110,6 +110,7 @@ export class NativeUiErrors {
       case 'rollback_failed': return $r('app.string.native_error_rollback_failed');
       case 'rule_changed': return $r('app.string.native_error_rule_changed');
       case 'rule_expired': return $r('app.string.native_error_rule_expired');
+      case 'rule_not_found': return $r('app.string.native_error_rule_not_found');
       case 'rule_size_limit': return $r('app.string.native_error_rule_size_limit');
       case 'rules_busy': return $r('app.string.native_error_rules_busy');
       case 'rules_changed': return $r('app.string.native_error_rules_changed');

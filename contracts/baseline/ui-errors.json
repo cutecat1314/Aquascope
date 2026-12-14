@@ -311,6 +311,10 @@
       "retriable": false
     },
     {
+      "code": "rule_not_found",
+      "retriable": false
+    },
+    {
       "code": "rule_size_limit",
       "retriable": false
     },

@@ -2361,6 +2361,10 @@
       "value": "Rule expired"
     },
     {
+      "name": "native_error_rule_not_found",
+      "value": "That rule no longer exists; reload the rule list"
+    },
+    {
       "name": "native_error_rule_size_limit",
       "value": "Rule size limit exceeded"
     },

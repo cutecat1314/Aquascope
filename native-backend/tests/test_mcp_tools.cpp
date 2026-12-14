@@ -1327,6 +1327,98 @@ void TestRuleMovementAndRevision() {
   Check(legacy.ok, "omitting expected_revision preserves legacy clients");
 }
 
+void TestRuleIdentityAddressing() {
+  aquascope::mcp::RuleService rules;
+  rules.set_revision(3);
+  aquascope::mcp::McpContext context;
+  context.rules = &rules;
+  auto call = [&](const std::string& name, const std::string& arguments) {
+    return aquascope::mcp::DispatchTool(name, arguments, context);
+  };
+  auto id_of = [](const std::string& json) {
+    aquascope::json::Value root;
+    if (!aquascope::json::Parse(json, &root).ok) return std::string();
+    const auto* id = root.Find("id");
+    return id == nullptr ? std::string() : id->AsString("");
+  };
+  auto blocks = [&] { return rules.document("block").Find("rules"); };
+
+  const auto first = call("create_block", R"({"url":"https://id-one.test/*"})");
+  const auto second = call("create_block", R"({"url":"https://id-two.test/*"})");
+  const std::string first_id = id_of(first.result_json);
+  const std::string second_id = id_of(second.result_json);
+  Check(first.ok && second.ok && first_id.size() == 36 &&
+            first_id.rfind("blk_", 0) == 0 &&
+            second_id.rfind("blk_", 0) == 0 && first_id != second_id,
+        "create returns a per-item stable id");
+
+  aquascope::json::Value listed;
+  Check(aquascope::json::Parse(call("list_rules", "{}").result_json, &listed).ok &&
+            listed.Find("blocks")->Find("rules")->array[0].Find("id")->AsString("") ==
+                first_id &&
+            listed.Find("blocks")->Find("rules")->array[1].Find("id")->AsString("") ==
+                second_id,
+        "list_rules reports ids next to the indexes");
+
+  const auto by_id = call("update_block",
+                          R"({"id":")" + second_id + R"(","enabled":false})");
+  Check(by_id.ok && id_of(by_id.result_json) == second_id &&
+            by_id.result_json.find("\"index\":1") != std::string::npos &&
+            !blocks()->array[1].Find("enabled")->AsBool(true),
+        "update accepts an id without an index");
+
+  const std::string before = aquascope::json::Serialize(rules.State());
+  const auto conflicting = call(
+      "update_block", R"({"id":")" + second_id + R"(","index":0,"enabled":true})");
+  Check(!conflicting.ok && conflicting.error == "invalid_argument" &&
+            aquascope::json::Serialize(rules.State()) == before,
+        "a conflicting id and index is invalid_argument and changes nothing");
+
+  const auto removed = call("remove_block", R"({"id":")" + first_id + R"("})");
+  Check(removed.ok && id_of(removed.result_json) == first_id &&
+            removed.result_json.find("\"index\":0") != std::string::npos &&
+            blocks()->array.size() == 1,
+        "remove accepts an id and reports it with the deleted index");
+  const auto gone =
+      call("update_block", R"({"id":")" + first_id + R"(","enabled":true})");
+  Check(!gone.ok && gone.error == "rule_not_found",
+        "a deleted id reports rule_not_found instead of invalid_index");
+  const auto gone_remove = call("remove_block", R"({"id":")" + first_id + R"("})");
+  Check(!gone_remove.ok && gone_remove.error == "rule_not_found",
+        "remove of a deleted id is rule_not_found");
+  const auto positional =
+      call("update_block", R"({"index":0,"enabled":true})");
+  Check(positional.ok && id_of(positional.result_json) == second_id,
+        "the legacy index path keeps working and preserves identity");
+
+  const auto rewrite = call(
+      "create_rewrite",
+      R"({"url":"https://id-rewrite.test/*","type":"requestUpdate","operations":[{"type":"addHeader","key":"X-A","value":"1"}]})");
+  const std::string rewrite_id = id_of(rewrite.result_json);
+  const auto detail = call("get_rewrite_detail", R"({"id":")" + rewrite_id + R"("})");
+  Check(rewrite.ok && detail.ok && id_of(detail.result_json) == rewrite_id &&
+            detail.result_json.find("\"index\":0") != std::string::npos,
+        "get_rewrite_detail addresses a rule by id");
+  const auto detail_conflict = call(
+      "get_rewrite_detail", R"({"id":")" + rewrite_id + R"(","index":3})");
+  Check(!detail_conflict.ok && detail_conflict.error == "invalid_argument",
+        "detail rejects an index that names another rule");
+  const auto detail_missing =
+      call("get_rewrite_detail", R"({"id":"rwt_00000000000000000000000000000000"})");
+  Check(!detail_missing.ok && detail_missing.error == "rule_not_found",
+        "detail reports rule_not_found for an unknown id");
+  const auto script_missing =
+      call("get_script_detail", R"({"id":"rwt_00000000000000000000000000000000"})");
+  Check(!script_missing.ok && script_missing.error == "rule_not_found",
+        "an id from another kind never resolves");
+  const auto empty_id = call("update_block", R"({"id":""})");
+  Check(!empty_id.ok && empty_id.error == "invalid_argument",
+        "an empty id is invalid_argument");
+  const auto typed_id = call("update_block", R"({"id":7})");
+  Check(!typed_id.ok && typed_id.error == "invalid_argument",
+        "a non-string id is invalid_argument");
+}
+
 }  // namespace
 
 int main() {
@@ -1340,6 +1432,7 @@ int main() {
   TestDispatch();
   TestStrictRuleUpdates();
   TestRuleMovementAndRevision();
+  TestRuleIdentityAddressing();
   TestHistoryArchive();
   TestNetworkTools();
 #ifdef _WIN32

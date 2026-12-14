@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
+#include <utility>
+
+#include "../storage/rule_store.h"
 
 namespace aquascope::mcp {
 namespace {
@@ -165,7 +169,10 @@ bool ValidateRuleArguments(const std::string& operation,
       }
     }
   }
-  if (update || remove || detail) CheckIndex(args, &valid);
+  if (update || remove || detail) {
+    CheckString(args, "id", &valid);
+    CheckIndex(args, &valid);
+  }
   if (remove) CheckBool(args, "enabled", &valid);
   if (kind == "map" && (create || update)) {
     if (const auto* status = Get(args, "status_code")) {
@@ -664,6 +671,56 @@ const json::Value& RuleService::document(const std::string& kind) const {
   return found == documents_.end() ? empty : found->second;
 }
 
+bool RuleService::ResolveRuleIndex(const std::string& kind,
+                                   const json::Value& args, int64_t* index,
+                                   std::string* error) const {
+  const json::Value* id = Get(args, "id");
+  const json::Value* position = Get(args, "index");
+  if (id == nullptr) {
+    // Legacy callers keep the positional path and its invalid_index contract.
+    if (position == nullptr) {
+      *error = "invalid_index";
+      return false;
+    }
+    int64_t parsed = -1;
+    if (!IntegerValue(*position, &parsed) || parsed < 0 ||
+        Item(kind, parsed) == nullptr) {
+      *error = "invalid_index";
+      return false;
+    }
+    *index = parsed;
+    return true;
+  }
+  if (!id->IsString() || id->string_value.empty()) {
+    *error = "invalid_argument";
+    return false;
+  }
+  const std::string wanted = id->string_value;
+  const json::Value* rules = document(kind).Find("rules");
+  int64_t found = -1;
+  if (rules != nullptr && rules->IsArray())
+    for (std::size_t offset = 0; offset < rules->array.size(); ++offset)
+      if (Text(rules->array[offset], "id") == wanted) {
+        found = static_cast<int64_t>(offset);
+        break;
+      }
+  if (found < 0) {
+    *error = "rule_not_found";
+    return false;
+  }
+  if (position != nullptr) {
+    // Both addresses must name the same rule; anything else is a caller bug
+    // rather than a missing rule.
+    int64_t parsed = -1;
+    if (!IntegerValue(*position, &parsed) || parsed != found) {
+      *error = "invalid_argument";
+      return false;
+    }
+  }
+  *index = found;
+  return true;
+}
+
 RuleResult RuleService::ListRules() const {
   json::Value root = json::Value::Object();
   const struct {
@@ -718,9 +775,18 @@ RuleResult RuleService::Create(const std::string& kind,
   }
   json::Value* rules = found->second.Find("rules");
   const int64_t index = static_cast<int64_t>(rules->array.size());
-  rules->Push(MakeItem(kind, args));
+  std::string id;
+  try {
+    id = storage::NewRuleId(kind);
+  } catch (const std::exception& error) {
+    return Failure(error.what());
+  }
+  json::Value item = MakeItem(kind, args);
+  item.Set("id", json::Value::String(id));
+  rules->Push(std::move(item));
   json::Value root = json::Value::Object();
   root.Set("created", json::Value::Bool(true));
+  root.Set("id", json::Value::String(id));
   root.Set("index", json::Value::Integer(index));
   root.Set("url", json::Value::String(Text(args, "url")));
   if (kind == "block") {
@@ -746,15 +812,21 @@ RuleResult RuleService::Remove(const std::string& kind,
     root.Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
     return Success(json::Serialize(root));
   }
-  const int64_t index = Number(args, "index", -1);
+  int64_t index = -1;
+  std::string target_error;
+  if (!ResolveRuleIndex(kind, args, &index, &target_error))
+    return Failure(target_error);
   json::Value* rules = found->second.Find("rules");
   if (rules == nullptr || !rules->IsArray() || index < 0 ||
       static_cast<std::size_t>(index) >= rules->array.size()) {
     return Failure("invalid_index");
   }
+  const std::string removed_id = Text(rules->array[static_cast<std::size_t>(index)],
+                                      "id");
   rules->array.erase(rules->array.begin() + static_cast<std::ptrdiff_t>(index));
   json::Value root = json::Value::Object();
   root.Set("removed", json::Value::Bool(true));
+  if (!removed_id.empty()) root.Set("id", json::Value::String(removed_id));
   root.Set("index", json::Value::Integer(index));
   return Success(json::Serialize(root));
 }
@@ -778,7 +850,10 @@ RuleResult RuleService::Update(const std::string& kind,
       return Failure("invalid_argument");
     }
   }
-  const int64_t index = Number(args, "index", -1);
+  int64_t index = -1;
+  std::string target_error;
+  if (!ResolveRuleIndex(kind, args, &index, &target_error))
+    return Failure(target_error);
   json::Value* item = Item(kind, index);
   if (item == nullptr) {
     return Failure("invalid_index");
@@ -805,7 +880,11 @@ RuleResult RuleService::Update(const std::string& kind,
       return Failure("invalid_index");
     }
   }
+  // A rule update replaces business fields only: the identity the caller
+  // addressed survives even when the payload carries a different id.
+  const std::string kept_id = Text(*item, "id");
   MergeFields(kind, args, item);
+  if (!kept_id.empty()) item->Set("id", json::Value::String(kept_id));
   if (target_index != index) {
     json::Value* rules = found->second.Find("rules");
     json::Value moved = std::move(rules->array[static_cast<std::size_t>(index)]);
@@ -819,6 +898,9 @@ RuleResult RuleService::Update(const std::string& kind,
   const json::Value* final_item = Item(kind, final_index);
   json::Value root = json::Value::Object();
   root.Set("updated", json::Value::Bool(true));
+  const std::string final_id =
+      final_item == nullptr ? Text(*item, "id") : Text(*final_item, "id");
+  if (!final_id.empty()) root.Set("id", json::Value::String(final_id));
   root.Set("index", json::Value::Integer(final_index));
   if (final_index != index)
     root.Set("from_index", json::Value::Integer(index));
@@ -831,7 +913,10 @@ RuleResult RuleService::Update(const std::string& kind,
 RuleResult RuleService::RewriteDetail(const json::Value& args) const {
   if (!ValidateRuleArguments("detail", "rewrite", args))
     return Failure("invalid_argument");
-  const int64_t index = Number(args, "index", -1);
+  int64_t index = -1;
+  std::string target_error;
+  if (!ResolveRuleIndex("rewrite", args, &index, &target_error))
+    return Failure(target_error);
   const json::Value* item = Item("rewrite", index);
   if (item == nullptr) {
     return Failure("invalid_index");
@@ -855,7 +940,10 @@ RuleResult RuleService::RewriteDetail(const json::Value& args) const {
 RuleResult RuleService::ScriptDetail(const json::Value& args) const {
   if (!ValidateRuleArguments("detail", "script", args))
     return Failure("invalid_argument");
-  const int64_t index = Number(args, "index", -1);
+  int64_t index = -1;
+  std::string target_error;
+  if (!ResolveRuleIndex("script", args, &index, &target_error))
+    return Failure(target_error);
   const json::Value* item = Item("script", index);
   if (item == nullptr) {
     return Failure("invalid_index");

@@ -7,6 +7,7 @@
 #include "../interceptors/rule_crud.h"
 #include "../storage/atomic_file.h"
 #include "../storage/config_store.h"
+#include "../storage/rule_store.h"
 #include "../tools/advanced.h"
 #include "../tools/features.h"
 #include "../tools/qr.h"
@@ -117,6 +118,21 @@ std::string MediaMime(const std::string& extension) {
   return found == kTypes.end() ? std::string() : found->second;
 }
 constexpr std::size_t kMediaMaxBytes = 64u * 1024u * 1024u;
+// Rule identity only exists for the five MCP rule documents; the other editor
+// forms keep their own stable keys (host pattern, environment id).
+bool HasRuleIdentity(const std::string& kind) {
+  return kind == "block" || kind == "breakpoint" || kind == "map" ||
+         kind == "rewrite" || kind == "script";
+}
+// The editor is a rule writer too: a save keeps the id the editor opened, and
+// create/import mint a fresh one when the value is missing or duplicated.
+std::string RuleIdFor(const std::string& kind, const std::string& current,
+                      const std::vector<std::string>& taken) {
+  if (storage::IsRuleId(kind, current) &&
+      std::find(taken.begin(), taken.end(), current) == taken.end())
+    return current;
+  return storage::NewRuleId(kind);
+}
 }  // namespace
 
 std::string NativeBackend::Editor(const std::string& payload) {
@@ -231,6 +247,20 @@ std::string NativeBackend::Editor(const std::string& payload) {
     }
     auto selected = Selection(query);
     auto list = Items(doc);
+    // The ArkTS rule page passes an item id opaquely; resolve it back to the
+    // position this editor rendered so identity, not a stale offset, selects
+    // the rule.
+    const std::string item_key = Text(query, "item");
+    if (!item_key.empty() &&
+        item_key.find_first_not_of("0123456789") != std::string::npos) {
+      selected = -1;
+      for (std::size_t offset = 0; offset < list.size(); ++offset)
+        if (Text(list[offset], "id") == item_key) {
+          selected = static_cast<int64_t>(offset);
+          break;
+        }
+      if (selected < 0) throw std::runtime_error("rule_not_found");
+    }
     if (action == "new") selected = -1;
     if (!get && action != "edit" && action != "new" && action != "export") {
       // The rule editor is a writer too: refuse a save whose view predates a
@@ -269,6 +299,18 @@ std::string NativeBackend::Editor(const std::string& payload) {
       interceptors::CrudResult result;
       if (action == "save") {
         auto value = Parse(text("rule"));
+        if (HasRuleIdentity(kind)) {
+          const bool updating =
+              selected >= 0 && selected < static_cast<int64_t>(list.size());
+          std::vector<std::string> taken;
+          for (std::size_t offset = 0; offset < list.size(); ++offset)
+            if (!updating || static_cast<int64_t>(offset) != selected)
+              taken.push_back(Text(list[offset], "id"));
+          const std::string opened =
+              updating ? Text(list[static_cast<std::size_t>(selected)], "id")
+                       : std::string();
+          value.Set("id", Value::String(RuleIdFor(kind, opened, taken)));
+        }
         result = selected < 0
                      ? crud.Create(value)
                      : crud.Update(static_cast<std::size_t>(selected), value);
@@ -280,9 +322,25 @@ std::string NativeBackend::Editor(const std::string& payload) {
       } else if (action == "down" && selected >= 0) {
         result = crud.Move(selected, selected + 1);
         ++selected;
-      } else if (action == "import")
-        result = crud.Import(Parse(text("rule")));
-      else if (action == "save_global") {
+      } else if (action == "import") {
+        auto imported = Parse(text("rule"));
+        if (HasRuleIdentity(kind)) {
+          json::Value* rows =
+              imported.IsArray() ? &imported : imported.Find("list");
+          if (rows != nullptr && rows->IsArray()) {
+            std::vector<std::string> taken;
+            for (const auto& existing : list)
+              taken.push_back(Text(existing, "id"));
+            for (auto& row : rows->array) {
+              if (!row.IsObject()) continue;
+              const std::string id = RuleIdFor(kind, Text(row, "id"), taken);
+              row.Set("id", Value::String(id));
+              taken.push_back(id);
+            }
+          }
+        }
+        result = crud.Import(imported);
+      } else if (action == "save_global") {
         auto candidate = documents_;
         candidate.Find(kind)->Set("enabled",
                                   Value::Bool(text("enabled") == "true"));
@@ -300,11 +358,16 @@ std::string NativeBackend::Editor(const std::string& payload) {
     auto offset =
         static_cast<std::size_t>(std::max<int64_t>(0, Number(query, "offset")));
     if (offset > list.size()) offset = list.size();
-    for (auto i = offset; i < std::min(offset + 100, list.size()); ++i)
-      Item(&state, std::to_string(i),
+    for (auto i = offset; i < std::min(offset + 100, list.size()); ++i) {
+      // Only the identity-aware kinds switch their item id; the other forms
+      // keep the positional key the UI already uses.
+      const std::string stable = HasRuleIdentity(kind) ? Text(list[i], "id")
+                                                       : std::string();
+      Item(&state, stable.empty() ? std::to_string(i) : stable,
            Text(list[i], "name",
                 Text(list[i], "url", Text(list[i], "host", std::to_string(i)))),
            Text(list[i], "type"), Boolean(list[i], "enabled", true));
+    }
     state.Set("offset", Value::Integer(offset));
     state.Set("total", Value::Integer(list.size()));
     if (selected >= static_cast<int64_t>(list.size())) selected = -1;
