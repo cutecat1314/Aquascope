@@ -189,6 +189,10 @@ export default class EntryAbility extends UIAbility {
   async mediaFile(payload: string): Promise<string | null> { return this.documents().mediaFile(payload); }
 
   async startVpn(params: NativeCaptureParameters): Promise<boolean> {
+    if (typeof vpnExtension.startVpnExtensionAbility !== 'function' ||
+        typeof vpnExtension.stopVpnExtensionAbility !== 'function') {
+      throw new Error('vpn_extension_unavailable');
+    }
     const token: number = VpnStateStore.beginStart();
     const paramsJson: string = this.buildVpnParamsJson(params, token);
     const want: Want = this.buildVpnWant(paramsJson);
@@ -237,7 +241,9 @@ export default class EntryAbility extends UIAbility {
           if (Date.now() >= deadline) {
             // Keep the original token: stopped() must publish this error, while
             // cancelStart() would advance the token and discard the update.
-            throw new Error('Timed out waiting for the VPN tunnel');
+            // The observer is API 26 only; on API 20-25 the tunnel start is
+            // confirmed by VpnStateStore polling, so surface a typed timeout.
+            throw new Error('vpn_start_timeout');
           }
           await new Promise<void>((done: () => void) => { setTimeout(done, 50); });
         }

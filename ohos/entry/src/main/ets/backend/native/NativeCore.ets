@@ -24,9 +24,19 @@ export class NativeCore {
       return false;
     }
     try {
-      const caDirectory: string = certificateManager.getCertificateStorePath({
-        certType: certificateManager.CertType.CA_CERT_SYSTEM
-      });
+      // The certificate store path exists since API 18, below the API 20 floor.
+      // Guard anyway so an older or trimmed system keeps the default OpenSSL
+      // trust paths instead of failing the whole native initialization.
+      let caDirectory: string = '';
+      if (typeof certificateManager.getCertificateStorePath === 'function') {
+        try {
+          caDirectory = certificateManager.getCertificateStorePath({
+            certType: certificateManager.CertType.CA_CERT_SYSTEM
+          });
+        } catch (error) {
+          caDirectory = '';
+        }
+      }
       const raw: string = core.initialize(supportRoot, caDirectory) as string;
       const result: NativeDispatchResult = JSON.parse(raw) as NativeDispatchResult;
       NativeCore.ready = result.ok;

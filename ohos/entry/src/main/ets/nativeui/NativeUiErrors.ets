@@ -88,6 +88,14 @@ export class NativeUiErrors {
       case 'native_route_required': return $r('app.string.native_error_native_route_required');
       case 'native_ui_disposed': return $r('app.string.native_error_native_ui_disposed');
       case 'native_ui_failed': return $r('app.string.native_error_native_ui_failed');
+      // Platform capability codes produced by the ArkTS layer. They are not in
+      // the C++ error contract, but a missing system capability must still be
+      // explained instead of surfacing a raw code or a silent timeout.
+      case 'background_unavailable': return $r('app.string.native_error_background_unavailable');
+      case 'scan_unavailable': return $r('app.string.native_error_scan_unavailable');
+      case 'share_unavailable': return $r('app.string.native_error_share_unavailable');
+      case 'vpn_extension_unavailable': return $r('app.string.native_error_vpn_extension_unavailable');
+      case 'vpn_start_timeout': return $r('app.string.native_error_vpn_start_timeout');
       case 'navigation_busy': return $r('app.string.native_error_navigation_busy');
       case 'no_response': return $r('app.string.native_error_no_response');
       case 'not_implemented': return $r('app.string.native_error_not_implemented');

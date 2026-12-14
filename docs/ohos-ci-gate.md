@@ -255,9 +255,9 @@ HarmonyOS 26.0.0 起，Dialog、Toast、AlphabetIndexer 与文本选择菜单默
   python tool/api26_adaptation_check.py
   ```
 
-  检查内容：公开模板与 native 探针的 `compatibleSdkVersion=6.0.0(20)` / `targetSdkVersion=26.0.0` / `compileSdkVersion=26.0.0` 三字段及其大小关系、`tool/sdk_version_check.py` 的 `26.0.0.105 / Release`、四处 `modelVersion=26.0.0`、入口模块的权限集合与 material metadata、`app.json5` 版本字段，以及源码中需要 API 26 显式处理的符号（`onScrollVisibleContentChange`、`AgentOperation`、`getClientSessionId`；material 关键词仍由 `material-policy` 阶段负责）。它不读取 SDK、签名材料、根 `build-profile.json5` 或 `local.properties`，因此可在无 SDK 环境运行；退出码 0 为通过，1 为发现偏差，2 为仓库根缺失。`--self-test` 用 5 个临时夹具（干净、target 漂移、modelVersion 漂移、缺 `compileSdkVersion`、空列表事件）验证判定不是恒真。
+  检查内容：公开模板与 native 探针的 `compatibleSdkVersion=6.0.0(20)` / `targetSdkVersion=26.0.0` / `compileSdkVersion=26.0.0` 三字段及其大小关系、`tool/sdk_version_check.py` 的 `26.0.0.105 / Release`、四处 `modelVersion=26.0.0`、入口模块的权限集合与 material metadata、`app.json5` 版本字段、源码中需要 API 26 显式处理的符号（`onScrollVisibleContentChange`、`AgentOperation`、`getClientSessionId`；material 关键词仍由 `material-policy` 阶段负责）、“功能 × API 版本”矩阵对应的 8 个能力探测点（VPN 授权观察者、`protectProcessNet`、系统 CA 路径、VPN 扩展、扫码、图片解码、系统分享、后台长时任务）、5 个能力缺失提示（`vpn_extension_unavailable`、`vpn_start_timeout`、`background_unavailable`、`scan_unavailable`、`share_unavailable`）是否在 `NativeUiErrors` 与三套 locale 中齐全，以及兼容性文档第 13 节矩阵的 12 个功能行。它不读取 SDK、签名材料、根 `build-profile.json5` 或 `local.properties`，因此可在无 SDK 环境运行；退出码 0 为通过，1 为发现偏差，2 为仓库根缺失。`--self-test` 用 5 个临时夹具（干净、target 漂移、modelVersion 漂移、缺 `compileSdkVersion`、空列表事件）验证判定不是恒真。
 
-  **本轮证据（Linux，无 SDK/pwsh）**：`--self-test` 输出 `API26_ADAPTATION_SELFTEST_OK 5/5`；默认真实扫描输出 `API26_ADAPTATION_OK baseline=26.0.0 floor=6.0.0(20) model=26.0.0 scanned 85 .ets files`，退出码均为 0。该阶段不替代 HAP 构建与真机验证。
+  **本轮证据（Linux，无 SDK/pwsh）**：`--self-test` 输出 `API26_ADAPTATION_SELFTEST_OK 9/9`；默认真实扫描输出 `API26_ADAPTATION_OK baseline=26.0.0 floor=6.0.0(20) model=26.0.0 scanned 85 .ets files`，退出码均为 0。该阶段不替代 HAP 构建与真机验证。
 
 ### 被否定的备选方案
 

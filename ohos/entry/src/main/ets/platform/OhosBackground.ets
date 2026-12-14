@@ -55,6 +55,9 @@ export class OhosBackground {
 
   private async startTask(): Promise<void> {
     if (this.active) return;
+    if (typeof backgroundTaskManager.startBackgroundRunning !== 'function') {
+      throw new Error('background_unavailable');
+    }
     try {
       const agent = await wantAgent.getWantAgent({
         wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: 'EntryAbility' }],

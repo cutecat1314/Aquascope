@@ -2555,6 +2555,26 @@
     {
       "name": "native_error_native_not_initialized",
       "value": "原生服务未就绪，请重启应用"
+    },
+    {
+      "name": "native_error_background_unavailable",
+      "value": "当前设备不支持后台长时任务，抓包或 MCP 可能在切到后台后中断"
+    },
+    {
+      "name": "native_error_scan_unavailable",
+      "value": "当前设备不支持扫码，请手动输入内容"
+    },
+    {
+      "name": "native_error_share_unavailable",
+      "value": "当前设备不支持系统分享，请改用复制或导出"
+    },
+    {
+      "name": "native_error_vpn_extension_unavailable",
+      "value": "当前设备不支持 VPN 扩展能力，无法启动抓包"
+    },
+    {
+      "name": "native_error_vpn_start_timeout",
+      "value": "VPN 连接启动超时，请在系统弹窗中允许 VPN 后重试"
     }
   ]
 }

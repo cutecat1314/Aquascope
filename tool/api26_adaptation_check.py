@@ -15,9 +15,14 @@ without hvigor:
   explicit handling (empty ``List`` index ``-1``, Agent Framework symbols
   removed in API 26.0.0)? Immersive material stays covered by
   ``tool/check_material_policy.py``.
+* do the optional/above-floor capabilities still keep their feature probes
+  (VPN observer, ``protectProcessNet``, system CA path, VPN extension, scan,
+  image decode, share, background task) and a localized message for the
+  degraded path?
+* does the "feature x API version" matrix still list every shipped feature?
 
 The compiled HAP and device behaviour cannot be verified here; see
-``docs/ohos-api-compatibility.md`` section 12 for those open items.
+``docs/ohos-api-compatibility.md`` sections 12 and 13 for those open items.
 """
 from __future__ import annotations
 
@@ -54,6 +59,7 @@ MODEL_FILES = [
     'test/native_probe/ohos/oh-package.json5',
     'test/native_probe/ohos/hvigor/hvigor-config.json5',
 ]
+UI_ERRORS = 'ohos/entry/src/main/ets/nativeui/NativeUiErrors.ets'
 SOURCE_ROOT = 'ohos/entry/src/main/ets'
 
 PERMISSIONS = {'ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING'}
@@ -64,6 +70,55 @@ FORBIDDEN_SOURCE = [
     ('onScrollVisibleContentChange', 'empty List reports index -1 when targetSdkVersion >= 26.0.0'),
     ('AgentOperation', 'AgentOperation was removed in API 26.0.0'),
     ('getClientSessionId', 'RequestContext.getClientSessionId was removed in API 26.0.0'),
+]
+
+# Each optional or above-floor system capability must keep a feature probe in
+# the named file, so a refactor cannot silently turn a guarded call into a hard
+# dependency. "minimum" is informational; HMS kits are versioned by HMS Core
+# rather than by the API level, hence the non-numeric label.
+CAPABILITY_PROBES = [
+    ('ohos/entry/src/main/ets/vpn/VpnAuthorization.ets',
+     "typeof exports.createVpnObserver !== 'function'",
+     'VPN authorisation observer', '26.0.0'),
+    ('ohos/entry/src/main/ets/vpn/VpnTunnel.ets',
+     "typeof protectedConnection.protectProcessNet !== 'function'",
+     'per-process network protection', '22'),
+    ('ohos/entry/src/main/ets/backend/native/NativeCore.ets',
+     "typeof certificateManager.getCertificateStorePath === 'function'",
+     'system CA store path', '18'),
+    ('ohos/entry/src/main/ets/entryability/EntryAbility.ets',
+     "typeof vpnExtension.startVpnExtensionAbility !== 'function'",
+     'VPN extension start', '11'),
+    ('ohos/entry/src/main/ets/platform/OhosServices.ets',
+     "typeof scanBarcode.startScanForResult !== 'function'",
+     'QR scanner', 'HMS ScanKit'),
+    ('ohos/entry/src/main/ets/platform/OhosServices.ets',
+     "typeof detectBarcode.decode !== 'function'",
+     'QR image decode', 'HMS ScanKit'),
+    ('ohos/entry/src/main/ets/platform/OhosServices.ets',
+     "typeof systemShare.ShareController !== 'function'",
+     'system share panel', 'HMS ShareKit'),
+    ('ohos/entry/src/main/ets/platform/OhosBackground.ets',
+     "typeof backgroundTaskManager.startBackgroundRunning !== 'function'",
+     'continuous background task', '9'),
+]
+
+# Missing capabilities must end in a localized message, never in a raw code or
+# a silent timeout. One entry per typed platform error.
+PLATFORM_ERROR_KEYS = [
+    'background_unavailable',
+    'scan_unavailable',
+    'share_unavailable',
+    'vpn_extension_unavailable',
+    'vpn_start_timeout',
+]
+
+# The feature matrix is a deliverable of the compatibility work. Keep the
+# user-facing feature names checked so a later edit cannot silently drop a row.
+MATRIX_DOC = 'docs/ohos-api-compatibility.md'
+MATRIX_FEATURES = [
+    '抓包', '请求详情', '流量规则', '工具箱', '证书', '历史', '回放',
+    'MCP', 'WebSocket', '脚本', 'VPN 授权', '后台任务',
 ]
 
 
@@ -291,6 +346,52 @@ def check_sources(findings: list[str], root: Path) -> int:
     return len(files)
 
 
+def check_capabilities(findings: list[str], root: Path) -> int:
+    for relative, marker, feature, minimum in CAPABILITY_PROBES:
+        path = root / relative
+        try:
+            text = strip_comments(path.read_text(encoding='utf-8', errors='replace'))
+        except OSError as error:
+            add(findings, f'{relative}: cannot read capability probe for {feature} ({error})')
+            continue
+        if marker not in text:
+            add(findings, f'{relative}: {feature} needs an explicit capability probe ({minimum}): {marker}')
+    try:
+        ui_text = strip_comments((root / UI_ERRORS).read_text(encoding='utf-8'))
+    except OSError as error:
+        add(findings, f'{UI_ERRORS}: cannot read ({error})')
+        return 0
+    localized = 0
+    for key in PLATFORM_ERROR_KEYS:
+        if f"case '{key}':" not in ui_text:
+            add(findings, f'{UI_ERRORS}: capability error {key!r} has no localized mapping')
+        for locale in ('base', 'zh_CN', 'en_US'):
+            relative = f'ohos/entry/src/main/resources/{locale}/element/string.json'
+            try:
+                names = {item.get('name') for item in load_json5(root / relative).get('string', [])}
+            except (OSError, ValueError) as error:
+                add(findings, f'{relative}: cannot parse ({error})')
+                continue
+            if f'native_error_{key}' not in names:
+                add(findings, f'{relative}: missing native_error_{key}')
+            else:
+                localized += 1
+    return localized
+
+
+def check_matrix_doc(findings: list[str], root: Path) -> None:
+    try:
+        text = (root / MATRIX_DOC).read_text(encoding='utf-8-sig')
+    except OSError as error:
+        add(findings, f'{MATRIX_DOC}: cannot read ({error})')
+        return
+    if '## 13.' not in text:
+        add(findings, f'{MATRIX_DOC}: the feature x API version matrix section is missing')
+    for feature in MATRIX_FEATURES:
+        if feature not in text:
+            add(findings, f'{MATRIX_DOC}: matrix row for {feature!r} is missing')
+
+
 def audit(root: Path) -> tuple[list[str], int]:
     findings: list[str] = []
     check_template(findings, root)
@@ -299,6 +400,8 @@ def audit(root: Path) -> tuple[list[str], int]:
     check_model_versions(findings, root)
     check_module(findings, root)
     check_app(findings, root)
+    check_capabilities(findings, root)
+    check_matrix_doc(findings, root)
     file_count = check_sources(findings, root)
     return findings, file_count
 
@@ -367,6 +470,18 @@ def write_fixture(root: Path, overrides: dict[str, str] | None = None,
         'modelVersion': BASELINE['modelVersion'], 'dependencies': {},
         'devDependencies': {'@ohos/hypium': '1.0.6'},
     }, indent=2)
+    probes: dict[str, list[str]] = {}
+    for relative, marker, _, _ in CAPABILITY_PROBES:
+        probes.setdefault(relative, []).append(marker)
+    for relative, markers in probes.items():
+        files[relative] = '\n'.join(markers) + '\n'
+    files[UI_ERRORS] = '\n'.join(f"case '{key}': return undefined;" for key in PLATFORM_ERROR_KEYS) + '\n'
+    for locale in ('base', 'zh_CN', 'en_US'):
+        files[f'ohos/entry/src/main/resources/{locale}/element/string.json'] = json.dumps({
+            'string': [{'name': f'native_error_{key}', 'value': key} for key in PLATFORM_ERROR_KEYS],
+        }, indent=2)
+    files[MATRIX_DOC] = '## 13. 功能 × API 版本矩阵（API 20–26）\n\n' + \
+        '\n'.join(f'| {feature} |' for feature in MATRIX_FEATURES) + '\n'
     files.update(extra_sources)
     files.update(overrides)
     for relative, content in files.items():
@@ -404,6 +519,20 @@ def self_test() -> int:
         ('empty_list_index', {}, {
             'ohos/entry/src/main/ets/nativeui/ListProbe.ets':
                 'List().onScrollVisibleContentChange((start, end) => {})\n'}, 1),
+        ('probe_removed', {
+            'ohos/entry/src/main/ets/vpn/VpnTunnel.ets': 'void 0;\n'}, {}, 1),
+        ('mapping_removed', {
+            UI_ERRORS: '\n'.join(f"case '{key}': return undefined;"
+                                 for key in PLATFORM_ERROR_KEYS if key != 'share_unavailable') + '\n'}, {}, 1),
+        ('message_removed', {
+            'ohos/entry/src/main/resources/zh_CN/element/string.json': json.dumps({
+                'string': [{'name': f'native_error_{key}', 'value': key}
+                           for key in PLATFORM_ERROR_KEYS if key != 'vpn_start_timeout'],
+            }, indent=2)}, {}, 1),
+        ('matrix_row_removed', {
+            MATRIX_DOC: '## 13. 功能 × API 版本矩阵（API 20–26）\n\n' +
+                        '\n'.join(f'| {feature} |' for feature in MATRIX_FEATURES if feature != '历史') + '\n',
+        }, {}, 1),
     ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix='api26-adaptation-') as temp:
