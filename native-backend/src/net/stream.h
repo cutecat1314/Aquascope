@@ -52,8 +52,27 @@ class Stream {
   std::string Protocol() const;
   bool Ready(uint32_t timeout_ms) const;
   SocketHandle socket() const { return socket_; }
+  // Fail-open support for the intercepted server handshake. While capturing,
+  // every byte the client sends is retained so the caller can replay the
+  // ClientHello to the origin when the handshake fails before we answered.
+  // Alert records we would emit are dropped instead of aborting the client, and
+  // once any handshake byte reaches the client a replay is no longer possible.
+  void BeginServerHandshakeCapture();
+  std::string TakeServerHandshakeBytes();
+  bool WroteServerHandshakeBytes() const { return wrote_server_handshake_; }
+  // Drops the TLS state and keeps the socket, turning the stream back into the
+  // raw byte transport used for passthrough.
+  void DropTls();
+  // Transport-BIO plumbing; public because the BIO callbacks are free
+  // functions in stream.cpp.
+  void RecordHandshakeBytes(const char* data, int length);
+  bool SuppressAlertRecord(const char* data, int length);
 
  private:
+  bool capturing_handshake_ = false;
+  bool suppress_alerts_ = false;
+  bool wrote_server_handshake_ = false;
+  std::string handshake_bytes_;
   SocketHandle socket_;
   bool owned_;
   ssl_st* ssl_ = nullptr;

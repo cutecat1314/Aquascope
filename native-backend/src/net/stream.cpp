@@ -45,8 +45,9 @@ bool TransientSocketFailure() {
 }
 int BioRead(BIO* bio, char* data, int length) {
   BIO_clear_retry_flags(bio);
-  const int n =
-      static_cast<Stream*>(BIO_get_data(bio))->ReadRaw(data, length);
+  auto* stream = static_cast<Stream*>(BIO_get_data(bio));
+  const int n = stream->ReadRaw(data, length);
+  if (n > 0) stream->RecordHandshakeBytes(data, n);
   // The sockets are blocking with SO_RCVTIMEO. A timeout/WOULDBLOCK is not a
   // fatal TLS error: without the retry flag OpenSSL records a syscall failure
   // and the whole SSL object becomes unusable, which later surfaces as
@@ -56,8 +57,9 @@ int BioRead(BIO* bio, char* data, int length) {
 }
 int BioWrite(BIO* bio, const char* data, int length) {
   BIO_clear_retry_flags(bio);
-  const int n =
-      static_cast<Stream*>(BIO_get_data(bio))->WriteRaw(data, length);
+  auto* stream = static_cast<Stream*>(BIO_get_data(bio));
+  if (stream->SuppressAlertRecord(data, length)) return length;
+  const int n = stream->WriteRaw(data, length);
   if (n < 0 && TransientSocketFailure()) BIO_set_retry_write(bio);
   return n;
 }
@@ -374,6 +376,54 @@ std::string Stream::Protocol() const {
   return selected ? std::string(reinterpret_cast<const char*>(selected), length)
                   : "http/1.1";
 }
+void Stream::BeginServerHandshakeCapture() {
+  handshake_bytes_.clear();
+  wrote_server_handshake_ = false;
+  capturing_handshake_ = true;
+  suppress_alerts_ = true;
+}
+std::string Stream::TakeServerHandshakeBytes() {
+  std::string bytes = std::move(handshake_bytes_);
+  handshake_bytes_.clear();
+  return bytes;
+}
+void Stream::RecordHandshakeBytes(const char* data, int length) {
+  if (!capturing_handshake_ || data == nullptr || length <= 0) return;
+  // The replay only needs the client's opening flight. Cap the buffer so a
+  // peer cannot grow memory during an aborted handshake.
+  constexpr std::size_t kMaxRecorded = 128u * 1024u;
+  if (handshake_bytes_.size() >= kMaxRecorded) return;
+  const std::size_t room = kMaxRecorded - handshake_bytes_.size();
+  handshake_bytes_.append(data, std::min<std::size_t>(room,
+                                                     static_cast<std::size_t>(length)));
+}
+bool Stream::SuppressAlertRecord(const char* data, int length) {
+  if (data == nullptr || length <= 0) return false;
+  const auto type = static_cast<unsigned char>(data[0]);
+  if (!suppress_alerts_) {
+    // 22 is the TLS handshake content type: once anything of ours reaches the
+    // client, a raw replay of its ClientHello would desynchronise its state.
+    if (type == 22) wrote_server_handshake_ = true;
+    return false;
+  }
+  if (type == 21) return true;  // drop our alert, the peer must keep waiting
+  if (type == 22) wrote_server_handshake_ = true;
+  return false;
+}
+void Stream::DropTls() {
+  if (ssl_ != nullptr) {
+    SSL_free(ssl_);
+    ssl_ = nullptr;
+  }
+  if (context_ != nullptr) {
+    SSL_CTX_free(context_);
+    context_ = nullptr;
+  }
+  authority_ = nullptr;
+  application_input_.clear();
+  capturing_handshake_ = false;
+  suppress_alerts_ = false;
+}
 bool Stream::SetCertificate(const std::string& host) {
   tls::CertificateMaterial material;
   std::string error;
@@ -439,10 +489,18 @@ bool Stream::StartServerTls(tls::CertificateAuthority* authority,
   BIO_set_data(bio, this);
   BIO_set_init(bio, 1);
   SSL_set_bio(ssl_, bio, bio);
+  BeginServerHandshakeCapture();
   if (SSL_accept(ssl_) != 1) {
+    // Keep the recorded ClientHello for the caller's fail-open replay, but stop
+    // suppressing alerts so the passthrough path behaves like a normal socket.
+    capturing_handshake_ = false;
+    suppress_alerts_ = false;
     *error = "client_tls_handshake_failed";
     return false;
   }
+  capturing_handshake_ = false;
+  suppress_alerts_ = false;
+  handshake_bytes_.clear();
   return true;
 }
 bool Stream::StartClientTls(const std::string& host, const std::string& ca_pem,

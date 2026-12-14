@@ -30,6 +30,12 @@ struct ProtocolOptions {
   std::string upstream_ca_pem;
   std::string upstream_ca_directory;
   std::function<bool(const std::string&)> decrypt_host;
+  // Fail-open hooks. `tls_fallback` reports a degraded intercepted handshake
+  // (host, reason) so it can be queried and never passes for decryption;
+  // `tls_passthrough` remembers hosts whose certificate the client rejected, so
+  // later connections to them are tunneled raw instead of retrying the MITM.
+  std::function<void(const std::string&, const std::string&)> tls_fallback;
+  std::function<bool(const std::string&)> tls_passthrough;
   std::shared_ptr<tls::ClientCertMatcher> client_certificates;
   std::function<std::unique_ptr<net::Stream>(const std::string&, uint16_t,
                                              std::string*)>
@@ -62,7 +68,9 @@ class ProtocolSession {
       std::function<bool(const interceptors::Exchange&)> stream_head = {},
       std::function<bool(const std::string&)> stream_bytes = {});
   bool Tunnel(net::Stream& client, const std::string& host, uint16_t port,
-              bool tls_upstream, std::string* error);
+              bool tls_upstream, std::string* error,
+              const std::string& prefix = std::string(),
+              const std::string& degraded = std::string());
   bool Pump(net::Stream& client, net::Stream& upstream, uint64_t id,
             const std::string& kind, std::string* error);
   std::unique_ptr<net::Stream> Connect(const std::string& host, uint16_t port,

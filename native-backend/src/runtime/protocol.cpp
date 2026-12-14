@@ -936,6 +936,10 @@ bool ProtocolSession::Handle(net::Stream& client, std::string* error) {
   }
   bool decrypt = options_.enable_ssl && options_.authority &&
                  (!options_.decrypt_host || options_.decrypt_host(target.host));
+  if (decrypt && options_.tls_passthrough &&
+      options_.tls_passthrough(target.host))
+    return Tunnel(client, target.host, target.port, false, error, std::string(),
+                  "tls_passthrough_after_certificate_rejection");
   if (!decrypt) return Tunnel(client, target.host, target.port, false, error);
   std::string first;
   if (!client.Exact(1, &first)) return false;
@@ -943,8 +947,23 @@ bool ProtocolSession::Handle(net::Stream& client, std::string* error) {
   if (static_cast<unsigned char>(first[0]) != 0x16)
     return Tunnel(client, target.host, target.port, false, error);
   if (!client.StartServerTls(options_.authority, target.host, options_.http2,
-                             error))
-    return false;
+                             error)) {
+    const std::string reason = *error;
+    if (options_.tls_fallback) options_.tls_fallback(target.host, reason);
+    // Fail open only when the client has not seen any of our handshake bytes:
+    // then it is still waiting and its recorded ClientHello can be replayed to
+    // the origin over a raw TCP leg. After a certificate rejection the client
+    // already holds forged-handshake state, so the connection cannot continue
+    // and only the remembered passthrough for later connections helps.
+    if (client.WroteServerHandshakeBytes()) return false;
+    const std::string prefix = client.TakeServerHandshakeBytes();
+    client.DropTls();
+    std::string tunnel_error;
+    const bool ok = Tunnel(client, target.host, target.port, false,
+                           &tunnel_error, prefix, reason);
+    if (!ok) *error = tunnel_error.empty() ? reason : tunnel_error;
+    return ok;
+  }
   if (client.Protocol() == "h2") {
     std::string preface;
     if (!client.Exact(sizeof(kH2Preface) - 1, &preface) ||
@@ -1408,7 +1427,8 @@ bool ProtocolSession::Exchange(
 }
 bool ProtocolSession::Tunnel(net::Stream& client, const std::string& host,
                              uint16_t port, bool tls_upstream,
-                             std::string* error) {
+                             std::string* error, const std::string& prefix,
+                             const std::string& degraded) {
   auto upstream = Connect(host, port, error);
   if (!upstream) return false;
   if (tls_upstream &&
@@ -1418,12 +1438,18 @@ bool ProtocolSession::Tunnel(net::Stream& client, const std::string& host,
   interceptors::Exchange e;
   e.request_id = capture_.next_id ? capture_.next_id() : 1;
   e.method = "CONNECT";
-  e.protocol = tls_upstream ? "TLS tunnel" : "TCP tunnel";
+  e.protocol = degraded.empty() ? (tls_upstream ? "TLS tunnel" : "TCP tunnel")
+                                : "TLS tunnel (passthrough)";
   e.url =
       (tls_upstream ? "tls://" : "tcp://") + host + ":" + std::to_string(port);
   e.status = 200;
+  if (!degraded.empty()) e.response_reason = degraded;
   if (capture_.begin) capture_.begin(e);
   if (capture_.complete) capture_.complete(e);
+  if (!prefix.empty() && !upstream->Write(prefix)) {
+    *error = "upstream_write_failed";
+    return false;
+  }
   auto ok = Pump(client, *upstream, e.request_id, "mqtt", error);
   if (capture_.end) capture_.end(e.request_id);
   return ok;

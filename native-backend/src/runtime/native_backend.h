@@ -99,6 +99,14 @@ class NativeBackend {
   std::atomic<bool> closed_{false};
   std::recursive_mutex control_;
   std::mutex audit_mutex_;
+  // Fail-open TLS state: the last degraded intercepted handshake plus a
+  // short-lived per-host window during which that host is tunneled raw.
+  std::mutex tls_fallback_mutex_;
+  uint64_t tls_fallback_count_ = 0;
+  std::string tls_fallback_host_;
+  std::string tls_fallback_reason_;
+  int64_t tls_fallback_ms_ = 0;
+  std::unordered_map<std::string, int64_t> tls_passthrough_until_;
   std::mutex platform_mutex_;
   std::condition_variable platform_changed_;
   bool platform_bound_ = false, vpn_running_ = false, platform_enabled_ = false;

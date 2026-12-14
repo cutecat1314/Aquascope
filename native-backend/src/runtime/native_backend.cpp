@@ -424,6 +424,37 @@ void NativeBackend::ConfigureProtocol() {
     }
     return true;
   };
+  options.tls_fallback = [this](const std::string& host,
+                                const std::string& reason) {
+    std::lock_guard<std::mutex> guard(tls_fallback_mutex_);
+    ++tls_fallback_count_;
+    tls_fallback_host_ = host;
+    tls_fallback_reason_ = reason;
+    tls_fallback_ms_ = NowMs();
+    const int64_t until = tls_fallback_ms_ + 10 * 60 * 1000;
+    if (tls_passthrough_until_.size() >= 64) {
+      for (auto it = tls_passthrough_until_.begin();
+           it != tls_passthrough_until_.end();) {
+        if (it->second < tls_fallback_ms_) {
+          it = tls_passthrough_until_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      if (tls_passthrough_until_.size() >= 64) tls_passthrough_until_.clear();
+    }
+    tls_passthrough_until_[host] = until;
+  };
+  options.tls_passthrough = [this](const std::string& host) {
+    std::lock_guard<std::mutex> guard(tls_fallback_mutex_);
+    auto found = tls_passthrough_until_.find(host);
+    if (found == tls_passthrough_until_.end()) return false;
+    if (found->second < NowMs()) {
+      tls_passthrough_until_.erase(found);
+      return false;
+    }
+    return true;
+  };
   options.connect = [this, config](const std::string& host, uint16_t port,
                                    std::string* error) {
     if (net::IsSelfEndpoint(host, port, capture_.port())) {
@@ -576,6 +607,19 @@ std::string NativeBackend::Snapshot() {
     field(command_pending ? std::to_string(command_id) : std::string("no-command"));
     if (command_pending) field(command_enabled ? "enable" : "disable");
     field(std::to_string(recovered_corrupt_bodies_));
+    uint64_t tls_fallback_count = 0;
+    std::string tls_fallback_host, tls_fallback_reason;
+    int64_t tls_fallback_ms = 0;
+    {
+      std::lock_guard<std::mutex> guard(tls_fallback_mutex_);
+      tls_fallback_count = tls_fallback_count_;
+      tls_fallback_host = tls_fallback_host_;
+      tls_fallback_reason = tls_fallback_reason_;
+      tls_fallback_ms = tls_fallback_ms_;
+    }
+    field(std::to_string(tls_fallback_count));
+    field(tls_fallback_host);
+    field(tls_fallback_reason);
 
     if (snapshot_initialized_ && key == snapshot_key_) {
       ++snapshot_cache_hits_;
@@ -593,6 +637,18 @@ std::string NativeBackend::Snapshot() {
 
     value.Set("recoveredCorruptBodies",
               json::Value::Integer(recovered_corrupt_bodies_));
+    if (tls_fallback_count > 0) {
+      // Degraded interception is reported separately from decrypted traffic:
+      // the counter only grows when a MITM handshake failed and the connection
+      // was tunneled (or dropped) instead of decrypted.
+      auto fallback = json::Value::Object();
+      fallback.Set("count", json::Value::Integer(
+                                static_cast<int64_t>(tls_fallback_count)));
+      fallback.Set("lastHost", json::Value::String(tls_fallback_host));
+      fallback.Set("lastReason", json::Value::String(tls_fallback_reason));
+      fallback.Set("lastTime", json::Value::String(IsoFromMs(tls_fallback_ms)));
+      value.Set("tlsFallback", fallback);
+    }
     if (history_available && !history_error.empty())
       value.Set("error", json::Value::String(history_error));
     if (!listening)
