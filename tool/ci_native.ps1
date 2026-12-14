@@ -101,6 +101,13 @@ Start-CiStage 'material-policy'
 Invoke-Checked python @('tool/check_material_policy.py', '--self-test')
 Invoke-Checked python @('tool/check_material_policy.py')
 Stop-CiStage
+Start-CiStage 'api26-config'
+# API 26 unifies compatible/target/compile into one string baseline and the
+# project model follows the IDE version. Keep the template, native probe, SDK
+# gate, module config and version-gated source rules in lockstep without an SDK.
+Invoke-Checked python @('tool/api26_adaptation_check.py', '--self-test')
+Invoke-Checked python @('tool/api26_adaptation_check.py')
+Stop-CiStage
 Start-CiStage 'shadow-and-entry'
 # Host binaries require the same compiler runtime as the CMake build process.
 $compilerBin = 'C:/msys64/ucrt64/bin'

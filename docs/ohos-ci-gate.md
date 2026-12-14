@@ -121,7 +121,7 @@ workflow 的 Preflight 已包含上述关键项（SDK 断言、20 GB、长路径
 
 ### C. 成功运行证据
 
-记录：run URL、run id、commit SHA、runner 名/标签、SDK 行、CTest/Node 计数、Debug/Release HAP 哈希、artifact `native-gate-evidence` 下载后的 SHA-256。artifact 中 `gate.log` 必须退出 0，`audit.log` 仍为 `blocking=0, contract_mismatch=0, integration_errors=0, unverified=11, stable_error=53, runtime_error=46`；`hap-sha256.txt` 必须含 `SDK: apiVersion=26 ...` 与 `API: min=60000020 target=260000026 compile=26.0.0.105 release=Release`；公开模板同时固定 `compatibleSdkVersion=6.0.0(20)` 与 `targetSdkVersion=26.0.0`。完整门禁还必须包含 `build_sdk_compat.ps1 -Api 20` 的 `warnings=0` 证据，兼容包也必须保持目标 `260000026`。这些结果不等同于已验证 API 20–25 设备；API 27+ 尚无适配结论。与本机哈希比较时只比较**同一源码提交、同一配置**；时间戳/签名不同则记录差异，不要求字节相同。
+记录：run URL、run id、commit SHA、runner 名/标签、SDK 行、CTest/Node 计数、Debug/Release HAP 哈希、artifact `native-gate-evidence` 下载后的 SHA-256。artifact 中 `gate.log` 必须退出 0，`audit.log` 仍为 `blocking=0, contract_mismatch=0, integration_errors=0, unverified=11, stable_error=53, runtime_error=46`；`hap-sha256.txt` 必须含 `SDK: apiVersion=26 ...` 与 `API: min=60000020 target=260000026 compile=26.0.0.105 release=Release`；公开模板同时固定 `compatibleSdkVersion=6.0.0(20)`、`targetSdkVersion=26.0.0` 与 `compileSdkVersion=26.0.0`。完整门禁还必须包含 `build_sdk_compat.ps1 -Api 20` 的 `warnings=0` 证据，兼容包也必须保持目标 `260000026`。这些结果不等同于已验证 API 20–25 设备；API 27+ 尚无适配结论。与本机哈希比较时只比较**同一源码提交、同一配置**；时间戳/签名不同则记录差异，不要求字节相同。
 
 ### D. 失败语义演练（需同仓库非主分支/PR，不得用 fork）
 
@@ -247,6 +247,17 @@ HarmonyOS 26.0.0 起，Dialog、Toast、AlphabetIndexer 与文本选择菜单默
   `--self-test`：退出码 0 表示四类临时夹具（干净文件、`uiMaterial` import、`systemMaterial` 调用、注释提及）全部符合预期，非零表示自检失败。默认真实扫描：退出码 0 表示无违规，1 表示发现违规并逐条输出 `file:line: token`，2 表示扫描根不存在。`tool/ci_native.ps1` 的 `material-policy` 阶段顺序执行上述两条命令，使用既有 `Invoke-Checked`；任一非零即终止完整门禁并保留输出。
 
   **2026-12-13 本轮证据**：`--self-test` 输出 `MATERIAL_POLICY_SELFTEST_OK 4/4`，退出码 0；默认真实扫描输出 `MATERIAL_POLICY_OK scanned 85 .ets files`，退出码 0。
+
+- API 26 基线一致性门禁（`api26-config` 阶段，2026-12-14 新增）：
+
+  ```powershell
+  python tool/api26_adaptation_check.py --self-test
+  python tool/api26_adaptation_check.py
+  ```
+
+  检查内容：公开模板与 native 探针的 `compatibleSdkVersion=6.0.0(20)` / `targetSdkVersion=26.0.0` / `compileSdkVersion=26.0.0` 三字段及其大小关系、`tool/sdk_version_check.py` 的 `26.0.0.105 / Release`、四处 `modelVersion=26.0.0`、入口模块的权限集合与 material metadata、`app.json5` 版本字段，以及源码中需要 API 26 显式处理的符号（`onScrollVisibleContentChange`、`AgentOperation`、`getClientSessionId`；material 关键词仍由 `material-policy` 阶段负责）。它不读取 SDK、签名材料、根 `build-profile.json5` 或 `local.properties`，因此可在无 SDK 环境运行；退出码 0 为通过，1 为发现偏差，2 为仓库根缺失。`--self-test` 用 5 个临时夹具（干净、target 漂移、modelVersion 漂移、缺 `compileSdkVersion`、空列表事件）验证判定不是恒真。
+
+  **本轮证据（Linux，无 SDK/pwsh）**：`--self-test` 输出 `API26_ADAPTATION_SELFTEST_OK 5/5`；默认真实扫描输出 `API26_ADAPTATION_OK baseline=26.0.0 floor=6.0.0(20) model=26.0.0 scanned 85 .ets files`，退出码均为 0。该阶段不替代 HAP 构建与真机验证。
 
 ### 被否定的备选方案
 
