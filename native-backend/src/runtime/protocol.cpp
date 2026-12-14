@@ -956,6 +956,23 @@ bool ProtocolSession::Handle(net::Stream& client, std::string* error) {
   }
   if (!client.Exact(1, &first)) return false;
   client.PutBack(first);
+  // A client that offered no ALPN (or ignored our selection) can still switch
+  // to HTTP/2 with the plaintext preface inside the tunnel. Detect it before
+  // the HTTP/1.1 parser turns "PRI * HTTP/2.0" into a bogus PRI request.
+  if (std::toupper(static_cast<unsigned char>(first[0])) == 'P') {
+    std::string line;
+    if (client.Head(&line)) {
+      if (line == std::string(kH2Preface, kH2PrefaceHead)) {
+        std::string tail;
+        if (!client.Exact(6, &tail) || tail != "SM\r\n\r\n") {
+          *error = "invalid_h2_preface";
+          return false;
+        }
+        return H2(client, "https", error);
+      }
+      client.PutBack(line);
+    }
+  }
   if (!std::isalpha(static_cast<unsigned char>(first[0])))
     return Tunnel(client, target.host, target.port, true, error);
   return Http(client, "https", request.target, error);
@@ -1543,7 +1560,20 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
                      pipe->done = true;
                    });
   };
-  while ((!running_ || running_->load()) && !connection.goaway()) {
+  // A client GOAWAY ends the connection for new streams but must not abandon
+  // responses already in flight. Drain them for a bounded grace period, then
+  // close; the previous loop exited immediately and truncated every active
+  // response when a browser reused a connection being torn down.
+  bool goaway_received = false;
+  auto drain_deadline = std::chrono::steady_clock::time_point::max();
+  while (!running_ || running_->load()) {
+    if (connection.goaway()) {
+      if (pending.empty()) break;
+      const auto now = std::chrono::steady_clock::now();
+      if (drain_deadline == std::chrono::steady_clock::time_point::max())
+        drain_deadline = now + std::chrono::seconds(5);
+      if (now >= drain_deadline) break;
+    }
     for (auto it = pending.begin(); it != pending.end();) {
       auto& p = it->second;
       bool erase = false;
@@ -1645,8 +1675,16 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
           cancel(it->second.pipe);
           pending.erase(it);
         }
+      } else if (event.kind == H2EventKind::kGoAway) {
+        goaway_received = true;
       }
     }
+  }
+  if (!goaway_received) {
+    uint32_t last_stream_id = 0;
+    for (const auto& item : pending)
+      last_stream_id = std::max(last_stream_id, item.first);
+    client.Write(connection.SendGoAway(last_stream_id, 0));
   }
   return true;
 }
