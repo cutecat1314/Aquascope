@@ -180,15 +180,25 @@ export struct NativeUnicodePage {
     } catch (error) { if (this.active) this.error = (error as Error).message; }
     finally { if (this.active) this.busy = false; }
   }
+  /** Switching direction invalidates the previous result; keep it from reading as the new one. */
+  private switchMode(mode: string): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    if (this.data.output.length > 0) {
+      const next: NativeEditorResult = this.copy();
+      next.output = '';
+      this.data = next;
+    }
+  }
   @Builder
   segment() {
     Row() {
       Button($r('app.string.native_encode')).layoutWeight(1).height(36).fontSize(14).borderRadius(10)
         .fontColor(this.mode === 'encode' ? this.accent : $r('app.color.native_muted'))
-        .backgroundColor(this.mode === 'encode' ? this.tint : Color.Transparent).onClick(() => this.mode = 'encode')
+        .backgroundColor(this.mode === 'encode' ? this.tint : Color.Transparent).onClick(() => this.switchMode('encode'))
       Button($r('app.string.native_decode')).layoutWeight(1).height(36).fontSize(14).borderRadius(10)
         .fontColor(this.mode === 'decode' ? this.accent : $r('app.color.native_muted'))
-        .backgroundColor(this.mode === 'decode' ? this.tint : Color.Transparent).onClick(() => this.mode = 'decode')
+        .backgroundColor(this.mode === 'decode' ? this.tint : Color.Transparent).onClick(() => this.switchMode('decode'))
     }.width('100%').padding(3).borderRadius(13).backgroundColor($r('app.color.native_surface'))
   }
   build() {
@@ -300,12 +310,34 @@ export struct NativeJsonTreePage {
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
   @StorageLink('nativeUiTint') tint: string = '#1A4A6CF7';
   @State document: string = '{}';
+  @State source: string = '';
   @State busy: boolean = false;
   @State error: ResourceStr = '';
   private active: boolean = false;
   private card: NativeCardModifier = new NativeCardModifier();
   aboutToAppear(): void { this.active = true; }
   aboutToDisappear(): void { this.active = false; }
+  /** The tree can only edit nodes, so a paste box is the way in for a whole document. */
+  private applySource(): void {
+    const text: string = this.source.trim();
+    if (text.length === 0) return;
+    try {
+      JSON.parse(text);
+    } catch (_) {
+      this.error = $r('app.string.native_json_invalid');
+      return;
+    }
+    this.error = '';
+    this.document = text;
+  }
+  /** Apply a pending paste first, so the format buttons never act on the stale tree. */
+  private act(action: string): void {
+    if (this.source.trim().length > 0) {
+      this.applySource();
+      if (this.error !== '') return;
+    }
+    this.run(action);
+  }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
     this.busy = true; this.error = '';
@@ -327,7 +359,7 @@ export struct NativeJsonTreePage {
     Column({ space: 10 }) {
       NativeSecondaryHeader({ title: NativeUiCatalog.title('jsonTree'), action: $r('app.string.native_format'),
         disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); },
-        onAction: () => this.run('format') })
+        onAction: () => this.act('format') })
       if (this.busy) { LoadingProgress().width(24).height(24) }
       if (this.error !== '') {
         Text(NativeUiErrors.resolve(this.error)).fontSize(12).fontColor($r('app.color.native_error')).maxLines(4)
@@ -336,12 +368,26 @@ export struct NativeJsonTreePage {
       List({ space: NativeUiTheme.LIST_SPACE }) {
         ListItem() {
           Column({ space: 8 }) {
+            Row() {
+              Text($r('app.string.native_json_source')).fontSize(12).fontColor($r('app.color.native_muted')).layoutWeight(1)
+              Button($r('app.string.native_clear')).fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
+                .enabled(!this.busy && this.source.length > 0).onClick(() => { this.source = ''; this.error = ''; })
+            }.width('100%')
+            TextArea({ text: this.source }).height(132).fontSize(13).fontFamily(NativeUiTheme.MONO).maxLength(524288)
+              .enabled(!this.busy).onChange((value: string) => { this.source = value; this.error = ''; })
+            Button($r('app.string.native_apply')).height(40).width('100%').fontSize(13).borderRadius(20)
+              .fontColor(this.accent).backgroundColor(this.tint)
+              .enabled(!this.busy && this.source.trim().length > 0).onClick(() => this.applySource())
+          }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
+        }
+        ListItem() {
+          Column({ space: 8 }) {
             NativeJsonTree({ document: this.document, onChange: (value: string) => this.document = value })
             Row({ space: 10 }) {
               Button($r('app.string.native_format')).layoutWeight(1).height(40).fontSize(13).borderRadius(20)
-                .fontColor(this.accent).backgroundColor(this.tint).enabled(!this.busy).onClick(() => this.run('format'))
+                .fontColor(this.accent).backgroundColor(this.tint).enabled(!this.busy).onClick(() => this.act('format'))
               Button($r('app.string.native_minify')).layoutWeight(1).height(40).fontSize(13).borderRadius(20)
-                .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy).onClick(() => this.run('minify'))
+                .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy).onClick(() => this.act('minify'))
             }.width('100%')
           }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
         }

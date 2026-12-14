@@ -59,6 +59,9 @@ export struct NativePausedPage {
       if (action === 'edit') this.editing = true;
       if (action === 'resume') this.notice = $r('app.string.native_paused_release');
       if (action === 'drop') this.notice = $r('app.string.native_action_drop');
+      // A decision ends the edit session; staying on the form would show the
+      // previous request's fields and only fail with pause_expired.
+      if (action === 'resume' || action === 'drop') this.editing = false;
     } catch (error) {
       if (this.active) this.error = (error as Error).message;
     } finally {

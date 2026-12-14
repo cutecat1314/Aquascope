@@ -2583,6 +2583,18 @@
     {
       "name": "native_copy_json",
       "value": "Copy JSON"
+    },
+    {
+      "name": "native_json_source",
+      "value": "JSON source"
+    },
+    {
+      "name": "native_apply",
+      "value": "Apply to tree"
+    },
+    {
+      "name": "native_json_invalid",
+      "value": "Invalid JSON, please check and retry."
     }
   ]
 }
