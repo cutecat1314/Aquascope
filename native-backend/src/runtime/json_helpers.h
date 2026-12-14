@@ -1,8 +1,11 @@
 #ifndef AQUASCOPE_RUNTIME_JSON_HELPERS_H
 #define AQUASCOPE_RUNTIME_JSON_HELPERS_H
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <map>
 #include <stdexcept>
+#include <string>
 
 #include "../storage/json_value.h"
 namespace aquascope::runtime {
@@ -36,6 +39,21 @@ inline int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::system_clock::now().time_since_epoch())
       .count();
+}
+inline std::string IsoFromMs(int64_t milliseconds) {
+  const std::time_t seconds = static_cast<std::time_t>(milliseconds / 1000);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &seconds);
+#else
+  gmtime_r(&seconds, &utc);
+#endif
+  const int fraction = static_cast<int>(milliseconds % 1000);
+  char buffer[40];
+  std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+                utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour,
+                utc.tm_min, utc.tm_sec, fraction < 0 ? fraction + 1000 : fraction);
+  return buffer;
 }
 inline json::Value Fields(const json::Value& query) {
   json::Value fields = json::Value::Object();

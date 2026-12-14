@@ -77,7 +77,7 @@ struct NativeTrafficRow {
       Row({ space: 8 }) {
         if (this.selectMode) {
           Stack() {
-            if (this.request.selected) { Circle().width(10).height(10).fill(this.accent) }
+            if (this.request.selected) { Stack().width(10).height(10).borderRadius(5).backgroundColor(this.accent) }
           }.width(20).height(20).borderRadius(10)
             .border({ width: 1.5, color: this.request.selected ? this.accent : $r('app.color.native_muted') })
         }

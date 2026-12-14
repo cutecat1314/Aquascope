@@ -153,7 +153,11 @@ ExportReport ExportHarZip(query::CaptureIndex* index, capture::BodyStore* store,
     json::Value record = json::Value::Object();
     record.Set("id", json::Value::Integer(static_cast<int64_t>(record_id)));
     record.Set("method", json::Value::String(summary.method));
-    record.Set("url", json::Value::String(summary.url));
+    const json::Value* redacted_request = entry.Find("request");
+    const json::Value* redacted_url =
+        redacted_request != nullptr ? redacted_request->Find("url") : nullptr;
+    record.Set("url", json::Value::String(
+                          redacted_url != nullptr ? redacted_url->AsString("") : ""));
     record.Set("status",
                json::Value::Integer(static_cast<int64_t>(summary.status)));
     record.Set("requestBody",

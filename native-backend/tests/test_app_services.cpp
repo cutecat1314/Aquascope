@@ -178,18 +178,18 @@ void TestServices() {
   const uint64_t job_id =
       started_id != nullptr ? static_cast<uint64_t>(started_id->AsInt(0)) : 0;
   Check(job_id > 0, "ui exportHar job id");
-  std::string state;
+  std::string zip_state;
   for (int attempt = 0; attempt < 400; ++attempt) {
     result = dispatch("exportHar", "{\"action\":\"status\",\"jobId\":" +
                                        std::to_string(job_id) + "}");
     aquascope::json::Value snapshot;
     if (!result.ok || !aquascope::json::Parse(result.output, &snapshot).ok) break;
     const auto* found_state = snapshot.Find("state");
-    state = found_state != nullptr ? found_state->AsString("") : "";
-    if (state != "running") break;
+    zip_state = found_state != nullptr ? found_state->AsString("") : "";
+    if (zip_state != "running") break;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  Check(state == "completed", "ui exportHar selected zip completes");
+  Check(zip_state == "completed", "ui exportHar selected zip completes");
   Check(std::filesystem::exists(zip_path),
         "ui exportHar selected zip file exists");
   result = dispatch("exportHar", "{\"action\":\"release\",\"jobId\":" +

@@ -303,6 +303,9 @@ int main(int argc, char** argv) {
     runtime::NativeBackend owner(argv[2]);
     std::_Exit(0);
   }
+  Check(runtime::IsoFromMs(0) == "1970-01-01T00:00:00.000Z" &&
+            runtime::IsoFromMs(1700000000123LL) == "2023-11-14T22:13:20.123Z",
+        "shared millisecond timestamps use the UI ISO format");
   auto root = (std::filesystem::temp_directory_path() /
                ("aquascope-production-" + std::to_string(runtime::NowMs())))
                   .string();
