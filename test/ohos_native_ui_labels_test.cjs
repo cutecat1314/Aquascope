@@ -196,6 +196,24 @@ test('newly classified runtime service errors have recoverable localized guidanc
     'app.string.native_error_action_unavailable');
 });
 
+test('platform command errors preserve retry semantics and localized guidance', () => {
+  const expected = new Map([
+    ['platform_state_unconfirmed', true],
+    ['platform_operation_busy', true],
+    ['runtime_closed', false]
+  ]);
+  const errors = JSON.parse(read(path.join(root, 'contracts/errors.json')));
+  const byCode = new Map(errors.errors.map((entry) => [entry.code, entry]));
+  const { fixture } = require('./support/native_runtime.cjs');
+  const { NativeUiErrors } = fixture().load('nativeui/NativeUiErrors', path.dirname(ets));
+  for (const [code, retriable] of expected) {
+    assert.equal(byCode.get(code)?.retriable, retriable, code);
+    const message = NativeUiErrors.message(code);
+    assert.equal(message.id, 'app.string.native_error_' + code, code);
+    assert.equal(NativeUiErrors.message(code + ':detail').id, message.id, code + ' with detail');
+  }
+});
+
 test('every mapped error code exists in base, zh_CN and en_US resources', () => {
   const source = read(path.join(ets, 'NativeUiErrors.ets'));
   const keys = new Set((source.match(/app\.string\.(native_error_[A-Za-z0-9_]+)/g) || [])

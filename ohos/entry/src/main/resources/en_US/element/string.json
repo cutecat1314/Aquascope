@@ -2675,6 +2675,18 @@
     {
       "name": "native_error_vpn_start_timeout",
       "value": "VPN connection timed out. Allow the VPN in the system dialog and try again"
+    },
+    {
+      "name": "native_error_platform_state_unconfirmed",
+      "value": "The app did not confirm the result in time. It may still have completed: check the capture state before repeating the action"
+    },
+    {
+      "name": "native_error_platform_operation_busy",
+      "value": "Another capture command is still running. Wait for it to finish and try again"
+    },
+    {
+      "name": "native_error_runtime_closed",
+      "value": "The capture service is shutting down. Reopen the app and try again"
     }
   ]
 }

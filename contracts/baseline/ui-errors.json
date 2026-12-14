@@ -461,6 +461,18 @@
     {
       "code": "websocket_not_connected",
       "retriable": false
+    },
+    {
+      "code": "platform_state_unconfirmed",
+      "retriable": true
+    },
+    {
+      "code": "platform_operation_busy",
+      "retriable": true
+    },
+    {
+      "code": "runtime_closed",
+      "retriable": false
     }
   ]
 }

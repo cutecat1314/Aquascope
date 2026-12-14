@@ -102,6 +102,11 @@ export class NativeUiErrors {
       case 'share_unavailable': return $r('app.string.native_error_share_unavailable');
       case 'vpn_extension_unavailable': return $r('app.string.native_error_vpn_extension_unavailable');
       case 'vpn_start_timeout': return $r('app.string.native_error_vpn_start_timeout');
+      // Platform command codes returned by the native backend. A backgrounded
+      // app can miss the receipt, so the state must be re-read before any retry.
+      case 'platform_state_unconfirmed': return $r('app.string.native_error_platform_state_unconfirmed');
+      case 'platform_operation_busy': return $r('app.string.native_error_platform_operation_busy');
+      case 'runtime_closed': return $r('app.string.native_error_runtime_closed');
       case 'navigation_busy': return $r('app.string.native_error_navigation_busy');
       case 'no_response': return $r('app.string.native_error_no_response');
       case 'not_implemented': return $r('app.string.native_error_not_implemented');

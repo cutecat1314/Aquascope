@@ -27,10 +27,10 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "afcb5d20d4ae7c0b9b09099d76b72e9a21ce9e2f775f72fa9bdb1f4ad686cd2d"
+      "sha256": "71d93e13d5577e0684b3ce0f356d3db83e1f4ad22bc9607daebabca6a1151bf3"
     }
   ],
-  "count": 115,
+  "count": 118,
   "errors": [
     {
       "code": "abi_retired",
@@ -383,6 +383,16 @@
       "source": "compatibility-contract"
     },
     {
+      "code": "platform_operation_busy",
+      "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "platform_state_unconfirmed",
+      "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
       "code": "port_in_use",
       "source": "native-core",
       "retriable": true
@@ -465,6 +475,11 @@
     {
       "code": "rules_changed",
       "retriable": true,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "runtime_closed",
+      "retriable": false,
       "source": "compatibility-contract"
     },
     {

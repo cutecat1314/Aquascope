@@ -2675,6 +2675,18 @@
     {
       "name": "native_error_vpn_start_timeout",
       "value": "VPN 连接启动超时，请在系统弹窗中允许 VPN 后重试"
+    },
+    {
+      "name": "native_error_platform_state_unconfirmed",
+      "value": "应用未在限定时间内确认结果，操作可能已经生效：请先核对抓包状态，再决定是否重新操作"
+    },
+    {
+      "name": "native_error_platform_operation_busy",
+      "value": "已有抓包命令正在执行，请等待其结束后再试"
+    },
+    {
+      "name": "native_error_runtime_closed",
+      "value": "抓包服务正在关闭，请重新打开应用后再试"
     }
   ]
 }
