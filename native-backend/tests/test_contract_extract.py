@@ -1,13 +1,33 @@
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
 UI_FILE = ROOT / "native-backend/src/runtime/router.cpp"
+sys.path.insert(0, str(ROOT / "tool"))
+import contract_extract
+
+SOURCES = [
+    "native-backend/src/runtime/router.cpp",
+    "native-backend/src/tools/features.cpp",
+    "native-backend/src/tools/tools.cpp",
+    "native-backend/src/mcp/surface.cpp",
+    "native-backend/src/core/core.cpp",
+    "ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets",
+    "contracts/baseline/ui-errors.json",
+]
+GENERATED = ["ui-methods.json", "feature-actions.json", "tool-operations.json",
+             "errors.json", "mcp-surface.json"]
+
+
+def to_crlf(path):
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
 
 
 def load(name):
@@ -81,6 +101,43 @@ class ContractExtractTest(unittest.TestCase):
             cwd=str(ROOT),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class ContractLineEndingTest(unittest.TestCase):
+    """A checkout is CRLF on Windows and LF everywhere else. Source stamps must
+    not depend on that, or every cross-platform commit turns all five contracts
+    stale for the other platform."""
+
+    def test_source_stamp_is_identical_for_crlf_and_lf(self):
+        (ROOT / "build").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
+            directory = Path(temporary)
+            lf = directory / "sample.cpp"
+            lf.write_bytes(b"int a = 1;\nint b = 2;\n")
+            crlf = directory / "sample-crlf.cpp"
+            crlf.write_bytes(b"int a = 1;\r\nint b = 2;\r\n")
+            self.assertNotEqual(lf.read_bytes(), crlf.read_bytes())
+            self.assertEqual(contract_extract.source(lf)["sha256"],
+                             contract_extract.source(crlf)["sha256"])
+
+    def test_check_passes_in_a_crlf_workspace(self):
+        relative = (["tool/contract_extract.py"] + SOURCES +
+                    ["contracts/" + name for name in GENERATED])
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            for name in relative:
+                target = workspace / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+                to_crlf(target)
+            self.assertIn(b"\r\n", (workspace / SOURCES[0]).read_bytes())
+            result = subprocess.run(
+                [sys.executable, str(workspace / "tool" / "contract_extract.py"), "--check"],
+                capture_output=True,
+                text=True,
+                cwd=str(workspace),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

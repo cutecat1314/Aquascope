@@ -2595,6 +2595,26 @@
     {
       "name": "native_json_invalid",
       "value": "Invalid JSON, please check and retry."
+    },
+    {
+      "name": "native_error_background_unavailable",
+      "value": "Background tasks are unavailable on this device. Capture or MCP may stop when the app leaves the foreground"
+    },
+    {
+      "name": "native_error_scan_unavailable",
+      "value": "Scanning is unavailable on this device. Enter the content manually"
+    },
+    {
+      "name": "native_error_share_unavailable",
+      "value": "System share is unavailable on this device. Use copy or export instead"
+    },
+    {
+      "name": "native_error_vpn_extension_unavailable",
+      "value": "This device does not support the VPN extension, so capture cannot start"
+    },
+    {
+      "name": "native_error_vpn_start_timeout",
+      "value": "VPN connection timed out. Allow the VPN in the system dialog and try again"
     }
   ]
 }

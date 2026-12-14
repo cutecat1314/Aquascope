@@ -40,6 +40,9 @@ export class OhosServices {
   }
 
   async scanCode(): Promise<string | null> {
+    if (typeof scanBarcode.startScanForResult !== 'function') {
+      throw new Error('scan_unavailable');
+    }
     try {
       const options: scanBarcode.ScanOptions = {
         scanTypes: [scanCore.ScanType.QR_CODE],
@@ -58,6 +61,9 @@ export class OhosServices {
   }
 
   async scanImage(path: string): Promise<string | null> {
+    if (typeof detectBarcode.decode !== 'function') {
+      throw new Error('scan_unavailable');
+    }
     try {
       const options: scanBarcode.ScanOptions = {
         scanTypes: [scanCore.ScanType.QR_CODE],
@@ -77,6 +83,10 @@ export class OhosServices {
 
   async share(text: string | null, title: string, isUrl: boolean,
               paths: string[]): Promise<ShareOutcome> {
+    if (typeof systemShare.ShareController !== 'function' ||
+        typeof systemShare.SharedData !== 'function') {
+      throw new Error('share_unavailable');
+    }
     if (this.sharing) {
       throw new Error('share_already_active: A share panel is already open');
     }

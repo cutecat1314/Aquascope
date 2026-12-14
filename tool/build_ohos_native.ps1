@@ -30,18 +30,65 @@ function Resolve-Tool([string]$Name, [string[]]$Candidates) {
   throw "Required tool '$Name' was not found."
 }
 
-function Invoke-Hvigor([string]$Node, [string]$Hvigor, [string[]]$Arguments) {
+function Invoke-Hvigor([string]$Node, [string]$Hvigor, [string[]]$Arguments, [string]$Root) {
+  # hvigor deletes a temporary signConfigCheckJson.json during the signing step.
+  # A concurrent IDE, another agent session or a leftover hvigor process can hold
+  # that file open, which aborts the build with
+  # "Failed to delete the file: ...\intermediates\default\temp\signConfigCheckJson.json".
+  # That is environment contention, not a code failure, so clear the stale temp
+  # directories and retry once. The first attempt log is always kept, and a lock
+  # that survives the retry is reported as an environment verdict instead of a
+  # generic build failure.
+  $lockPattern = 'Failed to delete the file'
   # hvigor prints compiler warnings on stderr. Windows PowerShell turns any
   # native stderr line into a terminating error while ErrorActionPreference is
   # Stop, which aborts a build that actually succeeded. Judge by exit code only.
   $previous = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    & $Node $Hvigor @Arguments 2>&1 | ForEach-Object { Write-Output $_ }
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+      $lines = @(& $Node $Hvigor @Arguments 2>&1 | ForEach-Object { "$_" })
+      $exitCode = $LASTEXITCODE
+      foreach ($line in $lines) { Write-Output $line }
+      if ($exitCode -eq 0) {
+        if ($attempt -eq 2) {
+          Write-Warning 'HVIGOR_ENVIRONMENT_RETRY: the retry after clearing a locked hvigor temp file succeeded. The first attempt failed on environment contention, not on code.'
+        }
+        return
+      }
+      $log = $lines -join [Environment]::NewLine
+      if ($log -notmatch $lockPattern) { throw "HAP build failed with exit code $exitCode" }
+      $logPath = Join-Path $Root ('build/logs/hvigor-attempt{0}.log' -f $attempt)
+      New-Item -ItemType Directory -Path (Split-Path -Parent $logPath) -Force | Out-Null
+      Set-Content -LiteralPath $logPath -Value $log -Encoding UTF8
+      if ($attempt -eq 2) {
+        throw ("HVIGOR_ENVIRONMENT_BLOCKED: hvigor still could not delete a temporary file after clearing hvigor temp directories and one retry (exit code {0}). " -f $exitCode) +
+          ("Attempt logs: {0}. " -f $logPath) +
+          'Verdict: environment contention (an IDE or another hvigor/agent process holding ohos/entry/build), not a code failure. ' +
+          'If those logs also contain compiler diagnostics, treat them as the real failure and fix the code; otherwise close the other builder and rerun the gate.'
+      }
+      Write-Warning ("HVIGOR_ENVIRONMENT_RETRY: first attempt failed on a locked temporary file; first attempt log kept at {0}. Clearing hvigor temp directories and retrying once." -f $logPath)
+      Clear-HvigorTemp -Root $Root
+    }
   } finally {
     $ErrorActionPreference = $previous
   }
-  if ($LASTEXITCODE -ne 0) { throw "HAP build failed with exit code $LASTEXITCODE" }
+}
+
+function Clear-HvigorTemp([string]$Root) {
+  # Only the intermediate temp directories are disposable; the rest of the
+  # build tree is reused to keep incremental builds fast.
+  $intermediates = Join-Path $Root 'ohos/entry/build/default/intermediates'
+  if (-not (Test-Path -LiteralPath $intermediates)) { return }
+  $directories = @(Get-ChildItem -LiteralPath $intermediates -Directory -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq 'temp' })
+  foreach ($directory in $directories) {
+    try {
+      Remove-Item -LiteralPath $directory.FullName -Recurse -Force -ErrorAction Stop
+    } catch {
+      Write-Warning ("HVIGOR_TEMP_CLEANUP_FAILED: {0} ({1})" -f $directory.FullName, $_.Exception.Message)
+    }
+  }
 }
 
 switch ($Mode) {
@@ -60,7 +107,8 @@ switch ($Mode) {
     $arguments += @('assembleHap', '--no-daemon')
     Push-Location (Join-Path $repoRoot 'ohos')
     try {
-      Invoke-Hvigor $node $hvigor $arguments
+      Clear-HvigorTemp -Root $repoRoot
+      Invoke-Hvigor $node $hvigor $arguments $repoRoot
     } finally { Pop-Location }
     $source = Join-Path $repoRoot 'ohos/entry/build/default/outputs/default/entry-default-signed.hap'
     if (-not (Test-Path -LiteralPath $source)) {
@@ -99,7 +147,7 @@ switch ($Mode) {
     $hvigor = Resolve-Tool "hvigorw.js" @((Join-Path $studio 'tools/hvigor/bin/hvigorw.js'))
     Push-Location $ProbeProject
     try {
-      Invoke-Hvigor $node $hvigor @('--mode', 'module', '-p', 'product=default', 'assembleHap', '--no-daemon')
+      Invoke-Hvigor $node $hvigor @('--mode', 'module', '-p', 'product=default', 'assembleHap', '--no-daemon') $repoRoot
     } finally {
       Pop-Location
     }

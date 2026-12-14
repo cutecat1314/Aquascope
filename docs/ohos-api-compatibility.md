@@ -141,3 +141,101 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tool/build_sdk_compat.ps1 -Api 24
 本文只覆盖"API 版本"这一个维度。机型形态、ABI、签名与系统能力见 [安装与运行覆盖](ohos-install-coverage.md)。
 
 本机只有 Windows PowerShell 5.1（无 `pwsh`），且默认执行策略禁止运行脚本；此时把上面的 `pwsh -NoProfile -ExecutionPolicy Bypass -File` 换成 `powershell -NoProfile -ExecutionPolicy Bypass -File`，或先在当前会话执行 `Set-ExecutionPolicy -Scope Process Bypass`（只影响本进程）。
+
+## 12. API 26 适配（2026-12-14）
+
+本轮只做静态可验证部分：无 DevEco SDK、无 `pwsh`、无设备，**HAP 构建、Hvigor 模型生效与真机行为均未验证**（见 12.5）。
+
+### 12.1 版本声明一致性
+
+| 文件 | 字段 | 值 | 说明 |
+| --- | --- | --- | --- |
+| `ohos/build-profile.example.json5` | `compatibleSdkVersion` / `targetSdkVersion` / `compileSdkVersion` | `6.0.0(20)` / `26.0.0` / `26.0.0` | 本轮补显式 `compileSdkVersion` |
+| `test/native_probe/ohos/build-profile.json5` | 同上 | 同上 | 探针与公开模板保持同值 |
+| `tool/build_sdk_compat.ps1` | 生成产品的 `targetSdkVersion` / `compileSdkVersion` | `26.0.0` / `26.0.0` | 兼容包只降 `compatibleSdkVersion` |
+| `tool/sdk_version_check.py` | `EXPECTED` | `26` / `26.0.0` / `26.0.0.105` / `Release` | 门禁与模板对齐，未改 |
+| `ohos/AppScope/app.json5` | 无 API 字段 | `1.0.1` / `1000001` | 应用版本，未改 |
+| `ohos/oh-package.json5`、`ohos/hvigor/hvigor-config.json5` | `modelVersion` | `26.0.0`（原 `5.1.0`） | 两处必须同值 |
+| `test/native_probe/ohos/` 同名两文件 | `modelVersion` | `26.0.0`（原 `5.1.0`） | 与主工程一致 |
+
+依据：`module.json` 的 `minAPIVersion` / `targetAPIVersion` / `compileSdkVersion` 分别来自这三个字段，官方要求 `compatible ≤ target ≤ compile`。API 26.0.0 起三字段统一为字符串语义化版本；低于 26 的 `compatibleSdkVersion` 仍用 `6.x.y(N)`。`compileSdkVersion` 对 HarmonyOS 工程本可省略（默认用 DevEco 内置 SDK），显式写 `26.0.0` 是为了把“编译基线 = 26.0.0”变成可断言事实，而不是依赖构建机安装了什么。
+
+### 12.2 已废弃接口
+
+- 逐个核对了本工程实际使用的 Kit 在 26.0.0 Release 的 API 差异清单（Ability Kit、ArkUI、Background Tasks Kit、Basic Services Kit、Network Kit、ArkData）：只看到新增 API、错误码、权限标注与起始版本修正，**没有 `废弃API` 行**；本轮没有需要替换的废弃接口。
+- 源码中不存在 API 12–20 期间常见的废弃写法：`@ohos.router`、`promptAction.showToast` 全局函数、`getContext(this)`、全局 `animateTo`、`startAbilityForResult`、`featureAbility`、`mediaquery` 均为 0 处。
+- 直接 `@ohos.*` 导入（`pasteboard`、`file.fs`、`buffer`、`security.certManager`）不是废弃接口，只是未改为 Kit 聚合导入；本轮不改，避免与 API 26 无关的 churn。
+- Agent Framework Kit 在 26.0.0 删除了 `AgentOperation` 与 `RequestContext.getClientSessionId()`；本工程未接入该 Kit，新增门禁防止后续误引入。
+- `startWindowIcon` / `startWindowBackground` 仍有效；API 19 起可选的 `startWindow` profile 会覆盖它们，本工程未使用增强启动页，不需要改。
+
+### 12.3 行为与权限模型变化
+
+| 26.0.0 变更 | 生效规则 | 本工程影响与处置 |
+| --- | --- | --- |
+| `List.onScrollVisibleContentChange` 空列表上报 `index = -1` | `targetSdkVersion ≥ 26.0.0` | 全工程未注册该事件；新增静态门禁禁止无处理地引入 |
+| `Image.autoResize` 在解码像素 > 5000 万时默认 `true` | 全部（起始 API 7） | 媒体预览 `NativeAdvancedPage` 的 `Image` 保留默认，按显示区域降采样，避免大图内存峰值；预览不要求原始像素 |
+| 沙箱 `/storage/Users/currentUser/appdata` 下无权限目录的 `stat`/`access` 由成功改为失败 | `targetSdkVersion ≥ 26.0.0` | 存储根是 `filesDir`（`el2/base/files`）；`OhosDocuments.exists()` 已把异常当“不存在”，选择器文件用 fd 读取，不受影响 |
+| 沉浸光感仅在 Navigation/NavDestination 标题栏或底部 TabBar 生效 | 26.0.0 新接口 | 已通过 module metadata 整体禁用，并保留 `check_material_policy.py` 红线 |
+| 默认浏览器需 `ohos.permission.DEFAULT_WEB_BROWSER` | 全部，下一正式版本生效 | 本应用不是浏览器：EntryAbility 只有 home skill，`querySchemes` 只用于能力查询，因此不申请该受限权限 |
+| ArkWeb Cookie 目录迁移、媒体库 `READ_IMAGEVIDEO` 范围、`GET_NETWORK_STATS` 权限标注 | 各自规则 | 未使用 ArkWeb、未申请媒体/网络统计权限，不涉及 |
+| ArkTS/JSVM 132→144、`ConvertXML` 文本节点修复、`WithTheme`/`NodeAdapter`/`EmbeddedComponent`/`LayoutPolicy` 行为变更 | 各自规则 | 源码均未使用，不涉及 |
+
+`Image` 之外没有其他受影响的 ArkUI 组件；`backgroundTaskManager.startBackgroundRunning`、`wantAgent`、VPN 扩展与 `createVpnObserver` 在 26.0.0 均未废弃，保留原有 `typeof` 守卫（API 20–25 回退路径不变）。
+
+### 12.4 Hvigor / 编译配置
+
+1. **`compileSdkVersion` 显式化**：公开模板、native 探针与兼容构建脚本统一写 `26.0.0`。官方文档说明 HarmonyOS 工程可省略该字段、写了必须等于 DevEco 配套 SDK；本仓库门禁本来就把 SDK 固定为 `26.0.0.105 / Release`，因此显式值不增加新的兼容约束，只是把“compatible ≤ target ≤ compile”变成可检查项。
+2. **`modelVersion` 5.1.0 → 26.0.0**：hvigor 文档规定该值默认取 DevEco 配套版本，允许范围是 `5.0.0` 到配套版本；`5.1.0` 合法但停留在旧工程模型。本仓库基线为 DevEco Studio 26.0.0 Release，故四处统一为 `26.0.0`。**这一项必须在有 hvigor 的环境复核**：若提示大于配套 `modelVersion`，说明 IDE 配套值不是 `26.0.0`，应回退为 IDE 提示值并同步四处。
+3. 兼容构建脚本生成的产品同步写 `compileSdkVersion`，避免 API 20–24 的隔离工程悄悄使用另一套编译基线；其 `targetAPIVersion=260000026` 校验保持不变。
+
+### 12.5 未验证项
+
+- 无 DevEco SDK / `pwsh`：**未构建 Debug/Release HAP，未跑 CTest/Node 全量门禁，未生成 API 20–24 兼容包**。本轮 Node 测试仅 13/42 可运行，其余 29 个分别因缺 `DEVECO_SDK_HOME`、缺 `ohos/local.properties`、缺宿主原生构建产物而失败，属环境限制。
+- `modelVersion = 26.0.0` 是否被 DevEco 26.0.0 的 hvigor 接受、是否改变构建行为：未验证。
+- API 26 真机行为（空列表索引、`Image` 降采样、`stat/access` 权限、VPN 授权观察者）：未验证；本机无设备。
+- `tool/api_compat_scan.py` 依赖 SDK `.d.ts`，本轮未运行；`tool/check_native_only.py` 需要 DevEco 生成的 `ohos/oh-package-lock.json5`，本沙箱缺失。
+- 本 Linux 检出中 `python tool/contract_extract.py --check` 报 5 个契约 stale：冻结文件的 SHA-256 是按 CRLF 检出计算的，而本沙箱是 LF。用 CRLF 复算 `ui-methods.json` 的源文件 4/5 与冻结值一致，`surface.cpp` 因原文件可能是混合换行无法复现。**未修改契约文件**；在 Windows 检出上应复跑 `--check` 复核。
+- API 27+ 前向适配不在本轮范围。
+
+### 12.6 新增静态门禁
+
+```powershell
+python tool/api26_adaptation_check.py --self-test
+python tool/api26_adaptation_check.py
+```
+
+只读检查：三字段与大小关系、SDK 门禁常量、四处 `modelVersion`、入口模块权限与 material metadata、`app.json5` 版本字段，源码中 `onScrollVisibleContentChange` / `AgentOperation` / `getClientSessionId` 的出现（material 关键词由 `check_material_policy.py` 单独负责），8 个能力探测点与 5 个能力缺失提示是否仍然存在，以及第 13 节矩阵的 12 个功能行是否齐全。已接入 `tool/ci_native.ps1` 的 `api26-config` 阶段（自检 + 真实扫描），自检从 5 例扩展到 9 例（新增能力探测被删、错误映射被删、单一语言提示被删、矩阵行被删）。
+
+## 13. 功能 × API 版本矩阵（API 20–26）
+
+矩阵依据：第 4 节的 SDK `@since` 扫描结果、各功能入口的源码调用点、以及 26.0.0 Release 的行为变更清单。图例：**可用** = 在下限内完整工作；**降级** = 功能仍可用但能力/精度低于 API 26；**不可用** = 已主动禁用或系统不提供。`HMS` 表示版本由 HMS Core 决定，不能用 API 级别推断。
+
+| 功能 | 依赖的系统能力与调用点 | 最低 API | API 20–25 | API 26 | 缺能力时的行为 |
+| --- | --- | --- | --- | --- | --- |
+| 抓包（VPN 隧道） | `VpnExtensionAbility`、`vpnExtension.startVpnExtensionAbility`、`KEEP_BACKGROUND_RUNNING`、N-API | 11 | 可用 | 可用 | 扩展不可用：`vpn_extension_unavailable` 提示，不再等 30 秒 |
+| 抓包（VPN 授权结果） | `createVpnObserver`、`onAuthorizationResult` / `offAuthorizationResult` | 26.0.0 | **降级**：系统 VPN 弹窗 + 状态轮询，30 秒超时提示 `vpn_start_timeout` | 可用：精确授权结果，拒绝走 `vpn_authorization_denied` | 已用 `typeof` 守卫，工厂缺失返回 `null` 走旧路径 |
+| 请求详情 | ArkUI `List`/`Text`/`Image`（7）、`pasteboard`（6/7）、分享（可选） | ≤20 | 可用 | 可用 | 分享不可用：`share_unavailable` |
+| 流量规则 | ArkUI 表单、原生规则引擎、文件选择器（9） | ≤20 | 可用 | 可用 | 文件选择失败沿用 `picker_*` 文案 |
+| 工具箱：二维码生成 | ArkUI `Canvas`（8）+ 原生编码 | ≤20 | 可用 | 可用 | — |
+| 工具箱：扫码 | HMS ScanKit `startScanForResult`（4.0.0(10)）/ `detectBarcode.decode`（4.1.0(11)），syscap `SystemCapability.Multimedia.Scan` | HMS 10 / 11 | 视 HMS Core：可用 / 不可用 | 同左 | `scan_unavailable` 提示，引导手动输入 |
+| 工具箱：系统分享 | HMS ShareKit `ShareController` / `SharedData`（4.1.0(11)） | HMS 11 | 视 HMS Core：可用 / 不可用 | 同左 | `share_unavailable` 提示，引导复制或导出 |
+| 工具箱：打开链接 | `bundleManager.canOpenLink`（12）+ `startAbility`（9） | 12 | 可用 | 可用 | 无匹配应用：入口置灰（`canLaunchUrl=false`） |
+| 证书 | `certManager.getCertificateStorePath`（18）、picker（9）、`fileIo`（9） | 18 | 可用（18 < 20） | 可用 | 取不到系统 CA 路径：传空目录，回退 OpenSSL 默认信任路径，应用不因此初始化失败 |
+| 历史 | `fileIo`（9）、picker（9）、可选分享 | ≤20 | 可用 | 可用 | 分享不可用同上 |
+| 回放 / 编辑器 | 原生编辑器 + picker（9） | ≤20 | 可用 | 可用 | — |
+| MCP | 原生 TCP 服务 + `backgroundTaskManager`（9）+ `wantAgent`（9） | 9 | 可用 | 可用 | 后台任务不可用：`background_unavailable`；MCP 路径记录状态并在下次刷新重试 |
+| WebSocket | 原生 TLS/HTTP2（OpenSSL），无额外 ArkTS 系统 API | N-API 9 | 可用 | 可用 | 握手失败沿用 `tls_*` 文案 |
+| 脚本 | QuickJS 原生运行时（工作线程在原生侧） | 9 | 可用 | 可用 | 超时/错误沿用 `javascript_*` 文案 |
+| 后台任务 | `startBackgroundRunning(DATA_TRANSFER)`（9）、`on('continuousTaskCancel')`（15）、`KEEP_BACKGROUND_RUNNING` | 15 | 可用 | 可用 | 启动接口缺失：`background_unavailable`；取消监听注册失败：停任务并清理 |
+| VPN 自环保护 | `VpnConnection.protectProcessNet`（22） | 22 | **降级**：包名过滤 | 可用 | 已用 `typeof` 守卫，直接跳过 |
+| 沉浸光感 | ArkUI material（26） | 26 | **不可用**（已禁用） | 禁用 | module metadata + `check_material_policy.py` 双重约束 |
+| 空列表索引语义 | `List.onScrollVisibleContentChange`（26） | 26 | 旧语义（保留原 start/end） | 空列表上报 `-1` | 未使用；门禁禁止无处理地引入 |
+
+补充说明：
+
+1. **降级不是失败**：VPN 授权观察者与 `protectProcessNet` 在 API 20–25 上都有等价路径（系统弹窗 + 状态轮询、包名过滤），不会弹出错误，也不会崩溃。
+2. **不可用必须有文案**：HMS 扫码/分享、VPN 扩展、后台任务、授权超时 5 类能力缺失都会抛带稳定 code 的 `Error`，由 `NativeUiErrors` 映射到 base/zh_CN/en_US 三套文案；未知错误仍回退原文，避免丢失诊断信息。
+3. **`canIUse` 与本仓库的选择**：能力检测统一用 `typeof X.member === 'function'` / `!== 'function'`。原因是这些调用点的高版本差异是"成员是否存在"，而 `canIUse` 需要准确的 SystemCapability 字符串；猜错会反而把可用功能判成不可用。`tool/api_compat_scan.py` 也把 `typeof` 与 `canIUse` 都识别为 `GUARDED`。
+4. **HMS 与 API 级别不等价**：扫码/分享依赖 HMS Core，`minAPIVersion` 达标不代表可用；反之 HMS Core 存在时 API 20 也可用。此项只能靠运行时探测与文案兜底。
+
+未验证：上述矩阵在 API 20–24 真机/模拟器上的实际表现（尤其 VPN 弹窗、后台任务保活、HMS 缺失场景）本沙箱无法验证；兼容构建结果见第 6 节，属于编译层证据，不等价于运行层。

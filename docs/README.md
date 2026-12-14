@@ -19,6 +19,8 @@
 
 ## 验证与阶段记录
 
+- [MCP 工具契约与客户端语义（expected_revision / target_index / platform_state_unconfirmed）](../SKILL.md)
+- [规则语义判定（R10 P2：redirect no-op / revision 粒度 / 索引与并发）](ohos-rule-semantics-p2.md)
 - [抓包链路代码验证](ohos-capture-chain-test.md)
 - [出站访问策略与 SSRF 防护](ohos-outbound-egress-policy.md)
 - [上游 h2 协商与 h2c CONNECT 边界](ohos-upstream-h2.md)

@@ -121,7 +121,7 @@ workflow 的 Preflight 已包含上述关键项（SDK 断言、20 GB、长路径
 
 ### C. 成功运行证据
 
-记录：run URL、run id、commit SHA、runner 名/标签、SDK 行、CTest/Node 计数、Debug/Release HAP 哈希、artifact `native-gate-evidence` 下载后的 SHA-256。artifact 中 `gate.log` 必须退出 0，`audit.log` 仍为 `blocking=0, contract_mismatch=0, integration_errors=0, unverified=11, stable_error=53, runtime_error=46`；`hap-sha256.txt` 必须含 `SDK: apiVersion=26 ...` 与 `API: min=60000020 target=260000026 compile=26.0.0.105 release=Release`；公开模板同时固定 `compatibleSdkVersion=6.0.0(20)` 与 `targetSdkVersion=26.0.0`。完整门禁还必须包含 `build_sdk_compat.ps1 -Api 20` 的 `warnings=0` 证据，兼容包也必须保持目标 `260000026`。这些结果不等同于已验证 API 20–25 设备；API 27+ 尚无适配结论。与本机哈希比较时只比较**同一源码提交、同一配置**；时间戳/签名不同则记录差异，不要求字节相同。
+记录：run URL、run id、commit SHA、runner 名/标签、SDK 行、CTest/Node 计数、Debug/Release HAP 哈希、artifact `native-gate-evidence` 下载后的 SHA-256。artifact 中 `gate.log` 必须退出 0，`audit.log` 仍为 `blocking=0, contract_mismatch=0, integration_errors=0, unverified=11, stable_error=53, runtime_error=46`；`hap-sha256.txt` 必须含 `SDK: apiVersion=26 ...` 与 `API: min=60000020 target=260000026 compile=26.0.0.105 release=Release`；公开模板同时固定 `compatibleSdkVersion=6.0.0(20)`、`targetSdkVersion=26.0.0` 与 `compileSdkVersion=26.0.0`。完整门禁还必须包含 `build_sdk_compat.ps1 -Api 20` 的 `warnings=0` 证据，兼容包也必须保持目标 `260000026`。这些结果不等同于已验证 API 20–25 设备；API 27+ 尚无适配结论。与本机哈希比较时只比较**同一源码提交、同一配置**；时间戳/签名不同则记录差异，不要求字节相同。
 
 ### D. 失败语义演练（需同仓库非主分支/PR，不得用 fork）
 
@@ -248,6 +248,17 @@ HarmonyOS 26.0.0 起，Dialog、Toast、AlphabetIndexer 与文本选择菜单默
 
   **2026-12-13 本轮证据**：`--self-test` 输出 `MATERIAL_POLICY_SELFTEST_OK 4/4`，退出码 0；默认真实扫描输出 `MATERIAL_POLICY_OK scanned 85 .ets files`，退出码 0。
 
+- API 26 基线一致性门禁（`api26-config` 阶段，2026-12-14 新增）：
+
+  ```powershell
+  python tool/api26_adaptation_check.py --self-test
+  python tool/api26_adaptation_check.py
+  ```
+
+  检查内容：公开模板与 native 探针的 `compatibleSdkVersion=6.0.0(20)` / `targetSdkVersion=26.0.0` / `compileSdkVersion=26.0.0` 三字段及其大小关系、`tool/sdk_version_check.py` 的 `26.0.0.105 / Release`、四处 `modelVersion=26.0.0`、入口模块的权限集合与 material metadata、`app.json5` 版本字段、源码中需要 API 26 显式处理的符号（`onScrollVisibleContentChange`、`AgentOperation`、`getClientSessionId`；material 关键词仍由 `material-policy` 阶段负责）、“功能 × API 版本”矩阵对应的 8 个能力探测点（VPN 授权观察者、`protectProcessNet`、系统 CA 路径、VPN 扩展、扫码、图片解码、系统分享、后台长时任务）、5 个能力缺失提示（`vpn_extension_unavailable`、`vpn_start_timeout`、`background_unavailable`、`scan_unavailable`、`share_unavailable`）是否在 `NativeUiErrors` 与三套 locale 中齐全，以及兼容性文档第 13 节矩阵的 12 个功能行。它不读取 SDK、签名材料、根 `build-profile.json5` 或 `local.properties`，因此可在无 SDK 环境运行；退出码 0 为通过，1 为发现偏差，2 为仓库根缺失。`--self-test` 用 5 个临时夹具（干净、target 漂移、modelVersion 漂移、缺 `compileSdkVersion`、空列表事件）验证判定不是恒真。
+
+  **本轮证据（Linux，无 SDK/pwsh）**：`--self-test` 输出 `API26_ADAPTATION_SELFTEST_OK 9/9`；默认真实扫描输出 `API26_ADAPTATION_OK baseline=26.0.0 floor=6.0.0(20) model=26.0.0 scanned 85 .ets files`，退出码均为 0。该阶段不替代 HAP 构建与真机验证。
+
 ### 被否定的备选方案
 
 - **B：逐组件调用 `systemMaterial(uiMaterial.Material.empty)`**。否决原因：必须 import 仅 26.0.0 存在的 `uiMaterial`，直接违反 API 20 兼容红线；`showAlertDialog` 不接受该属性，需要把 8 处确认框迁移到 `openCustomDialog`，并连带改动弹层状态与系统栏取色，改动面和回归风险远超单个 metadata。
@@ -267,3 +278,28 @@ HarmonyOS 26.0.0 起，Dialog、Toast、AlphabetIndexer 与文本选择菜单默
 - `native-backend/src/runtime/native_backend.cpp:705`：`CommitConfig` 对 `.aquascope/config.cnf` 的单文件原子替换；位于 `control_` 临界区和后端配置组租约内，不参与多文档规则事务。
 
 其余为 `materialize.cpp`、`capture_session.cpp`、`editor.cpp`、`native_backend.cpp`、`cert_authority.cpp` 的行号漂移。当前评估：无需因此修改 `write_coordinator.cpp`；若未来允许跨进程设置写入或 CA 导出与恢复并发，应重新评估 epoch/锁协调。新增 3 个隔离测试覆盖一致、篡改、缺失；完整 `STORAGE.contract` 同时覆盖真实仓库新鲜度。
+
+## 契约哈希换行归一化（2026-12-14，R10）
+
+`tool/contract_extract.py` 原先对工作区文件直接 `sha256(read_bytes())`，而检出换行随平台变化（Windows CRLF、Linux LF）。同一份源码在两个平台算出不同哈希：在一个平台生成的 5 个契约文件（`ui-methods`、`feature-actions`、`tool-operations`、`errors`、`mcp-surface`）会让另一个平台的 `--check` 全部报 stale。R10 已实际发生一次（并入其他分支后需本地重生成）。
+
+现改为哈希前把 `\r\n` 归一化为 `\n`：换行不同、内容相同则哈希一致，只有真实编辑才改变哈希。R10 一次性重生成 5 个文件的 35 个 `sha256` 值，`count`、行号和条目均未变化。`storage_inventory.py` 与 `deps_inventory.py` 不按字节哈希，它们用 `read_text()`（通用换行）比较生成内容与源码行号、用文本匹配校验 pin，因此本身与换行无关；两者已各有 CRLF 工作区用例守护。
+
+回归用例（CTest 内）：
+
+- `CONTRACT.native`：`test_source_stamp_is_identical_for_crlf_and_lf` 证明同一内容 CRLF/LF 哈希相同且原始字节不同；`test_check_passes_in_a_crlf_workspace` 在全部转成 CRLF 的临时工作区运行 `--check` 必须退出 0。
+- `STORAGE.contract`：`test_check_passes_in_a_crlf_workspace` 用 CRLF 化的 `contracts/` + `native-backend/src` + ArkTS backend 树运行 `--check`。
+- `NATIVE.dependencies`：`test_dependency_pins_survive_crlf_provenance_records` 用 CRLF 的记录文件运行 `deps_inventory.check()`。
+
+## hvigor 临时文件占用：环境失败与代码失败分开（2026-12-14，R10）
+
+`SignHap` 阶段会创建并删除 `ohos/entry/build/default/intermediates/.../temp/signConfigCheckJson.json`。同一台机器上还有 IDE、其他 agent 会话或残留 hvigor 进程持有该文件时，构建以 `Failed to delete the file: ...\temp\signConfigCheckJson.json` 失败，重跑即通过：这是环境占用，不是代码缺陷，但原先与真实编译失败在结论上无法区分。
+
+`tool/build_ohos_native.ps1` 现在：
+
+1. 每次 `FullHap` 构建前清理 `ohos/entry/build/default/intermediates/**/temp`（只删临时目录，保留增量构建产物）。
+2. 失败输出匹配 `Failed to delete the file` 时保留首次日志到 `build/logs/hvigor-attempt1.log`，清理临时目录后**只重试一次**；重试成功给出 `HVIGOR_ENVIRONMENT_RETRY` 警告并说明首次失败属环境占用。
+3. 重试后仍为同一错误时抛出 `HVIGOR_ENVIRONMENT_BLOCKED`，附第二次日志 `build/logs/hvigor-attempt2.log`，结论写明“环境占用，非代码失败”，并提示若日志中同时存在编译诊断则按代码失败处理。
+4. 不匹配该错误串的失败不重试，直接 `HAP build failed with exit code N`，保持代码失败的原语义。
+
+本地验证（Linux + PowerShell 7.4.6，用假 hvigor 复现三种场景）：锁一次→清理后重试成功并保留首次日志；锁持续→`HVIGOR_ENVIRONMENT_BLOCKED` 且两次日志都在；纯编译错误→不重试、直接代码失败结论。**该验证只覆盖脚本分支逻辑，Windows PowerShell 5.1 + 真实 hvigor 下的 `SignHap` 复现仍需在 runner 上执行。**

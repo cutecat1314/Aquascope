@@ -3,19 +3,19 @@
   "sources": [
     {
       "path": "native-backend/src/runtime/router.cpp",
-      "sha256": "c1e7311e7324cc0e62f6155d2410e4249cd044da66b39fd67ce470b4567575c6"
+      "sha256": "e563c87e5cc47819a103f64002735a7eb1ce933c342da1dec9bcd7c05ff8b9bc"
     },
     {
       "path": "native-backend/src/tools/features.cpp",
-      "sha256": "951632bf9197be070eba18d480b56fe23f2b34e3140b6b77bd41ad96d4e594ff"
+      "sha256": "3cee5ca72184b83a9a4572a83b09f15253a00a92a22225c8358eb75e02f2b82f"
     },
     {
       "path": "native-backend/src/tools/tools.cpp",
-      "sha256": "35a4336b7dc1a00e2949fdbcb2c97bbe386f2a2fbba2007996bdb656736fe950"
+      "sha256": "d696d3ea257da599c524fa4ab8419acfb7508ec57ec9d838572afb17c165335e"
     },
     {
       "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "2663e0e4817baadc5e320e0d3f5ab06b259a1b28d641426a19ad11805bb208cf"
+      "sha256": "97ddf6ab3a49dedec40d7fa7dbf4d7bed9825c24608e6291e36fa7867fd88081"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -23,11 +23,11 @@
     },
     {
       "path": "ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets",
-      "sha256": "d9fe79d323040da95c5f49a12a7a54d0a74a099ddb777e53fb25923431d1e130"
+      "sha256": "14cae54cd0cf3e9378d8f0fb31de2ee87f989967c5d405a7765592fead123fea"
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "936e2cf259583bf772785114c516848dfd450d0cdf798c5671f8336a7ebb3d86"
+      "sha256": "a090961e9881873af56d82cb55411cba8972ab45d4a0157b34b6f24659880b45"
     }
   ],
   "count": 23,

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tool'))
 import check_native_only
 import contract_extract
+import deps_inventory
 import storage_inventory
 
 
@@ -62,6 +63,35 @@ class NativeOnlyTest(unittest.TestCase):
         root = self.make_tree()
         (root / 'contracts/test.json').write_text(json.dumps({'prefix': 'flutter.'}))
         self.assertEqual(check_native_only.check(root), [])
+
+    def test_dependency_pins_survive_crlf_provenance_records(self):
+        """Pin tokens are matched against decoded text, so a Windows CRLF
+        checkout of the provenance records must still satisfy the guard."""
+        def to_crlf(path):
+            path.write_bytes(
+                path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        for item in deps_inventory.VENDORED:
+            (root / item['path']).mkdir(parents=True, exist_ok=True)
+            for relative in (item['provenance'], item['license_file']):
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / relative, target)
+                to_crlf(target)
+        version = root / 'third_party/quickjs-c-bridge/cxx/quickjs/VERSION'
+        version.write_bytes(b'2021-03-27\r\n')
+        for relative in deps_inventory.CMAKE_FILES:
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, target)
+            to_crlf(target)
+        (root / 'tool').mkdir()
+        self.assertEqual(deps_inventory.check(root), [])
+        to_crlf(version)
+        self.assertEqual(deps_inventory.check(root), [])
 
     def test_self_hosted_gate_preserves_runner_local_signing_files(self):
         text = (ROOT / '.github/workflows/native-gate.yml').read_text(

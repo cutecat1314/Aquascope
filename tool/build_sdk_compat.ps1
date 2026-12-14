@@ -99,6 +99,7 @@ $product = [ordered]@{
   name = 'default'
   compatibleSdkVersion = $SdkVersion
   targetSdkVersion = '26.0.0'
+  compileSdkVersion = '26.0.0'
   runtimeOS = 'HarmonyOS'
 }
 $projectProfile = [ordered]@{

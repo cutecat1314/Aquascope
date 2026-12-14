@@ -1240,3 +1240,176 @@ Release sha256=bf23e1f69d89240dca26246ff69ed98350c5754138f5d05ed30e73eeeb1c1f3b
 - **未包含**：未打标签、未创建 Release、未改 `AppScope/app.json5` 版本号、未动 `dist/unsigned`、未读 `.sign/**` 或根 `ohos/build-profile.json5`、未改签名配置。
 - **推送**：`git push origin master` 一次成功（`c728f74..15996a0  master -> master`），`git rev-list --count origin/master..master` = 0；`git ls-remote origin refs/heads/master` = `15996a0160d28b41d455ef84880a57184d40fe46`。未出现 schannel 重试。
 - **诚实边界**：真机 11 项仍 `unverified`，本轮无设备接入，不得把主机/ArkTS 结果写成设备通过；TSFN 后台推送仅通过 OHOS 编译与主机用例；`platform_state_unconfirmed` 仍无独立 UI 错误码映射；外部 blocked（AGC 证书/profile、自托管 runner、ASan/UBSan/libFuzzer、x86_64、API 25 映射、API 27+ SDK/设备）不变。
+
+# R10 M1 执行记录：契约哈希归一化、门禁占用重试、并入改动审查（2026-12-14）
+
+执行范围：`PLAN_ROUND10.md` 的 M1（P0 工程可信度 + P1 并入改动审查）。本轮**没有**完整门禁环境（无 Windows、无 DevEco SDK、无 CMake/CTest、无设备），因此下列结论分成"本沙箱实测"与"未验证"两类，未验证项不以组件结果顶替。
+
+## 0. 检出与审查目标
+
+- 沙箱检出（`/workspace/Aquascope-hl59z8ge`）初始 HEAD 为 `6514845`（`docs: record the R8/R9 commit set...`），即三个 `feat: update workspace` 提交的**父提交**；工作区干净，但 `contract_extract.py --check` 已报 5 个契约 stale（见 §1）。
+- 远端 `refs/heads/trae/agent-0df14c87170848ef` = `8a0c04a`，其祖先依次为 `9ea4680`、`4a9c78a`、`6514845`。以只读 `git fetch` 取回后 `git merge --ff-only 8a0c04a`，工作树才与规划描述的并入内容一致；`git diff --stat 6514845 8a0c04a` = **22 files, +311 / −99**，与 `PLAN_ROUND10.md` 完全吻合。
+- 用户所述本地 `a7c7579`（三提交压成一条）不在远端；内容与 `8a0c04a` 相同，本条按内容审查，提交号差异不影响结论。未推送、未打 tag、未改版本号。
+
+## 1. P0 契约哈希归一化
+
+### 根因（实测证据）
+
+`tool/contract_extract.py:23` 原先用 `sha256(path.read_bytes())`。逐源比对记录值与两种换行字节：
+
+| 源文件 | 记录值 = CRLF 字节 | 记录值 = LF 字节 |
+| --- | --- | --- |
+| `native-backend/src/runtime/router.cpp` | 是 | 否 |
+| `native-backend/src/tools/features.cpp` | 是 | 否 |
+| `native-backend/src/tools/tools.cpp` | 是 | 否 |
+| `native-backend/src/mcp/surface.cpp` | 是 | 否 |
+| `native-backend/src/core/core.cpp` | 是 | 否 |
+| `ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets` | 是 | 否 |
+| `contracts/baseline/ui-errors.json` | 是 | 否 |
+
+7/7 全部匹配 CRLF 字节，证明并入分支在 CRLF 工作区生成契约，Linux 检出必然 stale。`surface.cpp`、`core.cpp` 在该分支中**内容未变**却哈希变化，是同一根因的直接后果。
+
+### 改动
+
+`tool/contract_extract.py` 新增 `canonical_bytes()`：哈希前 `replace(b'\r\n', b'\n')`，`source()` 改用该函数。一次性重生成 5 个契约文件（`ui-methods`、`feature-actions`、`tool-operations`、`errors`、`mcp-surface`），变更仅 35 个 `sha256` 值（5 文件 × 7 源），`count`、条目、行号、23/42/13/43 均未变；`contracts/` 其余文件与 `storage_inventory` 生成的 22 条路径未动。
+
+### 日志（改动前 → 改动后）
+
+- 改动前（LF 工作区）：`Stale native contracts: ui-methods.json, feature-actions.json, tool-operations.json, errors.json, mcp-surface.json`，退出 1。
+- 改动后 `--check`：`Native contracts are up to date`，退出 0。
+- 全量 CRLF 副本（776 个文本文件转 CRLF）：contract/storage/deps 三项 `--check` 退出 0；在该副本内重新生成契约后与 LF 工作区逐字节一致（0 个差异文件）。
+
+### `storage_inventory` / `deps_inventory` 核查
+
+两者都不哈希文件字节：`storage_inventory.py` 用 `read_text()`（通用换行）比较生成内容与源码行号，`deps_inventory.py` 用 `read_text(errors='replace')` 做 pin 文本匹配并读取 `VERSION` 后 `strip()`，因此本身与换行无关。核查结论"无需改动"，并由新增用例在 CRLF 工作区实证（§3）。
+
+## 2. P0 门禁对 hvigor 临时文件占用的健壮性
+
+`tool/build_ohos_native.ps1`：新增 `Clear-HvigorTemp`，`Invoke-Hvigor` 改为最多两次尝试：
+
+1. `FullHap` 前先清理 `ohos/entry/build/default/intermediates/**/temp`（只删临时目录）。
+2. 失败输出匹配 `Failed to delete the file` 时，把首次日志写到 `build/logs/hvigor-attempt1.log`，清理后**只重试一次**；重试成功打印 `HVIGOR_ENVIRONMENT_RETRY` 并注明首次失败属环境占用。
+3. 重试后仍是同一错误：抛 `HVIGOR_ENVIRONMENT_BLOCKED`，附 `build/logs/hvigor-attempt2.log`，结论写明"环境占用，非代码失败"，并提示若日志同时含编译诊断则按代码失败处理。
+4. 不匹配该错误串的失败不重试，保持 `HAP build failed with exit code N`。
+
+验证方式（本沙箱，Linux + PowerShell 7.4.6 + 假 hvigor 脚本）：
+
+- 两脚本 `Parser::ParseFile` 均无语法错误。
+- 锁一次 → 清理后重试成功、`hvigor-attempt1.log` 存在、temp 目录已删除。
+- 锁持续 → `HVIGOR_ENVIRONMENT_BLOCKED`，两份日志都在。
+- 纯编译错误 → 不重试、无日志目录、结论为代码失败。
+- 锁 + 编译错误混合 → 重试后仍报环境结论，但消息显式要求按日志中的编译诊断处置。
+
+**未验证**：Windows PowerShell 5.1 + 真实 hvigor 下的 `SignHap` 场景、真实并发占用复现；不把脚本分支模拟写成门禁已验证。
+
+## 3. P1 逐文件审查（22 个文件）
+
+| 文件 | 改动 | 结论 |
+| --- | --- | --- |
+| `contracts/errors.json` | 7 个哈希 | 仅换行口径差异，条目/计数未变；由 P0 归一化取代，重生成后稳定 |
+| `contracts/feature-actions.json` | 7 个哈希 | 同上 |
+| `contracts/mcp-surface.json` | 7 个哈希 | 同上，43 工具与 setup/auth 未变 |
+| `contracts/tool-operations.json` | 7 个哈希 | 同上，13 操作未变 |
+| `contracts/ui-methods.json` | 7 个哈希 | 同上，23 方法未变 |
+| `NativeAdvancedModels.ets` | 新增 `NativeEditorResult.snapshot()` | **通过（附契约）**：见 §4 裁定，浅拷贝 + 只读数组契约 + 用例钉住 |
+| `NativeAdvancedPage.ets` | 删除未使用的 `copyData()` | 通过：全仓无引用，删除后无悬空调用 |
+| `NativeDocumentPage.ets` | `copy()` 改为调用 `snapshot` | 通过：与原内联实现逐字段等价，注释同步 |
+| `NativeFeatureHub.ets` | 搜索空态改用 `NativeEmptyState` + `native_search_empty_hint` + 清空动作 | 通过：与其它列表页空态一致；标签用例已登记 `NativeFeatureHub.ets` |
+| `NativeHistoryPage.ets` | catch 分类 native 错误码，文本改用 `NativeUiErrors.resolve` | 通过：已知码显示具体消息，未知文本回退 HAR 恢复提示，符合"不显示裸标识符"红线；用例钉住 |
+| `NativeMcpPage.ets` | 记录 `confirmedPort`，运行中改端口给 `native_mcp_port_pending` 提示 | 通过：只影响提示，不改变启动参数读取时机；无契约变更 |
+| `NativePausedPage.ets` | `resume`/`drop` 成功后退出编辑态 | 通过：避免对已结束请求继续显示旧字段；仅 UI 状态 |
+| `NativeReplayPage.ets` | 新增 `result()` 展示并复制 `data.output`，`run` 提示改 `native_replay_done` | 通过：仅在有输出时渲染；无分页/正文上限变化 |
+| `NativeRequestDetail.ets` | 正文空态 `native_body_empty`；tree 页加"复制 JSON"按钮 | 通过：空态不改变 hex/text 判定顺序（空文本优先），复制按钮在空文档时禁用 |
+| `NativeRulePage.ets` | `copy()` 改为 `snapshot` | 通过：与原实现等价 |
+| `NativeScriptPages.ets` | 5 处 `copy()` 改 `snapshot`；WebSocket `run()` 返回布尔、`send()` 等确认后再清草稿；空态文案改专用键 | 通过：草稿只在原生确认成功后清空；空草稿发送保留既有消息，与新提示一致；用例钉住 |
+| `NativeToolPages.ets` | 4 处 `copy()` 改 `snapshot`；新增 `switchMode` 清空旧结果；XML 提示改 `native_format_done`；JSON 树新增原文粘贴/应用 | 通过：方向切换不再把旧结果显示成新方向；`applySource` 先校验 JSON，`act()` 先应用再格式化；用例钉住 |
+| `VpnTunnelAbility.ets` | 读取代理参数改为循环 `readSync` 直到填满并 `finally` 关闭 | 通过：修复短读导致 JSON 截断回落默认参数；`stat.size` 为 0 时保持空串 |
+| `base/element/string.json` | 10 个新键 + `native_ws_hint` 改写 | 通过：键在三语言齐全（标签用例 ok） |
+| `en_US/element/string.json` | 同上 | 通过：与 base 值一致 |
+| `zh_CN/element/string.json` | 同上 | 通过：中文翻译与语义一致，无占位符错配 |
+| `test/ohos_native_ui_labels_test.cjs` | 空态清单加入 `NativeFeatureHub.ets` | 通过：断言未放宽，仅登记新页面 |
+
+观察（不构成缺陷、未改）：`switchMode` 不清空 `notice`/`error`，切换方向后旧提示可能短暂残留；`send()` 在 `!active` 时 `busy` 不会被复位，属既有模式。
+
+## 4. `snapshot()` 共享引用裁定
+
+选择"**浅拷贝 + 只读数组契约 + 用例断言**"，不改深拷贝：
+
+- 语义与合并前一致：原实现 `JSON.parse(JSON.stringify(...))` 后仍执行 `data.fields = this.data.fields`，`fields` 本来就是共享引用；本次只是把同一语义提取为 `snapshot`，并把 `items`/`actions` 从"深拷贝"变为"共享"。
+- 安全性依据：全仓检索未发现对 `items`/`actions` 的原地写（无 `push`/`splice`/下标赋值），页面只做 `fields[].value` 原地编辑后重新赋值 `data`；旧状态对象随即被丢弃，没有跨页面或跨请求共享。
+- 性能依据：`items` 上限 100、`output` 上限 512 KiB、`fields[].value` 上限 512 KiB，按键即深拷贝的代价落在 UI 线程；浅拷贝只换顶层身份。
+- 保护措施：`NativeAdvancedModels.ets` 的注释写成显式契约（数组只读、不得跨 re-parse 保留快照）；`test/ohos_native_page_behavior_test.cjs` 断言"返回新身份、标量隔离、数组共享"，任何一侧（改成返回原对象或改成深拷贝）都必须显式修改该用例才能通过。
+
+## 5. 新增用例与变异结果
+
+新增/扩展用例：
+
+- `native-backend/tests/test_contract_extract.py`：`test_source_stamp_is_identical_for_crlf_and_lf`、`test_check_passes_in_a_crlf_workspace`。
+- `native-backend/tests/test_storage_inventory.py`：`test_check_passes_in_a_crlf_workspace`。
+- `test/test_native_only.py`：`test_dependency_pins_survive_crlf_provenance_records`。
+- `test/ohos_native_page_behavior_test.cjs`（新文件，7 个用例，被 `ohos_*_test.cjs` 通配自动纳入门禁）：snapshot 身份/字段完整/标量隔离/数组共享、14 处 `copy()` 必须走 snapshot、Unicode `switchMode` 行为、WebSocket 草稿时序、JavaScript 控制台来源、历史页错误分类。
+
+变异（逐个注入后运行上述用例，随后还原）：
+
+| 变异 | 结果 |
+| --- | --- |
+| `contract_extract.source()` 改回 `read_bytes()` | 2 个用例失败（含 CRLF 工作区集成用例） |
+| `snapshot` 改为 `return source;` | 3 个用例失败（身份、标量隔离、switchMode） |
+| `switchMode` 删除 `next.output = ''` | 1 个失败（旧结果未清空） |
+| WebSocket `send()` 先清草稿再 await | 1 个失败（时序断言） |
+| 历史页 catch 固定 `native_history_failed` | 1 个失败（分类丢失） |
+| 任一页面 `copy()` 改为 `return this.data;` | 1 个失败（14 处 wiring 断言） |
+
+## 6. 判据状态（诚实）
+
+| 条目 | 状态 | 证据/缺口 |
+| --- | --- | --- |
+| P0 契约哈希归一化 | **完成（主机实测）** | 两套工作区 `--check` 均 0；CRLF 副本重生成与 LF 逐字节一致 |
+| P0 连续 3 次完整门禁 | **未达成** | 无 Windows/PowerShell 5.1/DevEco/CMake/CTest，`ci_native.ps1` 无法运行 |
+| P0 门禁占用重试 | **脚本逻辑已验证，真实场景未验证** | PowerShell 7.4.6 + 假 hvigor 四场景；Windows + 真实 hvigor 未跑 |
+| P0 文档同步 | **完成** | `README_OHOS.md` 增 R8/R9 MCP 语义段与哈希口径；`docs/README.md` 增索引；`docs/ohos-ci-gate.md` 增两节 |
+| P1 逐文件审查 | **完成** | §3 22 行结论 |
+| P1 用例与变异 | **完成（本沙箱执行）** | §5；Node 7/7 通过，5 个变异全部杀死 |
+| CTest 65/65 | **未执行** | 无 CMake/CTest |
+| Node 199/199 | **未执行** | 需 `DEVECO_SDK_HOME`；本沙箱仅 13 个标签用例中的 10 个可跑（3 个需 SDK），另多个套件因缺 `ohos/local.properties` 与 SDK 无法启动 |
+| `check_native_only.py` | **环境失败** | 缺 `ohos/oh-package-lock.json5`（被 `ohos/.gitignore` 忽略，需 `ohpm install` 生成），非代码失败 |
+| Debug/Release HAP | **未构建** | 无 SDK/Hvigor |
+| 设备验收 11 项 | **不变（unverified）** | 无设备，`hdc list targets` 未获取；不手改状态 |
+| 契约计数 | **未变** | 23/42/13/43、22 条存储路径 |
+
+## 7. 边界
+
+未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`；未改拦截器语义、通配符规则、脱敏名单、64 MiB 正文上限与表单 schema。本轮对 `.ets` 只做了注释级修改（`snapshot` 契约说明），未改任何 ArkTS 行为，因此不需要重新验证 ArkTS 编译；但 HAP 构建本身本轮未执行。
+
+---
+
+# R10 P2 执行记录：规则语义判定（2026-12-14，仅判定，未实施）
+
+依据 `PLAN_ROUND10.md` 的 P2 交付物。本轮**只写结论**：未动契约（23/42/13/43/22 不变）、未动存储格式、未新增 MCP 工具、未改拦截器语义、未改 ArkTS 行为。完整结论、代码行号与迁移成本见 [docs/ohos-rule-semantics-p2.md](docs/ohos-rule-semantics-p2.md)。
+
+## 1. 三项结论
+
+| 项 | 结论 | 关键证据 |
+| --- | --- | --- |
+| `update_redirect` 的“成功但无变更” | **建议改**：先加 `changed`/`matchedOperations`（兼容），错误码方案另评审 | `rules.cpp:511-521` 只给 `type=="redirect"` 的 operation 写 `redirectUrl`，未匹配也返回 `updated:true`（`815-824`）；`target_url` 在 schema 中可选（`surface.cpp:240-245`），`index` 才是必填；`test_mcp_tools.cpp:350-358` 只断言 `ok`。另有 `op:"redirect"` 别名、规则 `type` 非 redirect 两种静默失效路径 |
+| `revision` 是全局配置文档版本 | **保持整体模型**，建议改两处推进版本的行为：HTTPS 开关不再走 `CommitDocuments`；UI 相同内容保存跳过提交 | 版本来自 `.native-state.json`（`native_backend.cpp:166-168`），`CommitDocuments` 每次成功都 `++version_`（`820-823`、`856-860`）；`SetConfig("https")` 也走该路径（`739-746`）；编辑器保存/移动无内容比较（`editor.cpp:242-275`、`rule_crud.cpp:95-158`）。`SKILL.md:80` 已如实写明粗粒度，故属已文档化限制而非隐藏缺陷；不引入 per-kind revision（会牵动事务 `base_version` 与存储结构） |
+| 数组索引 / 无稳定 rule id / 跨进程同写 | **保持索引寻址**（本轮不做稳定 id）+ **建议补 UI 版本校验**；跨进程**保持单写者机制**，建议补错误本地化与外部写入检测 | 条目无 `id`（`rules.cpp:351-423`），顺序即优先级（`rewrite.cpp:438-461` 首匹配），删除导致位移；UI 保存无版本校验（`editor.cpp:61-73`、`232-258`）而 MCP 有可选 `expected_revision`。`LeaseSet` 在构造时独占 8 组锁并持有一生（`native_backend.cpp:49-73`、`write_coordinator.cpp:200-229`），第二实例初始化失败；`write_conflict`/`stale_epoch` 未入 `contracts/errors.json` 与 UI 本地化；外部直接改 SupportRoot 不受锁保护且无监听 |
+
+## 2. 三项功能：做/不做
+
+| 项 | 判断 | 理由摘要 |
+| --- | --- | --- |
+| 批量启停 | **不做** | 已有类目级开关（`remove_*(enabled)`、`set_hosts_enabled`、`save_global`）与逐条 `update_*(enabled)`；新增工具=44，改参数=动契约，且要定义部分失败语义，与“一次调用一次事务、一个 revision”冲突 |
+| 排序专用工具 | **不做** | `target_index` 已是“更新后的最终零基位置”，`target_index==index` 为 no-op；专用排序要定义比较键与稳定性，且会直接改变首匹配优先级，误用代价高 |
+| 试运行 | **不做（本版本）** | 真实试运行要跑同一拦截器链，脚本规则会执行 QuickJS 与 public-only `fetch`，不是只读；只做 URL 匹配的试运行无法验证 operation 效果；接入需新工具或新 operation，属契约变更 |
+
+## 3. 评测与未达成项（诚实）
+
+- `python3 tool/contract_extract.py --check`、`python3 tool/storage_inventory.py --check` 本轮撰写后仍退出 0；契约计数与 22 条存储路径未变。
+- `python3 tool/audit_coverage.py` 本沙箱输出 `blocking:1`、`integration_errors:["production_regression_evidence_missing"]`：缺少 CTest 生成的 `build/native-host/regression.xml`，不是本轮引入的回归，也**不能**据此声称审计通过。规划中的 `unverified=11` 在本检出同样无法复现，因为 `.codeartsdoer/specs/ohos_native_backend/requirements-trace.md` 与 `reports/baseline.json` 不存在；本文不把 `unverified=0` 当作有效结论。
+- 未运行完整门禁、未构建 Debug/Release HAP、未跑 CTest/Node 全量、无设备。
+- “外部写入会覆盖内存快照”是代码推断（无文件监听 + 提交时整体重写），未做双进程实验；`write_conflict` 的进程级行为有 `test_write_coordinator.cpp:33-56`、`122-149` 支撑，但未在真机多实例验证。
+
+## 4. 边界
+
+未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`。本轮新增 `docs/ohos-rule-semantics-p2.md` 与 `docs/README.md` 索引一行，其余为审查记录。

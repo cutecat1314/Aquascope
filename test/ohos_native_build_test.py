@@ -43,6 +43,7 @@ class OhosNativeBuildTest(unittest.TestCase):
         template = (ROOT / 'ohos/build-profile.example.json5').read_text(encoding='utf-8')
         self.assertIn('"compatibleSdkVersion": "6.0.0(20)"', template)
         self.assertIn('"targetSdkVersion": "26.0.0"', template)
+        self.assertIn('"compileSdkVersion": "26.0.0"', template)
         with ZipFile(self.hap) as package:
             module = json.loads(package.read('module.json'))
         app = module.get('app', module.get('module', {}))
@@ -53,6 +54,8 @@ class OhosNativeBuildTest(unittest.TestCase):
                          'Unexpected minimum API for the selected compatibility package')
         self.assertEqual(int(app['targetAPIVersion']), 260000026,
                          'API 26.0.0 / 260000026 remains the baseline target')
+        self.assertEqual(app.get('compileSdkVersion'), '26.0.0.105',
+                         'the baseline package must be built with the recorded SDK')
         self.assertEqual(app.get('apiReleaseType'), 'Release',
                          'the baseline package must be built with a Release SDK')
 

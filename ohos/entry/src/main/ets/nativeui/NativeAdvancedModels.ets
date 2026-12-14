@@ -32,6 +32,13 @@ export class NativeEditorResult {
    * Reassignable copy for @State. Screens edit field objects in place and only
    * need a new top-level identity for ArkUI, so the decoded arrays stay shared;
    * the previous JSON round-trip copied the whole payload on every keystroke.
+   *
+   * Contract: the result owns its scalar fields, while `fields`, `actions` and
+   * `items` are shared with `source` and are read-only for the caller. Edit
+   * `fields[].value` in place and reassign a fresh snapshot to `data`; never
+   * retain a snapshot across a re-parse and never push/splice/replace those
+   * arrays. `test/ohos_native_page_behavior_test.cjs` pins this behaviour, so a
+   * switch to deep copies has to update that test deliberately.
    */
   static snapshot(source: NativeEditorResult): NativeEditorResult {
     const data = new NativeEditorResult();

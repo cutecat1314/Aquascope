@@ -74,10 +74,10 @@ test('startup timeout publishes the error under the original token', async () =>
   f.state.refresh = () => { now = 30001; };
   try {
     const starting = ability.startVpn(params);
-    await assert.rejects(starting, error => /Timed out waiting/.test(error.message));
+    await assert.rejects(starting, error => error.message === 'vpn_start_timeout');
     assert.equal(f.state.token, token);
     assert.equal(f.state.starting, false);
-    assert.match(f.state.error, /Timed out waiting/);
+    assert.equal(f.state.error, 'vpn_start_timeout');
   } finally {
     f.state.refresh = refresh;
     Date.now = originalNow;
