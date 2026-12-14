@@ -685,6 +685,21 @@
     "version": 1,
     "priority_model": "(priority, registrationIndex)",
     "sidecar_commit": "immutable content-addressed sidecar + index replacement",
+    "identity": {
+      "field": "id",
+      "optional": true,
+      "pattern": "^(blk|bkp|map|rwt|scr)_[0-9a-f]{32}$",
+      "prefixes": {
+        "block": "blk",
+        "breakpoint": "bkp",
+        "map": "map",
+        "rewrite": "rwt",
+        "script": "scr"
+      },
+      "generated_by": "native rule store; assigned once and backfilled at startup in a single transaction",
+      "scope": "unique within one rule document",
+      "not_a_sort_key": "array order remains the only priority source"
+    },
     "documents": [
       {
         "file": "request_rewrite.json",
@@ -697,7 +712,10 @@
         ],
         "sidecar_dir": "rewrite",
         "reference_field": "rewritePath",
-        "extra_keys": []
+        "extra_keys": [],
+        "optional": [
+          "id"
+        ]
       },
       {
         "file": "request_map.json",
@@ -710,7 +728,10 @@
         ],
         "sidecar_dir": "request_map",
         "reference_field": "itemPath",
-        "extra_keys": []
+        "extra_keys": [],
+        "optional": [
+          "id"
+        ]
       },
       {
         "file": "script.json",
@@ -722,7 +743,10 @@
         ],
         "sidecar_dir": "scripts",
         "reference_field": "scriptPath",
-        "extra_keys": []
+        "extra_keys": [],
+        "optional": [
+          "id"
+        ]
       },
       {
         "file": "request_block.json",
@@ -735,7 +759,10 @@
         ],
         "sidecar_dir": null,
         "reference_field": null,
-        "extra_keys": []
+        "extra_keys": [],
+        "optional": [
+          "id"
+        ]
       },
       {
         "file": "request_breakpoint.json",
@@ -747,7 +774,10 @@
         ],
         "sidecar_dir": null,
         "reference_field": null,
-        "extra_keys": []
+        "extra_keys": [],
+        "optional": [
+          "id"
+        ]
       },
       {
         "file": "request_crypto.json",

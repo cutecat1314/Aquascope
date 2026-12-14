@@ -73,6 +73,7 @@ class NativeBackend {
   void ConfigureProtocol();
   bool CommitConfig(std::string* error);
   void LoadRules();
+  bool EnsureRuleIds();
   void SyncMcpRules();
   bool StartMcp();
   void SavePreferences();

@@ -182,6 +182,33 @@ void TestCertificateIndex() {
   Check(defaults.ok && defaults.enabled, "missing enabled defaults true");
 }
 
+void TestRuleIds() {
+  using aquascope::storage::IsRuleId;
+  using aquascope::storage::NewRuleId;
+  using aquascope::storage::RuleIdPrefix;
+  Check(RuleIdPrefix("block") == "blk" && RuleIdPrefix("breakpoint") == "bkp" &&
+            RuleIdPrefix("map") == "map" && RuleIdPrefix("rewrite") == "rwt" &&
+            RuleIdPrefix("script") == "scr" &&
+            RuleIdPrefix("hosts").empty(),
+        "each MCP rule kind owns a short id prefix");
+  aquascope::storage::SetRuleIdSourceForTest(
+      [] { return std::string("0123456789abcdef0123456789abcdef"); });
+  const std::string block = NewRuleId("block");
+  Check(block == "blk_0123456789abcdef0123456789abcdef",
+        "injected id source makes CTest deterministic");
+  Check(IsRuleId("block", block) && !IsRuleId("script", block) &&
+            !IsRuleId("block", "blk_0123456789ABCDEF0123456789abcdef") &&
+            !IsRuleId("block", "blk_0123456789abcdef") &&
+            !IsRuleId("block", "block_0123456789abcdef0123456789abcdef"),
+        "rule id validation is prefix and lowercase-hex strict");
+  Check(!IsRuleId("hosts", "blk_0123456789abcdef0123456789abcdef"),
+        "kinds without identity reject every id");
+  aquascope::storage::SetRuleIdSourceForTest(nullptr);
+  const std::string random_block = NewRuleId("script");
+  Check(IsRuleId("script", random_block) && random_block.size() == 36,
+        "production ids stay 36 characters of [a-z0-9_] with 128 random bits");
+}
+
 }  // namespace
 
 int main() {
@@ -189,6 +216,7 @@ int main() {
   TestInvalidEntryIsolated();
   TestSidecarPlan();
   TestCertificateIndex();
+  TestRuleIds();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d rule store check(s) failed\n", g_failures);
     return 1;

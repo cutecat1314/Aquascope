@@ -542,6 +542,10 @@ void MergeFields(const std::string& kind, const json::Value& args,
 
 json::Value RuleSummary(const json::Value& item, const std::string& kind) {
   json::Value summary = json::Value::Object();
+  // Identity is reported next to the positional index; the index stays the
+  // address every existing client uses.
+  const std::string id = Text(item, "id");
+  if (!id.empty()) summary.Set("id", json::Value::String(id));
   summary.Set("url", json::Value::String(Text(item, "url")));
   if (kind != "block") {
     summary.Set("name", json::Value::String(Text(item, "name")));
@@ -833,6 +837,8 @@ RuleResult RuleService::RewriteDetail(const json::Value& args) const {
     return Failure("invalid_index");
   }
   json::Value root = json::Value::Object();
+  const std::string id = Text(*item, "id");
+  if (!id.empty()) root.Set("id", json::Value::String(id));
   root.Set("index", json::Value::Integer(index));
   root.Set("url", json::Value::String(Text(*item, "url")));
   root.Set("type", json::Value::String(Text(*item, "type")));
@@ -855,6 +861,8 @@ RuleResult RuleService::ScriptDetail(const json::Value& args) const {
     return Failure("invalid_index");
   }
   json::Value root = json::Value::Object();
+  const std::string id = Text(*item, "id");
+  if (!id.empty()) root.Set("id", json::Value::String(id));
   root.Set("index", json::Value::Integer(index));
   root.Set("name", json::Value::String(Text(*item, "name")));
   const json::Value* urls = item->Find("urls");

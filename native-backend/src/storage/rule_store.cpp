@@ -1,12 +1,32 @@
 #include "rule_store.h"
 
+#include <openssl/rand.h>
+
 #include <cctype>
 #include <set>
+#include <stdexcept>
 
 #include "sha256.h"
 
 namespace aquascope::storage {
 namespace {
+
+RuleIdSource& TestRuleIdSource() {
+  static RuleIdSource source;
+  return source;
+}
+
+bool IsLowerHex32(const std::string& text) {
+  if (text.size() != 32) {
+    return false;
+  }
+  for (const char ch : text) {
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 bool IsSafeIdentifier(const std::string& value, std::size_t max_length) {
   if (value.empty() || value.size() > max_length) {
@@ -57,6 +77,57 @@ bool ValidItem(const json::Value& item,
 }
 
 }  // namespace
+
+std::string RuleIdPrefix(const std::string& kind) {
+  if (kind == "block") return "blk";
+  if (kind == "breakpoint") return "bkp";
+  if (kind == "map") return "map";
+  if (kind == "rewrite") return "rwt";
+  if (kind == "script") return "scr";
+  return std::string();
+}
+
+bool IsRuleId(const std::string& kind, const std::string& id) {
+  const std::string prefix = RuleIdPrefix(kind);
+  if (prefix.empty() || id.size() != prefix.size() + 33) {
+    return false;
+  }
+  if (id.compare(0, prefix.size(), prefix) != 0 || id[prefix.size()] != '_') {
+    return false;
+  }
+  return IsLowerHex32(id.substr(prefix.size() + 1));
+}
+
+void SetRuleIdSourceForTest(RuleIdSource source) {
+  TestRuleIdSource() = std::move(source);
+}
+
+std::string NewRuleId(const std::string& kind) {
+  const std::string prefix = RuleIdPrefix(kind);
+  if (prefix.empty()) {
+    throw std::runtime_error("unknown_rule_kind");
+  }
+  std::string payload;
+  if (const RuleIdSource& source = TestRuleIdSource(); source) {
+    payload = source();
+  }
+  if (payload.empty()) {
+    unsigned char bytes[16];
+    if (RAND_bytes(bytes, sizeof(bytes)) != 1) {
+      throw std::runtime_error("secure_random_failed");
+    }
+    static const char* hex = "0123456789abcdef";
+    payload.reserve(32);
+    for (const auto byte : bytes) {
+      payload += hex[byte >> 4];
+      payload += hex[byte & 15];
+    }
+  }
+  if (!IsLowerHex32(payload)) {
+    throw std::runtime_error("invalid_rule_id_source");
+  }
+  return prefix + "_" + payload;
+}
 
 RuleDocument LoadRuleDocument(
     const std::string& text, RuleLayout layout, const std::string& items_key,

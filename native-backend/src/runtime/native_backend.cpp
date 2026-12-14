@@ -12,6 +12,7 @@
 #include "../export/exporter.h"
 #include "../storage/atomic_file.h"
 #include "../storage/config_store.h"
+#include "../storage/rule_store.h"
 #include "../storage/sha256.h"
 #include "json_helpers.h"
 #include "write_coordinator.h"
@@ -174,6 +175,18 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
       throw std::runtime_error("favorites_load_failed");
   }
   LoadRules();
+  // One startup backfill for the five MCP rule documents, committed as a
+  // single transaction before the engine builds its tables. A failure keeps
+  // the ids in memory but exposes and addresses none of them, so rule storage
+  // availability wins over identity; the next successful write persists them.
+  try {
+    if (EnsureRuleIds()) {
+      std::string id_error;
+      Audit("rule_id_backfill", CommitDocuments(documents_, &id_error));
+    }
+  } catch (const std::exception&) {
+    Audit("rule_id_backfill", false);
+  }
   reports_ = std::make_unique<interceptors::ReportQueue>(
       32, 2000, [this](const std::string& payload, uint32_t timeout) {
         auto servers =
@@ -313,6 +326,35 @@ void NativeBackend::LoadRules() {
   documents_ = json::Value::Object();
   for (const auto& name : names)
     documents_.Set(name, ReadDocument(RulePath(name), EmptyRules()));
+}
+// Stable rule ids are object identity, not a sort key: matching and priority
+// keep reading the persisted array order. Backfill happens once, in place, so
+// a document without changes is never rewritten.
+bool NativeBackend::EnsureRuleIds() {
+  bool changed = false;
+  for (const auto& kind : {"block", "breakpoint", "map", "rewrite", "script"}) {
+    auto* document = documents_.Find(kind);
+    if (document == nullptr) continue;
+    auto* list = document->Find("list");
+    if (list == nullptr || !list->IsArray()) continue;
+    std::vector<std::string> seen;
+    for (auto& item : list->array) {
+      if (!item.IsObject()) continue;
+      const std::string current = Text(item, "id");
+      if (!storage::IsRuleId(kind, current) ||
+          std::find(seen.begin(), seen.end(), current) != seen.end()) {
+        // A missing, malformed or duplicated id is replaced; the earlier item
+        // keeps a duplicated value so restored backups stay addressable.
+        const std::string id = storage::NewRuleId(kind);
+        item.Set("id", json::Value::String(id));
+        seen.push_back(id);
+        changed = true;
+      } else {
+        seen.push_back(current);
+      }
+    }
+  }
+  return changed;
 }
 void NativeBackend::ConfigureProtocol() {
   ProtocolOptions options;

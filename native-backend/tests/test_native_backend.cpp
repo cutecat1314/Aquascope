@@ -169,6 +169,92 @@ void TestPlatformListenerLifecycle(int* failures) {
   *failures += reentered ? 0 : 1;
 }
 
+bool IsHex32(const std::string& value) {
+  if (value.size() != 32) return false;
+  for (const char ch : value)
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+  return true;
+}
+
+bool IsStableId(const std::string& prefix, const std::string& value) {
+  return value.rfind(prefix + "_", 0) == 0 &&
+         IsHex32(value.substr(prefix.size() + 1));
+}
+
+// The startup backfill is the only writer that adds identity to persisted
+// rules; it must run once per upgrade, commit atomically, and never rewrite
+// rules that already carry usable ids.
+void TestRuleIdBackfill() {
+  const std::string root =
+      (std::filesystem::temp_directory_path() /
+       ("aquascope-rule-id-" + std::to_string(runtime::NowMs()))).string();
+  std::filesystem::create_directories(root + "/.aquascope");
+  const std::string kept = "blk_0123456789abcdef0123456789abcdef";
+  storage::AtomicWriteFile(
+      root + "/request_block.json",
+      R"({"enabled":false,"list":[{"url":"https://one.invalid/*","type":"blockRequest","enabled":true,"id":")" +
+          kept +
+          R"("},{"url":"https://two.invalid/*","type":"blockRequest","enabled":true,"id":")" +
+          kept + R"("}]})",
+      false);
+  storage::AtomicWriteFile(
+      root + "/request_breakpoint.json",
+      R"({"enabled":false,"list":[{"url":"https://bp.invalid/*","interceptRequest":true,"interceptResponse":true,"enabled":true,"id":"bkp_not-a-stable-id"}]})",
+      false);
+  uint64_t migrated_version = 0;
+  std::string block_id;
+  std::string duplicate_id;
+  std::string breakpoint_id;
+  {
+    runtime::NativeBackend app(root);
+    migrated_version = app.applied_version();
+    Check(migrated_version == 2,
+          "startup backfill commits the ids and bumps the revision exactly once");
+    std::string text;
+    storage::ReadFileBytes(root + "/request_block.json", &text);
+    auto blocks = Parse(text);
+    const auto* list = blocks.Find("list");
+    Check(list != nullptr && list->array.size() == 2,
+          "backfill keeps every block item");
+    if (list != nullptr && list->array.size() == 2) {
+      block_id = Text(list->array[0], "id");
+      duplicate_id = Text(list->array[1], "id");
+      Check(block_id == kept && Text(list->array[0], "url") ==
+                                    "https://one.invalid/*",
+            "a usable persisted id survives the backfill untouched");
+      Check(!duplicate_id.empty() && duplicate_id != block_id &&
+                IsStableId("blk", duplicate_id),
+            "a duplicated id is regenerated for the later item");
+    }
+    storage::ReadFileBytes(root + "/request_breakpoint.json", &text);
+    auto breakpoints = Parse(text);
+    const auto* breakpoint_list = breakpoints.Find("list");
+    if (breakpoint_list != nullptr && breakpoint_list->array.size() == 1) {
+      breakpoint_id = Text(breakpoint_list->array[0], "id");
+      Check(IsStableId("bkp", breakpoint_id),
+            "a malformed id is replaced with a kind-prefixed identifier");
+    }
+    auto listed = Parse(app.CallMcp("list_rules", "{}").result_json);
+    const auto* exposed = listed.Find("blocks")->Find("rules");
+    Check(exposed != nullptr && exposed->array.size() == 2 &&
+              Text(exposed->array[0], "id") == block_id &&
+              Text(exposed->array[1], "id") == duplicate_id,
+          "list_rules exposes the persisted ids next to the indexes");
+  }
+  {
+    runtime::NativeBackend reopened(root);
+    Check(reopened.applied_version() == migrated_version,
+          "a second startup with stable ids neither rewrites nor bumps");
+    std::string text;
+    storage::ReadFileBytes(root + "/request_block.json", &text);
+    auto blocks = Parse(text);
+    Check(Text(blocks.Find("list")->array[1], "id") == duplicate_id,
+          "regenerated ids are stable across restarts");
+  }
+  std::error_code code;
+  std::filesystem::remove_all(root, code);
+}
+
 }  // namespace
 int main(int argc, char** argv) {
   if (argc >= 2 && std::string(argv[1]) == "--snapshot-bench") {
@@ -232,6 +318,8 @@ int main(int argc, char** argv) {
   try {
     {
       runtime::NativeBackend app(root);
+      Check(app.applied_version() == 1,
+            "startup without rule items performs no identity backfill write");
       auto prefs = Value::Object();
       prefs.Set("document", Value::String(R"({"theme":"dark","locale":"zh-CN","accent":"#FF556677","nativeUiFuture":{"keep":true}})"));
       Editor(app, "preferences", "save", prefs);
@@ -907,6 +995,7 @@ int main(int argc, char** argv) {
     std::cerr << "EXCEPTION: " << error.what() << '\n';
   }
   TestPlatformListenerLifecycle(&failures);
+  TestRuleIdBackfill();
   const auto crash_root = root + "-crash";
 #ifdef _WIN32
   const char* child_args[] = {argv[0], "--crash-root", crash_root.c_str(),

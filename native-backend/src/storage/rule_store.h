@@ -71,6 +71,18 @@ struct CertIndexCheck {
 
 using FileReader = std::function<bool(const std::string&, std::string*)>;
 
+// Stable identity for the five MCP rule documents (block, breakpoint, map,
+// rewrite, script). The id is object identity only: it never takes part in
+// matching, priority or sidecar naming, and the array order stays the only
+// priority source.
+std::string RuleIdPrefix(const std::string& kind);
+bool IsRuleId(const std::string& kind, const std::string& id);
+// Deterministic payload source for tests; an empty function restores
+// RAND_bytes. A source must return 32 lowercase hex characters.
+using RuleIdSource = std::function<std::string()>;
+void SetRuleIdSourceForTest(RuleIdSource source);
+std::string NewRuleId(const std::string& kind);
+
 CertIndexCheck CheckCertificateIndex(const std::string& index_json,
                                      const std::string& base_dir,
                                      const FileReader& reader);
