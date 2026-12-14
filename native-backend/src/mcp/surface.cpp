@@ -72,6 +72,226 @@ std::string ErrorBody(const json::Value& id, int code,
   return json::Serialize(response);
 }
 
+json::Value SchemaString(bool non_empty = false) {
+  json::Value field = json::Value::Object();
+  field.Set("type", json::Value::String("string"));
+  if (non_empty) field.Set("minLength", json::Value::Integer(1));
+  return field;
+}
+
+json::Value SchemaBool() {
+  json::Value field = json::Value::Object();
+  field.Set("type", json::Value::String("boolean"));
+  return field;
+}
+
+json::Value SchemaIndex(bool minimum = true) {
+  json::Value field = json::Value::Object();
+  field.Set("type", json::Value::String("integer"));
+  if (minimum) field.Set("minimum", json::Value::Integer(0));
+  return field;
+}
+
+json::Value RewriteValueProperties() {
+  auto properties = json::Value::Object();
+  for (const char* key : {"key", "value", "redirectUrl", "target_url",
+                          "method", "path", "queryParam", "body", "bodyType",
+                          "bodyFile"}) {
+    properties.Set(key, SchemaString());
+  }
+  properties.Set("useRegex", SchemaBool());
+  properties.Set("use_regex", SchemaBool());
+  auto status = json::Value::Object();
+  status.Set("type", json::Value::String("integer"));
+  status.Set("minimum", json::Value::Integer(0));
+  status.Set("maximum", json::Value::Integer(599));
+  properties.Set("statusCode", status);
+  properties.Set("status_code", status);
+  auto headers = json::Value::Object();
+  headers.Set("type", json::Value::String("object"));
+  auto header_value = json::Value::Object();
+  auto header_types = json::Value::Array();
+  header_types.Push(json::Value::String("string"));
+  header_types.Push(json::Value::String("array"));
+  header_value.Set("type", std::move(header_types));
+  header_value.Set("items", SchemaString());
+  headers.Set("additionalProperties", std::move(header_value));
+  properties.Set("headers", std::move(headers));
+  return properties;
+}
+
+bool IsRuleToolName(const std::string& name) {
+  static const std::vector<std::string> rule_tools = {
+      "list_rules", "list_hosts", "get_rewrite_detail", "get_script_detail",
+      "create_block", "update_block", "remove_block",
+      "create_breakpoint", "update_breakpoint", "remove_breakpoint",
+      "create_map_local", "update_map_local", "remove_map_rule",
+      "create_rewrite", "update_rewrite", "create_redirect",
+      "update_redirect", "remove_rewrite_rule",
+      "create_script", "update_script", "remove_script",
+      "add_host", "remove_host", "set_hosts_enabled"};
+  return std::find(rule_tools.begin(), rule_tools.end(), name) !=
+         rule_tools.end();
+}
+
+bool RuleToolSchema(const std::string& name, json::Value* properties,
+                    std::vector<std::string>* required,
+                    json::Value* any_of) {
+  if (!IsRuleToolName(name)) return false;
+  // Rule schemas are tool-specific; do not leave contradictory generic types
+  // from the historical shared table (notably urls/headers/operations).
+  *properties = json::Value::Object();
+  properties->Set("expected_revision", SchemaIndex());
+  if (name == "list_rules" || name == "list_hosts") return true;
+
+  const bool create = name.rfind("create_", 0) == 0 || name == "add_host";
+  const bool update = name.rfind("update_", 0) == 0;
+  const bool detail = name == "get_rewrite_detail" ||
+                      name == "get_script_detail";
+  const bool remove = name.rfind("remove_", 0) == 0;
+  const bool host = name == "add_host" || name == "remove_host" ||
+                    name == "set_hosts_enabled";
+  if (update || detail) {
+    properties->Set("index", SchemaIndex());
+    required->push_back("index");
+  }
+  if (update && name != "update_hosts")
+    properties->Set("target_index", SchemaIndex());
+  if (remove && !host) {
+    properties->Set("index", SchemaIndex());
+    properties->Set("enabled", SchemaBool());
+    auto by_index = json::Value::Object();
+    by_index.Set("required", json::Value::Array());
+    by_index.Find("required")->array.push_back(json::Value::String("index"));
+    auto by_category = json::Value::Object();
+    by_category.Set("required", json::Value::Array());
+    by_category.Find("required")->array.push_back(json::Value::String("enabled"));
+    any_of->Push(std::move(by_index));
+    any_of->Push(std::move(by_category));
+  }
+
+  if (host) {
+    auto list = SchemaString();
+    auto values = json::Value::Array();
+    values.Push(json::Value::String("whitelist"));
+    values.Push(json::Value::String("blacklist"));
+    list.Set("enum", std::move(values));
+    properties->Set("list", std::move(list));
+    if (name != "set_hosts_enabled") {
+      properties->Set("pattern", SchemaString(true));
+      required->push_back("pattern");
+    } else {
+      properties->Set("enabled", SchemaBool());
+      required->push_back("enabled");
+    }
+    return true;
+  }
+
+  const bool block = name.find("block") != std::string::npos;
+  const bool breakpoint = name.find("breakpoint") != std::string::npos;
+  const bool map = name.find("map_local") != std::string::npos ||
+                   name == "remove_map_rule";
+  const bool rewrite = name.find("rewrite") != std::string::npos ||
+                       name.find("redirect") != std::string::npos;
+  const bool script = name.find("script") != std::string::npos &&
+                      name != "get_script_template";
+
+  if (!script && (create || update)) {
+    properties->Set("url", SchemaString(true));
+    if (create) required->push_back("url");
+  }
+  if (!block && (create || update))
+    properties->Set("name", SchemaString());
+  if ((breakpoint || rewrite) && (create || update))
+    properties->Set("method", SchemaString());
+  if ((create || update) && (breakpoint || rewrite))
+    properties->Set("enabled", SchemaBool());
+  if (block && (create || update)) {
+    auto type = SchemaString();
+    auto values = json::Value::Array();
+    values.Push(json::Value::String("blockRequest"));
+    values.Push(json::Value::String("blockResponse"));
+    type.Set("enum", std::move(values));
+    properties->Set("type", std::move(type));
+    properties->Set("enabled", SchemaBool());
+  }
+  if (breakpoint && (create || update)) {
+    properties->Set("intercept_request", SchemaBool());
+    properties->Set("intercept_response", SchemaBool());
+    properties->Set("interceptRequest", SchemaBool());
+    properties->Set("interceptResponse", SchemaBool());
+    properties->Set("enabled", SchemaBool());
+  }
+  if (map && (create || update)) {
+    auto status = json::Value::Object();
+    status.Set("type", json::Value::String("integer"));
+    status.Set("minimum", json::Value::Integer(100));
+    status.Set("maximum", json::Value::Integer(599));
+    properties->Set("status_code", std::move(status));
+    auto headers = json::Value::Object();
+    headers.Set("type", json::Value::String("object"));
+    auto header_value = json::Value::Object();
+    header_value.Set("type", json::Value::String("string"));
+    headers.Set("additionalProperties", std::move(header_value));
+    properties->Set("headers", std::move(headers));
+    properties->Set("body", SchemaString());
+    properties->Set("enabled", SchemaBool());
+  }
+  if (rewrite && (create || update)) {
+    if (name != "create_rewrite") {
+      properties->Set("target_url", SchemaString(true));
+      if (create && name == "create_redirect")
+        required->push_back("target_url");
+    }
+    if (name != "create_redirect") {
+      auto type = SchemaString();
+      auto values = json::Value::Array();
+      for (const char* value : {"requestReplace", "responseReplace",
+                                "requestUpdate", "responseUpdate", "redirect"})
+        values.Push(json::Value::String(value));
+      type.Set("enum", std::move(values));
+      properties->Set("type", std::move(type));
+    }
+    if (name != "create_redirect") {
+      auto operations = json::Value::Object();
+      operations.Set("type", json::Value::String("array"));
+      auto item = json::Value::Object();
+      item.Set("type", json::Value::String("object"));
+      item.Set("additionalProperties", json::Value::Bool(true));
+      auto operation_properties = json::Value::Object();
+      operation_properties.Set("type", SchemaString());
+      operation_properties.Set("op", SchemaString());
+      operation_properties.Set("enabled", SchemaBool());
+      auto values_schema = json::Value::Object();
+      values_schema.Set("type", json::Value::String("object"));
+      values_schema.Set("properties", RewriteValueProperties());
+      operation_properties.Set("values", std::move(values_schema));
+      for (const auto& entry : RewriteValueProperties().object)
+        operation_properties.Set(entry.first, entry.second);
+      item.Set("properties", std::move(operation_properties));
+      operations.Set("items", std::move(item));
+      properties->Set("operations", std::move(operations));
+    }
+  }
+  if (script && (create || update)) {
+    auto urls = json::Value::Object();
+    auto types = json::Value::Array();
+    types.Push(json::Value::String("string"));
+    types.Push(json::Value::String("array"));
+    urls.Set("type", std::move(types));
+    urls.Set("minLength", json::Value::Integer(1));
+    urls.Set("minItems", json::Value::Integer(1));
+    urls.Set("items", SchemaString(true));
+    properties->Set("urls", std::move(urls));
+    properties->Set("script", SchemaString());
+    properties->Set("remote_url", SchemaString());
+    properties->Set("remoteUrl", SchemaString());
+    properties->Set("enabled", SchemaBool());
+    if (create) required->push_back("urls");
+  }
+  return true;
+}
+
 std::string ToolListBody(const json::Value& id) {
   json::Value tools = json::Value::Array();
   for (const auto& tool : kTools) {
@@ -84,9 +304,35 @@ std::string ToolListBody(const json::Value& id) {
     auto properties=json::Value::Object();
     for(const auto* name:{"url","method","body","name","type","replacement","pattern","query","target_url","script","token","file","language","direction","list","remoteUrl"}){auto field=json::Value::Object();field.Set("type",json::Value::String("string"));properties.Set(name,field);}
     for(const auto* name:{"id","recordId","index","limit","length","offset","start","count","nowMs","status_code","replayId"}){auto field=json::Value::Object();field.Set("type",json::Value::String("integer"));properties.Set(name,field);}
+    if (tool.name == "add_favorite") {
+      // The historical wire form is a JSON string; numeric ids are accepted
+      // for clients generated from the former all-integer property table.
+      auto id = json::Value::Object();
+      auto types = json::Value::Array();
+      types.Push(json::Value::String("string"));
+      types.Push(json::Value::String("integer"));
+      id.Set("type", std::move(types));
+      properties.Set("id", id);
+    }
     for(const auto* name:{"enabled","interceptRequest","interceptResponse","use_regex","confirm"}){auto field=json::Value::Object();field.Set("type",json::Value::String("boolean"));properties.Set(name,field);}
     for(const auto* name:{"headers","operations","urls","patterns"})properties.Set(name,json::Value::Object());
-    schema.Set("properties",properties);schema.Set("additionalProperties",json::Value::Bool(true));item.Set("inputSchema",schema);
+    std::vector<std::string> required;
+    auto any_of = json::Value::Array();
+    const bool rule_tool =
+        RuleToolSchema(tool.name, &properties, &required, &any_of);
+    if (!rule_tool) {
+      // Non-rule tools retain the established shared property table.
+    }
+    schema.Set("properties",properties);
+    if (!required.empty()) {
+      auto required_json = json::Value::Array();
+      for (const auto& name : required)
+        required_json.Push(json::Value::String(name));
+      schema.Set("required", std::move(required_json));
+    }
+    if (rule_tool && !any_of.array.empty())
+      schema.Set("anyOf", std::move(any_of));
+    schema.Set("additionalProperties",json::Value::Bool(true));item.Set("inputSchema",schema);
     tools.Push(item);
   }
   json::Value result = json::Value::Object();
@@ -229,6 +475,8 @@ const McpToolInfo* FindTool(const std::string& name) {
   }
   return nullptr;
 }
+
+bool IsRuleTool(const std::string& name) { return IsRuleToolName(name); }
 
 bool ToolRequiresConfirmation(const std::string& name) {
   static const std::vector<std::string> confirmed = {

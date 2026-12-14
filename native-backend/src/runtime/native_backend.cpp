@@ -563,7 +563,8 @@ std::string NativeBackend::Snapshot() {
     return snapshot_cache_;
   }
 }
-bool NativeBackend::PlatformCapture(bool enabled, std::string* error) {
+bool NativeBackend::PlatformCapture(bool enabled, std::string* error,
+                                    std::chrono::seconds timeout) {
   std::unique_lock<std::mutex> lock(platform_mutex_);
   if (!platform_bound_) {
     lock.unlock();
@@ -580,11 +581,38 @@ bool NativeBackend::PlatformCapture(bool enabled, std::string* error) {
   const auto request = ++platform_request_;
   platform_enabled_ = enabled;
   platform_error_.clear();
-  if (!platform_changed_.wait_for(lock, std::chrono::seconds(30), [&] {
+  auto listener = platform_listener_;
+  if (listener) ++platform_dispatch_threads_[std::this_thread::get_id()];
+  lock.unlock();
+  // Never run application/N-API code while holding the platform lock: the
+  // callback may synchronously call back into the backend.
+  if (listener) {
+    try {
+      listener->callback(request, enabled);
+    } catch (...) {
+      // Push is only an optimization; the snapshot poll remains authoritative.
+    }
+    // Drop this worker's registration reference before marking the dispatch
+    // complete. If it was retired, its N-API resources are reclaimed here, so
+    // Stop() never observes an empty in-flight table while a TSFN destructor
+    // is still pending in this thread.
+    listener.reset();
+    lock.lock();
+    auto active = platform_dispatch_threads_.find(std::this_thread::get_id());
+    if (active != platform_dispatch_threads_.end() && --active->second == 0)
+      platform_dispatch_threads_.erase(active);
+    if (closed_.load()) platform_changed_.notify_all();
+    lock.unlock();
+  }
+  lock.lock();
+  if (!platform_changed_.wait_for(lock, timeout, [&] {
         return closed_.load() || platform_receipt_ >= request;
       })) {
-    platform_receipt_ = request;
-    *error = "platform_operation_timeout";
+    // The platform may have completed the operation after the UI thread was
+    // suspended; a timeout does not prove it did not run. Leave the request
+    // pending so a later receipt is still accepted, and tell the caller to
+    // re-read state before retrying.
+    *error = "platform_state_unconfirmed";
     return false;
   }
   if (closed_.load()) {
@@ -594,6 +622,22 @@ bool NativeBackend::PlatformCapture(bool enabled, std::string* error) {
   *error = platform_error_;
   if (error->empty() && vpn_running_ != enabled) *error = "vpn_state_mismatch";
   return error->empty();
+}
+
+void NativeBackend::SetPlatformCommandListener(
+    PlatformCommandListener listener) {
+  auto registration = listener
+      ? std::make_shared<PlatformListenerRegistration>(std::move(listener))
+      : nullptr;
+  std::shared_ptr<PlatformListenerRegistration> previous;
+  {
+    std::lock_guard<std::mutex> lock(platform_mutex_);
+    previous = std::move(platform_listener_);
+    platform_listener_ = std::move(registration);
+  }
+  // The previous registration may own the N-API TSFN. Destroy its last JS-side
+  // reference outside platform_mutex_; in-flight workers keep it alive safely.
+  previous.reset();
 }
 bool NativeBackend::SetCapture(bool enabled) {
   if (closed_.load()) return false;
@@ -617,6 +661,21 @@ void NativeBackend::Stop() {
   {
     std::lock_guard<std::recursive_mutex> barrier(control_);
   }
+  std::shared_ptr<PlatformListenerRegistration> detached;
+  {
+    std::unique_lock<std::mutex> lock(platform_mutex_);
+    detached = std::move(platform_listener_);
+    // Do not destroy the N-API environment while a worker is inside its push
+    // callback. This waits only for the non-blocking TSFN submission, not for
+    // the ArkTS command action or its platform receipt.
+    const auto caller = std::this_thread::get_id();
+    platform_changed_.wait(lock, [&] {
+      return std::all_of(platform_dispatch_threads_.begin(),
+                         platform_dispatch_threads_.end(),
+                         [&](const auto& entry) { return entry.first == caller; });
+    });
+  }
+  detached.reset();
   platform_changed_.notify_all();
   engine_.pauses().StopCapture();
   mcp_.Stop();
@@ -844,12 +903,16 @@ void NativeBackend::SyncMcpRules() {
   }
   state.Set("host_filters", filters);
   mcp_rules_.LoadState(state);
+  mcp_rules_.set_revision(version_.load());
 }
 mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
                                           const std::string& arguments) {
   json::Value parsed_arguments;
-  if (!json::Parse(arguments.empty() ? "{}" : arguments, &parsed_arguments).ok)
-    parsed_arguments = json::Value::Object();
+  if (!json::Parse(arguments.empty() ? "{}" : arguments, &parsed_arguments).ok) {
+    mcp::McpCallResult invalid;
+    invalid.error = "invalid_arguments";
+    return invalid;
+  }
   const bool needs_confirmation = mcp::ToolRequiresConfirmation(name);
   if (needs_confirmation &&
       !Boolean(parsed_arguments, "confirm", false)) {
@@ -891,6 +954,7 @@ mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
   auto before = mcp_rules_.State();
   auto config_before = config_;
   auto favorites_before = favorites_;
+  const uint64_t before_revision = version_.load();
   auto result = mcp::DispatchTool(name, arguments, mcp_context_);
   auto after = mcp_rules_.State();
   if (result.ok && json::Serialize(before) != json::Serialize(after)) {
@@ -921,6 +985,13 @@ mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
       result.ok = false;
       result.error = error;
     }
+  }
+  if (mcp::IsRuleTool(name)) {
+    const int64_t revision = static_cast<int64_t>(
+        result.ok && version_.load() > before_revision
+            ? version_.load()
+            : static_cast<uint64_t>(mcp_rules_.revision()));
+    result = mcp::AnnotateRuleResult(std::move(result), revision);
   }
   return protect_result(result);
 }
@@ -985,8 +1056,13 @@ DispatchResult NativeBackend::Handle(const std::string& method,
   try {
     if (closed_.load()) throw std::runtime_error("runtime_closed");
     if (method == "bindPlatform") {
-      std::lock_guard<std::mutex> lock(platform_mutex_);
-      platform_bound_ = payload == "true";
+      std::shared_ptr<PlatformListenerRegistration> detached;
+      {
+        std::lock_guard<std::mutex> lock(platform_mutex_);
+        platform_bound_ = payload == "true";
+        if (!platform_bound_) detached = std::move(platform_listener_);
+      }
+      detached.reset();
       return {true, false, "true", ""};
     }
     if (method == "platformState") {

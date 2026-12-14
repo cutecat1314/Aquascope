@@ -88,7 +88,25 @@ IPv6：`fd00:ec2::254` → `metadata_address`；`::` → `reserved_address`；`:
 
 设备上未制造真实的证书过期、主机名不匹配、不受信链与握手失败场景，真机只验证过既有错误提示路径。真实 TLS 场景的设备证据按验收矩阵单独记录，不用组件测试代替。
 
-## 7. 验证
+## 7. HAR 脱敏边界判定（2026-12-14，仅结论，未改行为）
+
+代码依据：`native-backend/src/export/redaction.cpp`、`native-backend/src/export/exporter.cpp`。
+
+| 数据 | 当前行为 |
+| --- | --- |
+| `Authorization`、`Cookie`、`Set-Cookie`、`Proxy-Authorization`、`X-Api-Key` | 头名**大小写不敏感精确匹配**后，值替换为 `***`（配置默认替换符） |
+| 其他请求/响应头（含自定义 `X-Aq-Secret`、`X-Auth-Token`） | **不脱敏**，按原值写入 HAR |
+| URL userinfo（`https://user:pass@host/...`） | 保留 scheme/host，把 `://` 后到 `@` 的整段用户信息替换为 `***`；已有主机用例覆盖 |
+| PostData 文本 | 按 `RedactText` 的既有规则处理；不是按 JSON 字段名递归脱敏 |
+
+结论：
+
+1. 这是**固定名单**策略，不是“所有可能敏感的头”策略。R7 P5 真机样本中 `X-Aq-Secret` 明文导出属于当前既定边界，不是回归；但 UI 与导出说明应让用户知道“不在名单内的头会原样导出”。
+2. **推荐保持默认名单不变**。前缀/子串匹配会把 `X-Api-Key-Id`、`X-Auth-Request-*` 等不一定是秘密的头一并遮蔽，且改变既有 HAR 字节与用户预期；自定义名单会新增持久化配置项与迁移面，属于导出契约变更，需单独批准。
+3. 若后续要增强，建议方案是“**可配置额外敏感头 + 默认名单不变 + 导出前预览命中数量**”，而不是默认改成子串匹配；配置需落入既有 `nativeMcp`/导出设置的持久化体系，并补迁移与三语文案。本轮不实施。
+4. 该结论不改变 `redactContent`（MCP 正文保护）语义，也不改变“导出成功不代表已检查文件内容”的验收要求。
+
+## 8. 验证
 
 - `native-backend/tests/test_http_client.cpp`：地址分类表（含 IPv4 映射/compatible/6to4/Teredo）、严格档拒 loopback、元数据双栈拒绝、总时长、重定向默认不跟随、显式 opt-in 跟随且跨源剥离凭据、跳数上限、公网档即使置位也不跟随、WebSocket 私网解析在连接前拒绝、不受信 CA 映射为 `tls_untrusted_chain`、Content-Length/chunked/直到连接关闭三种正文边界与上限、URL/method/header CRLF 注入拒绝且不发起连接、活动读取等待中的取消。
 - `native-backend/tests/test_script.cpp`：取消谓词传入 fetch handler、阻塞 handler 在取消后返回、C++ 异常不穿过 QuickJS 的 C 调用边界。

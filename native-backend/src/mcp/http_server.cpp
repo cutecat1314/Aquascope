@@ -321,9 +321,21 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
                                            content_length - body.size())),
                               0);
     if (received <= 0) {
-      break;
+      // Never parse or dispatch a prefix as though the declared request body
+      // were complete. A syntactically valid JSON prefix is still truncated
+      // HTTP framing and must not reach authentication or tool invocation.
+      SendAll(client,
+              "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n"
+              "Connection: close\r\n\r\n");
+      return;
     }
     body.append(chunk, static_cast<std::size_t>(received));
+  }
+  if (body.size() != content_length) {
+    SendAll(client,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n"
+            "Connection: close\r\n\r\n");
+    return;
   }
   const auto authorization =
       aquascope::http1::HeaderValues(head.headers, "Authorization");
@@ -371,6 +383,11 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
               : DispatchTool(tool, arguments_text, *context_);
           if (context_->audit) context_->audit(tool, call.ok);
           auto result=json::Value::Object();auto content=json::Value::Array();auto text=json::Value::Object();text.Set("type",json::Value::String("text"));text.Set("text",json::Value::String(call.ok?call.result_json:call.error));content.Push(text);result.Set("content",content);result.Set("isError",json::Value::Bool(!call.ok));
+          if (!call.details_json.empty()) {
+            json::Value details;
+            if (json::Parse(call.details_json, &details).ok)
+              result.Set("structuredContent", std::move(details));
+          }
           if(!FindTool(tool))response.body=JsonError(request_id,-32602,"unknown_tool");
           else response.body=JsonResult(request_id,result);
         }
@@ -390,6 +407,9 @@ void McpHttpServer::HandleConnection(intptr_t client_handle) {
       break;
     case 202:
       wire = "HTTP/1.1 202 Accepted\r\n";
+      break;
+    case 400:
+      wire = "HTTP/1.1 400 Bad Request\r\n";
       break;
     case 401:
       wire = "HTTP/1.1 401 Unauthorized\r\n";

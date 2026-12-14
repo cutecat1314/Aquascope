@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace {
 std::mutex state_mutex;
@@ -77,6 +78,69 @@ napi_value DispatchAsync(napi_env env,napi_callback_info info) {
   }catch(const std::exception& error){napi_resolve_deferred(env,task->deferred,String(env,Result(false,"",error.what())));}
   return promise;
 }
+struct CommandPush {
+  napi_threadsafe_function tsfn = nullptr;
+  ~CommandPush() {
+    // Safe from either the JS thread or the native command worker. The backend
+    // and each in-flight listener copy share ownership, so replacing the active
+    // callback cannot release a handle that a worker is about to call.
+    if (tsfn != nullptr) napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+  }
+};
+
+void CallJsCommand(napi_env env, napi_value callback, void* context, void* data) {
+  std::unique_ptr<std::pair<uint64_t, bool>> command(
+      static_cast<std::pair<uint64_t, bool>*>(data));
+  if (env == nullptr || callback == nullptr) return;
+  napi_value id = nullptr, enabled = nullptr, object = nullptr;
+  if (napi_create_object(env, &object) != napi_ok) return;
+  if (napi_create_int64(env, static_cast<int64_t>(command->first), &id) != napi_ok) return;
+  if (napi_get_boolean(env, command->second, &enabled) != napi_ok) return;
+  napi_set_named_property(env, object, "id", id);
+  napi_set_named_property(env, object, "enabled", enabled);
+  napi_value undefined = nullptr;
+  napi_get_undefined(env, &undefined);
+  napi_call_function(env, undefined, callback, 1, &object, nullptr);
+}
+
+napi_value SetCommandListener(napi_env env, napi_callback_info info) {
+  try {
+    std::size_t count = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    auto backend = Backend();
+    if (!backend) return String(env, Result(false, "", "not_initialized"));
+    if (count < 1) {
+      return String(env, Result(false, "", "invalid_arguments"));
+    }
+    napi_valuetype value_kind = napi_undefined;
+    napi_typeof(env, args[0], &value_kind);
+    if (value_kind == napi_null || value_kind == napi_undefined) {
+      backend->SetPlatformCommandListener(nullptr);
+      return String(env, Result(true, "", ""));
+    }
+    if (value_kind != napi_function) {
+      return String(env, Result(false, "", "invalid_arguments"));
+    }
+    napi_value resource_name = String(env, "aquascope.platformCommand");
+    auto push = std::make_shared<CommandPush>();
+    auto status = napi_create_threadsafe_function(
+        env, args[0], nullptr, resource_name, 0, 1, nullptr,
+        nullptr, nullptr, CallJsCommand, &push->tsfn);
+    if (status != napi_ok)
+      return String(env, Result(false, "", "command_listener_failed"));
+    backend->SetPlatformCommandListener([push](uint64_t id, bool enabled) {
+      auto* command = new std::pair<uint64_t, bool>(id, enabled);
+      if (napi_call_threadsafe_function(push->tsfn, command,
+                                        napi_tsfn_nonblocking) != napi_ok)
+        delete command;
+    });
+    return String(env, Result(true, "", ""));
+  } catch (const std::exception& error) {
+    return String(env, Result(false, "", error.what()));
+  }
+}
+
 void StopState(){std::shared_ptr<aquascope::runtime::NativeBackend> old;{std::lock_guard<std::mutex> lock(state_mutex);old=std::move(state);support_root.clear();}if(old)old->Stop();}
 napi_value Shutdown(napi_env env,napi_callback_info){StopState();return String(env,Result(true,"",""));}
 napi_value Version(napi_env env,napi_callback_info){return String(env,"aquascope-native-2");}
@@ -85,6 +149,7 @@ napi_value Init(napi_env env,napi_value exports){
     {"initialize",nullptr,Initialize,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"dispatch",nullptr,Dispatch,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"dispatchAsync",nullptr,DispatchAsync,nullptr,nullptr,nullptr,napi_default,nullptr},
+    {"setCommandListener",nullptr,SetCommandListener,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"shutdown",nullptr,Shutdown,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"version",nullptr,Version,nullptr,nullptr,nullptr,napi_default,nullptr}};
   napi_define_properties(env,exports,sizeof(properties)/sizeof(properties[0]),properties);

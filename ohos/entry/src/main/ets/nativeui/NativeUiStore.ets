@@ -4,7 +4,7 @@ import { NativeUiPalette } from './NativeUiPalette';
 import { NativeCertificateCodec } from './NativeCertificateModels';
 import { NativeEditorQuery } from './NativeAdvancedModels';
 import { NativeFormCodec } from './NativeFormCodec';
-import { NativeCore, NativeDispatchResult } from '../backend/native/NativeCore';
+import { NativeCore, NativeDispatchResult, NativeCommandPush } from '../backend/native/NativeCore';
 import { NativeUiPorts, NativeCaptureConfig, NativePlatformCommand, NativePlatformReceipt } from '../platform/NativeUiPorts';
 import { NativeTrafficFormat } from './NativeTrafficFormat';
 
@@ -167,7 +167,11 @@ export class NativeUiStore {
       return;
     }
     if (NativeUiStore.platform !== null) NativeCore.invoke('bindPlatform', 'true');
+    NativeCore.setCommandListener((command: NativeCommandPush): void => {
+      NativeUiStore.handlePlatformCommand(command.id, command.enabled);
+    });
     NativeUiStore.refresh();
+    NativeUiStore.syncMcpBackground();
     NativeUiStore.startPolling();
   }
 
@@ -178,6 +182,9 @@ export class NativeUiStore {
     if (changed) {
       NativeUiStore.stopTimer();
       NativeUiStore.refresh();
+      // Retry a failed hold when the user returns, not on every background
+      // timer tick; in particular, do not immediately undo a system cancellation.
+      NativeUiStore.syncMcpBackground();
     }
     NativeUiStore.startPolling();
   }
@@ -198,6 +205,11 @@ export class NativeUiStore {
     NativeUiStore.stopTimer();
     NativeUiStore.generation++;
     NativeUiStore.navigating = false;
+    NativeCore.setCommandListener(null);
+    if (NativeUiStore.mcpBackgroundState) {
+      NativeUiStore.mcpBackgroundState = false;
+      NativeUiStore.platform?.onMcpRunningChanged?.(false);
+    }
     NativeCore.shutdown();
     NativeUiStore.rows.clear();
     NativeUiStore.stack = [];
@@ -237,16 +249,9 @@ export class NativeUiStore {
     try {
       const state: NativeSnapshot = NativeUiStore.parseSnapshot(result.output);
       NativeUiStore.applySnapshot(state);
-      if (state.platformCommand !== undefined && state.platformCommand.id > NativeUiStore.platformCommand &&
-        !NativeUiStore.platformBusy && NativeUiStore.platform !== null) {
-        const command = state.platformCommand;
-        NativeUiStore.platformBusy = true;
-        NativeUiStore.platformCommand = command.id;
-        NativeUiStore.invoke('setCapture', command.enabled).then(() => {
-          NativeUiStore.reportPlatform(command.id, '', command.enabled);
-        }).catch((error: Error) => {
-          NativeUiStore.reportPlatform(command.id, error.message);
-        }).finally(() => { NativeUiStore.platformBusy = false; });
+      if (state.platformCommand !== undefined) {
+        NativeUiStore.handlePlatformCommand(state.platformCommand.id,
+          state.platformCommand.enabled);
       }
     } catch (error) {
       AppStorage.set<string>('nativeUiError', (error as Error).message);
@@ -520,6 +525,53 @@ export class NativeUiStore {
     // Codecs validate serialized native DTOs and expect the JSON string intact.
     return result.output;
   }
+  private static mcpBackgroundState: boolean = false;
+
+  static syncMcpBackground(force: boolean = false): void {
+    if (NativeUiStore.platform === null ||
+      NativeUiStore.platform.onMcpRunningChanged === undefined) return;
+    const result: NativeDispatchResult = NativeCore.invoke('editor',
+      JSON.stringify(new NativeEditorQuery('mcp', 'get')));
+    if (!result.ok || result.output.length === 0) return;
+    try {
+      const state = JSON.parse(result.output) as Record<string, Object>;
+      const running: boolean = state['connected'] === true;
+      if (!force && running === NativeUiStore.mcpBackgroundState) return;
+      NativeUiStore.mcpBackgroundState = running;
+      NativeUiStore.platform.onMcpRunningChanged(running);
+    } catch (error) {
+      // Keep the previous hold; the next refresh retries the read.
+    }
+  }
+
+  /** The system cancelled the shared task; all owner holds were cleared. */
+  static clearMcpBackgroundHold(): void {
+    NativeUiStore.mcpBackgroundState = false;
+  }
+
+  /** Reflect the last confirmed platform hold after a failed operation. */
+  static mcpBackgroundOperationFailed(held: boolean): void {
+    NativeUiStore.mcpBackgroundState = held;
+  }
+
+  static notifyMcpChanged(running: boolean): void {
+    if (running === NativeUiStore.mcpBackgroundState) return;
+    NativeUiStore.mcpBackgroundState = running;
+    NativeUiStore.platform?.onMcpRunningChanged?.(running);
+  }
+
+  static handlePlatformCommand(id: number, enabled: boolean): void {
+    if (!Number.isInteger(id) || id <= NativeUiStore.platformCommand ||
+      NativeUiStore.platformBusy || NativeUiStore.platform === null) return;
+    NativeUiStore.platformBusy = true;
+    NativeUiStore.platformCommand = id;
+    NativeUiStore.invoke('setCapture', enabled).then(() => {
+      NativeUiStore.reportPlatform(id, '', enabled);
+    }).catch((error: Error) => {
+      NativeUiStore.reportPlatform(id, error.message);
+    }).finally(() => { NativeUiStore.platformBusy = false; });
+  }
+
   static reportPlatform(id: number, error: string, running?: boolean): void {
     if (NativeUiStore.platform === null || !NativeCore.available()) return;
     const receipt = new NativePlatformReceipt();

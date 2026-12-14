@@ -188,6 +188,38 @@ test('background polling slows without dropping MCP commands and foreground rest
   }
 });
 
+test('pushed platform command is deduplicated against the snapshot poll', async () => {
+  const f = setup();
+  const receipts = [];
+  let listener = null;
+  f.native.setCommandListener = (callback) => {
+    if (callback === null) listener = null;
+    else listener = callback;
+    return JSON.stringify({ ok: true, output: 'true', error: '' });
+  };
+  f.ui.bindPlatform({
+    async stopCapture() { return true; },
+    async startCapture() { return true; },
+    running() { return false; },
+  });
+  f.ui.start('/sandbox-push');
+  const originalDispatch = f.native.dispatch;
+  f.native.dispatch = (method, payload) => {
+    if (method === 'platformState') receipts.push(JSON.parse(payload));
+    return originalDispatch(method, payload);
+  };
+  assert.equal(typeof listener, 'function');
+  listener({ id: 41, enabled: false });
+  listener({ id: 41, enabled: false });
+  f.ui.handlePlatformCommand(41, false);
+  await tick();
+  assert.equal(receipts.filter(item => item.id === 41 && item.error === '').length, 1,
+    'push and poll must execute the same command once');
+  f.ui.handlePlatformCommand(40, true);
+  assert.equal(receipts.some(item => item.id === 40), false, 'stale ids are ignored');
+  f.ui.stop();
+});
+
 function deferredReceipt() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -366,6 +398,46 @@ test('a polling snapshot is parsed once for UI state and platform commands', () 
   } finally {
     f.ui.stop();
     global.JSON.parse = originalParse;
+    global.setInterval = originalSetInterval;
+    global.clearInterval = originalClearInterval;
+  }
+});
+
+test('MCP background reconcile retries on foreground sync, not every poll', () => {
+  const f = setup();
+  const payload = JSON.stringify(snapshot());
+  const intervals = [];
+  const originalSetInterval = global.setInterval;
+  const originalClearInterval = global.clearInterval;
+  global.setInterval = (callback) => { intervals.push(callback); return intervals.length; };
+  global.clearInterval = () => {};
+  let running = true;
+  let backgroundCalls = 0;
+  f.ui.platform = { onMcpRunningChanged: () => { backgroundCalls++; } };
+  f.native.dispatch = (method) => {
+    if (method === 'getSnapshot')
+      return JSON.stringify({ ok: true, output: payload, error: '' });
+    if (method === 'editor')
+      return JSON.stringify({ ok: true, output: JSON.stringify({ connected: running }), error: '' });
+    return JSON.stringify({ ok: true, output: '', error: '' });
+  };
+  try {
+    f.ui.start('/sandbox-background-retry');
+    assert.equal(backgroundCalls, 1);
+    f.ui.mcpBackgroundOperationFailed(false);
+    intervals[0]();
+    assert.equal(backgroundCalls, 1, 'background polling does not undo a cancellation or retry in a loop');
+    f.ui.onBackground();
+    f.ui.onForeground();
+    assert.equal(backgroundCalls, 2, 'returning to foreground explicitly retries a failed hold');
+    f.ui.onForeground();
+    assert.equal(backgroundCalls, 2, 'an applied state is not reissued on every foreground event');
+    running = false;
+    f.ui.notifyMcpChanged(false);
+    assert.equal(backgroundCalls, 3);
+    f.ui.stop();
+    f.ui.platform = null;
+  } finally {
     global.setInterval = originalSetInterval;
     global.clearInterval = originalClearInterval;
   }

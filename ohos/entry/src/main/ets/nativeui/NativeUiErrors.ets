@@ -104,6 +104,7 @@ export class NativeUiErrors {
       case 'rule_expired': return $r('app.string.native_error_rule_expired');
       case 'rule_size_limit': return $r('app.string.native_error_rule_size_limit');
       case 'rules_busy': return $r('app.string.native_error_rules_busy');
+      case 'rules_changed': return $r('app.string.native_error_rules_changed');
       case 'session_expired': return $r('app.string.native_error_session_expired');
       case 'settings_busy': return $r('app.string.native_error_settings_busy');
       case 'stale_handle': return $r('app.string.native_error_stale_handle');

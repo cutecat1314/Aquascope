@@ -263,12 +263,35 @@ void TestDispatch() {
       "get_flow_messages", "{\"recordId\":1,\"start\":0,\"count\":10}", context);
   Check(result.ok && result.result_json.find("frame-a") != std::string::npos,
         "mcp get_flow_messages");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_messages", R"({"recordId":1,"start":99,"count":10})", context);
+  Check(!result.ok && result.error == "frames_not_found",
+        "mcp existing record with an invalid frame offset keeps frames_not_found");
 
   result = aquascope::mcp::DispatchTool(
       "list_histories", "{\"offset\":0,\"limit\":10}", context);
   Check(result.ok && result.result_json.find("1710000000000.txt") !=
                          std::string::npos,
         "mcp list_histories");
+  result = aquascope::mcp::DispatchTool(
+      "list_histories", R"({"offset":0,"limit":0})", context);
+  Check(result.ok && result.result_json.find("\"items\":[]") !=
+                         std::string::npos,
+        "mcp list_histories preserves an explicit empty page");
+  for (const auto* arguments : {R"({"offset":-1})", R"({"offset":"0"})",
+                                R"({"offset":1.5})",
+                                R"({"offset":4294967296})"}) {
+    result = aquascope::mcp::DispatchTool("list_histories", arguments, context);
+    Check(!result.ok && result.error == "invalid_offset",
+          "mcp list_histories rejects invalid offsets before uint32 conversion");
+  }
+  for (const auto* arguments : {R"({"limit":-1})", R"({"limit":"10"})",
+                                R"({"limit":1.5})", R"({"limit":201})",
+                                R"({"limit":4294967296})"}) {
+    result = aquascope::mcp::DispatchTool("list_histories", arguments, context);
+    Check(!result.ok && result.error == "invalid_limit",
+          "mcp list_histories rejects invalid or unbounded limits");
+  }
 
   result = aquascope::mcp::DispatchTool("get_proxy_status", "{}", context);
   Check(result.ok && result.result_json.find("running") != std::string::npos,
@@ -397,6 +420,126 @@ void TestDispatch() {
                          std::string::npos,
         "mcp set_hosts_enabled");
 
+  // Strict rule arguments reject malformed values before mutating state.
+  const std::vector<std::pair<std::string, std::string>> invalid_rules = {
+      {"create_block", R"({"url":123})"},
+      {"create_block", R"({"url":"https://x.test/*","type":"deny"})"},
+      {"create_breakpoint", R"({"url":"https://x.test/*","enabled":"true"})"},
+      {"create_map_local", R"({"url":"https://x.test/*","status_code":99})"},
+      {"create_map_local", R"({"url":"https://x.test/*","status_code":600})"},
+      {"create_map_local", R"({"url":"https://x.test/*","status_code":1.5})"},
+      {"create_map_local", R"({"url":"https://x.test/*","headers":{"X":1}})"},
+      {"create_rewrite", R"({"url":"https://x.test/*","operations":{}})"},
+      {"create_rewrite", R"({"url":"https://x.test/*","type":"unknown"})"},
+      {"create_redirect", R"({"url":"https://x.test/*"})"},
+      {"create_redirect", R"({"url":"https://x.test/*","target_url":""})"},
+      {"create_redirect", R"({"url":"https://x.test/*","target_url":1})"},
+      {"create_script", R"({"urls":[],"script":"x"})"},
+      {"create_script", R"({"urls":[1],"script":"x"})"},
+      {"update_block", R"({"index":"0","enabled":false})"},
+      {"update_block", R"({"index":0,"enabled":"false"})"},
+      {"get_rewrite_detail", R"({"index":1.5})"},
+      {"add_host", R"({"list":"invalid","pattern":"x"})"},
+      {"add_host", R"({"list":1,"pattern":"x"})"},
+      {"set_hosts_enabled", R"({"enabled":"false"})"},
+  };
+  for (const auto& entry : invalid_rules) {
+    result = aquascope::mcp::DispatchTool(entry.first, entry.second, context);
+    Check(!result.ok && result.error == "invalid_argument",
+          "mcp strict rule argument rejection");
+  }
+
+  result = aquascope::mcp::DispatchTool("create_block",
+      R"({"url":"https://keep.test/*","enabled":true})", context);
+  Check(result.ok, "strict fixture block created");
+  result = aquascope::mcp::DispatchTool("update_block",
+      R"({"index":0,"enabled":"false","url":"https://changed.test/*"})", context);
+  Check(!result.ok && result.error == "invalid_argument",
+        "invalid update is rejected before any field is merged");
+  result = aquascope::mcp::DispatchTool("list_rules", "{}", context);
+  Check(result.ok && result.result_json.find("https://keep.test/*") !=
+                         std::string::npos &&
+              result.result_json.find("https://changed.test/*") ==
+                         std::string::npos,
+        "rejected update leaves the original rule untouched");
+  result = aquascope::mcp::DispatchTool("remove_block", "{\"index\":-1}",
+                                       context);
+  Check(!result.ok && result.error == "invalid_index",
+        "negative integer index keeps invalid_index semantics");
+  result = aquascope::mcp::DispatchTool("remove_block", "{\"index\":0}",
+                                       context);
+  Check(result.ok, "strict fixture block removed");
+
+  result = aquascope::mcp::DispatchTool("create_breakpoint",
+      R"({"url":"https://alias.test/*","interceptRequest":false,"interceptResponse":true})",
+      context);
+  Check(result.ok, "camelCase breakpoint aliases accepted");
+  result = aquascope::mcp::DispatchTool("update_breakpoint",
+      R"({"index":0,"intercept_request":true,"interceptRequest":false})", context);
+  Check(!result.ok && result.error == "invalid_argument",
+        "conflicting breakpoint aliases rejected");
+  result = aquascope::mcp::DispatchTool("remove_breakpoint",
+                                       "{\"index\":0}", context);
+  Check(result.ok, "alias breakpoint removed");
+
+  result = aquascope::mcp::DispatchTool("create_script",
+      R"({"urls":"https://alias-script.test/*","remoteUrl":"https://cdn.test/s.js"})",
+      context);
+  Check(result.ok, "camelCase remoteUrl accepted");
+  result = aquascope::mcp::DispatchTool("get_script_detail",
+                                       "{\"index\":0}", context);
+  Check(result.ok && result.result_json.find("https://cdn.test/s.js") !=
+                         std::string::npos,
+        "remoteUrl alias is persisted and returned");
+  result = aquascope::mcp::DispatchTool("update_script",
+      R"({"index":0,"remote_url":"https://a.test/s.js","remoteUrl":"https://b.test/s.js"})",
+      context);
+  Check(!result.ok && result.error == "invalid_argument",
+        "conflicting remote URL aliases rejected");
+  result = aquascope::mcp::DispatchTool("remove_script", "{\"index\":0}",
+                                       context);
+  Check(result.ok, "alias script removed");
+
+  result = aquascope::mcp::DispatchTool("create_map_local",
+      R"({"url":"https://status.test/*","status_code":204,"headers":{"X-A":"b"}})",
+      context);
+  Check(result.ok, "valid map status and string headers accepted");
+  result = aquascope::mcp::DispatchTool("remove_map_rule", "{\"index\":0}",
+                                       context);
+  Check(result.ok, "valid map removed");
+
+  result = aquascope::mcp::DispatchTool("create_rewrite",
+      R"({"url":"https://ops.test/*","type":"requestUpdate","operations":[{"type":"addHeader","key":"X-A","value":"1"}]})",
+      context);
+  Check(result.ok, "valid rewrite operations accepted");
+  result = aquascope::mcp::DispatchTool("update_rewrite",
+      R"({"index":0,"operations":[{"type":"removeHeader","key":"X-A"}]})",
+      context);
+  Check(result.ok, "update_rewrite replaces operations after validation");
+  result = aquascope::mcp::DispatchTool("get_rewrite_detail",
+                                       "{\"index\":0}", context);
+  Check(result.ok && result.result_json.find("removeHeader") !=
+                         std::string::npos,
+        "updated rewrite operations are visible");
+  result = aquascope::mcp::DispatchTool("remove_rewrite_rule",
+                                       "{\"index\":0}", context);
+  Check(result.ok, "strict fixture rewrite removed");
+  result = aquascope::mcp::DispatchTool("create_redirect",
+      R"({"url":"https://redirect.test/*","target_url":"https://target.test/"})",
+      context);
+  Check(result.ok, "valid redirect target accepted");
+  result = aquascope::mcp::DispatchTool("remove_rewrite_rule",
+                                       "{\"index\":0}", context);
+  Check(result.ok, "valid redirect removed");
+
+  result = aquascope::mcp::DispatchTool("create_block", "{\"url\":", context);
+  Check(!result.ok && result.error == "invalid_arguments",
+        "malformed create JSON is rejected before default arguments execute");
+  result = aquascope::mcp::DispatchTool("list_rules", "{}", context);
+  Check(result.ok && result.result_json.find("\"blocks\"") !=
+                         std::string::npos,
+        "malformed create cannot add a default block");
+
   result = aquascope::mcp::DispatchTool("add_favorite", "{\"id\":\"1\"}",
                                        context);
   Check(result.ok && result.result_json.find("\"saved\":true") !=
@@ -451,6 +594,93 @@ void TestDispatch() {
                          std::string::npos,
         "mcp curl export absent request body is explicit");
 
+  // Record-id contract: canonical `recordId` and historical `id` are aliases
+  // on every live-flow tool; wrong JSON types must not fall back to id 0.
+  result = aquascope::mcp::DispatchTool(
+      "export_flow_curl", R"({"recordId":1})", context);
+  Check(result.ok, "mcp curl export accepts the recordId alias");
+  result = aquascope::mcp::DispatchTool(
+      "generate_code", R"({"recordId":1,"language":"fetch"})", context);
+  Check(result.ok && result.result_json.find("fetch(") != std::string::npos,
+        "mcp generate_code accepts the recordId alias");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail", R"({"id":1})", context);
+  Check(result.ok && result.result_json.find("https://one.test/") !=
+                         std::string::npos,
+        "mcp detail accepts the historical id alias");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body", R"({"id":1})", context);
+  Check(result.ok, "mcp body accepts the historical id alias");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_messages", R"({"id":1,"count":10})", context);
+  Check(result.ok && result.result_json.find("frame-a") != std::string::npos,
+        "mcp messages accept the historical id alias");
+
+  const std::vector<std::pair<std::string, std::string>> invalid_id_args = {
+      {"export_flow_curl", R"({"recordId":"1"})"},
+      {"export_flow_curl", R"({"id":true})"},
+      {"generate_code", R"({"id":null})"},
+      {"get_flow_detail", R"({"recordId":-1})"},
+      {"get_flow_detail", R"({"recordId":1.5})"},
+      {"get_flow_body", R"({"recordId":0})"},
+      {"get_flow_messages", R"({})"},
+      {"get_flow_detail", R"({})"},
+      {"get_flow_body", R"({})"},
+      {"export_flow_curl", R"({})"},
+      {"generate_code", R"({})"},
+      {"get_flow_detail", R"({"recordId":"1"})"},
+      {"get_flow_body", R"({"id":false})"},
+      {"get_flow_messages", R"({"recordId":[]})"},
+      {"export_flow_curl", R"({"recordId":1e0})"},
+      {"generate_code", R"({"id":1.0})"},
+      {"export_flow_curl", R"({"recordId":null})"},
+      {"generate_code", R"({"recordId":-9223372036854775809})"},
+      {"get_flow_messages", R"({"recordId":9223372036854775808})"},
+      {"generate_code", R"({"recordId":1,"id":2})"},
+      {"get_flow_detail", R"({"recordId":1,"id":"1"})"},
+      {"get_flow_body", R"({"recordId":9223372036854775808})"},
+  };
+  for (const auto& entry : invalid_id_args) {
+    result = aquascope::mcp::DispatchTool(entry.first, entry.second, context);
+    Check(!result.ok && result.error == "invalid_record_id",
+          ("mcp invalid record id rejected: " + entry.first + " " +
+           entry.second)
+              .c_str());
+  }
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_detail", R"({"recordId":999})", context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp valid but unknown detail id keeps record_not_found");
+  result = aquascope::mcp::DispatchTool(
+      "export_flow_curl", R"({"recordId":999})", context);
+  Check(!result.ok && result.error == "request_expired",
+        "mcp valid but unknown export id keeps request_expired");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body", R"({"recordId":999})", context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp valid but unknown body id reports record_not_found");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_messages", R"({"recordId":999})", context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp valid but unknown message id reports record_not_found");
+  result = aquascope::mcp::DispatchTool(
+      "add_favorite", R"({"id":"9223372036854775808"})", context);
+  Check(!result.ok && result.error == "invalid_record_id",
+        "mcp add_favorite rejects overflowing string ids without wrapping");
+  result = aquascope::mcp::DispatchTool("add_favorite", R"({"id":1})", context);
+  Check(result.ok, "mcp add_favorite accepts the same numeric id as its schema");
+  for (const auto* arguments : {R"({"id":"abc"})", R"({"id":0})",
+                                R"({"id":-1})", R"({"id":1.5})",
+                                R"({"id":true})", R"({})"}) {
+    result = aquascope::mcp::DispatchTool("add_favorite", arguments, context);
+    Check(!result.ok && result.error == "invalid_record_id",
+          "mcp add_favorite rejects malformed ids explicitly");
+  }
+  result = aquascope::mcp::DispatchTool("add_favorite", R"({"id":"999"})",
+                                       context);
+  Check(!result.ok && result.error == "request_expired",
+        "mcp add_favorite keeps request_expired for a valid missing record");
+
   std::string large(65537, 'x');
   uint64_t large_body = 0;
   store.Create(2, 1, 0, &large_body);
@@ -499,6 +729,14 @@ void TestDispatch() {
                                        context);
   Check(!result.ok && result.error == "request_expired",
         "mcp curl export rejects released record");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_body", R"({"recordId":3,"direction":"request"})", context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp body read rejects released record before body lookup");
+  result = aquascope::mcp::DispatchTool(
+      "get_flow_messages", R"({"recordId":3})", context);
+  Check(!result.ok && result.error == "record_not_found",
+        "mcp message read rejects released record before frame paging");
 
   context.runtime_action = [](const std::string& name, const std::string&) {
     aquascope::mcp::McpCallResult runtime;
@@ -875,6 +1113,220 @@ void TestNetworkTools() {
         "mcp replay_flow");
 }
 
+void TestStrictRuleUpdates() {
+  aquascope::mcp::RuleService rules;
+  aquascope::mcp::McpContext context;
+  context.rules = &rules;
+  auto call = [&](const std::string& name, const std::string& arguments) {
+    return aquascope::mcp::DispatchTool(name, arguments, context);
+  };
+  auto state = [&] { return aquascope::json::Serialize(rules.State()); };
+  auto expect_unchanged = [&](const std::string& before,
+                               const std::string& name,
+                               const std::string& arguments,
+                               const std::string& error) {
+    const auto result = call(name, arguments);
+    Check(!result.ok && result.error == error,
+          ("strict update rejects " + name + " " + arguments).c_str());
+    Check(state() == before,
+          ("rejected update is atomic " + name + " " + arguments).c_str());
+  };
+
+  auto created = call("create_block",
+      R"({"url":"https://block-strict.test/*","type":"blockRequest"})");
+  Check(created.ok, "strict update block fixture created");
+  const std::string block_before = state();
+  expect_unchanged(block_before, "update_block",
+      R"({"index":0,"type":"deny","url":"https://must-not-merge.test/*"})",
+      "invalid_argument");
+  expect_unchanged(block_before, "update_block",
+      R"({"index":0,"type":1})", "invalid_argument");
+  expect_unchanged(block_before, "update_block",
+      R"({"index":0,"url":""})", "url_required");
+
+  created = call("create_breakpoint",
+      R"({"url":"https://bp-strict.test/*","interceptRequest":false,"interceptResponse":false})");
+  Check(created.ok, "camelCase breakpoint fixture created");
+  const auto breakpoint = rules.State().Find("breakpoint")->Find("rules")
+                              ->array[0];
+  Check(breakpoint.Find("interceptRequest")->IsBool() &&
+            !breakpoint.Find("interceptRequest")->bool_value &&
+            breakpoint.Find("interceptResponse")->IsBool() &&
+            !breakpoint.Find("interceptResponse")->bool_value,
+        "create breakpoint persists camelCase aliases");
+  const std::string breakpoint_before = state();
+  expect_unchanged(breakpoint_before, "update_breakpoint",
+      R"({"index":0,"interceptRequest":"false"})", "invalid_argument");
+
+  created = call("create_map_local",
+      R"({"url":"https://map-strict.test/*","name":"map-name","status_code":200})");
+  Check(created.ok, "named map fixture created");
+  Check(rules.State().Find("map")->Find("rules")->array[0].Find("name")
+                ->AsString("") == "map-name",
+        "map name is accepted and persisted");
+  const std::string map_before = state();
+  expect_unchanged(map_before, "update_map_local",
+      R"({"index":0,"name":1})", "invalid_argument");
+  expect_unchanged(map_before, "update_map_local",
+      R"({"index":0,"status_code":201.5})", "invalid_argument");
+
+  created = call("create_rewrite",
+      R"({"url":"https://ops-strict.test/*","type":"requestUpdate","operations":[{"type":"addHeader","values":{"key":"X-A","value":"1","useRegex":false,"statusCode":201,"headers":{"X-List":["a"]}}}]})");
+  Check(created.ok, "nested rewrite operation fixture created");
+  const std::string rewrite_before = state();
+  for (const std::string arguments : {
+           R"({"index":0,"operations":{}})",
+           R"({"index":0,"operations":[1]})",
+           R"({"index":0,"operations":[{"type":"addHeader","enabled":"yes"}]})",
+           R"({"index":0,"operations":[{"type":"addHeader","values":[]}]})",
+           R"({"index":0,"operations":[{"values":{"useRegex":1}}]})",
+           R"({"index":0,"operations":[{"values":{"statusCode":"201"}}]})",
+           R"({"index":0,"operations":[{"values":{"statusCode":600}}]})",
+           R"({"index":0,"operations":[{"values":{"headers":{"X":[1]}}}]})",
+           R"({"index":0,"operations":[{"op":1}]})",
+           R"({"index":0,"target_url":""})"}) {
+    expect_unchanged(rewrite_before, "update_rewrite", arguments,
+                     "invalid_argument");
+  }
+  expect_unchanged(rewrite_before, "update_rewrite",
+                   R"({"index":0,"url":""})", "url_required");
+  auto valid_update = call("update_rewrite",
+      R"({"index":0,"type":"responseUpdate","operations":[{"op":"replaceResponseStatus","values":{"statusCode":204,"headers":{"X-A":"b"}}}]})");
+  Check(valid_update.ok, "valid nested update_rewrite accepted");
+  auto detail = call("get_rewrite_detail", R"({"index":0})");
+  Check(detail.ok && detail.result_json.find("replaceResponseStatus") !=
+                         std::string::npos &&
+            detail.result_json.find("204") != std::string::npos,
+        "valid nested rewrite operations replace stored items");
+
+  created = call("create_script",
+      R"({"urls":"https://script-strict.test/*","remoteUrl":"https://cdn.test/a.js"})");
+  Check(created.ok, "script strict fixture created");
+  const std::string script_before = state();
+  expect_unchanged(script_before, "update_script",
+      R"({"index":0,"remoteUrl":1})", "invalid_argument");
+  auto clear_remote = call("update_script",
+                           R"({"index":0,"remote_url":""})");
+  Check(clear_remote.ok, "empty remote_url remains allowed to clear metadata");
+  auto script_detail = call("get_script_detail", R"({"index":0})");
+  Check(script_detail.ok &&
+            script_detail.result_json.find("\"remoteUrl\":\"\"") !=
+                std::string::npos,
+        "empty remote_url clears stored metadata");
+
+  const auto missing_url = call("create_block", R"({})");
+  Check(!missing_url.ok && missing_url.error == "url_required",
+        "missing create url keeps url_required");
+  const auto missing_index = call("update_block", R"({"enabled":false})");
+  Check(!missing_index.ok && missing_index.error == "invalid_index",
+        "missing update index keeps invalid_index");
+  const auto missing_delete_target = call("remove_block", R"({})");
+  Check(!missing_delete_target.ok &&
+            missing_delete_target.error == "invalid_index",
+        "remove without index or category flag does not delete a default rule");
+}
+
+void TestRuleMovementAndRevision() {
+  aquascope::mcp::RuleService rules;
+  rules.set_revision(7);
+  aquascope::mcp::McpContext context;
+  context.rules = &rules;
+  auto call = [&](const std::string& name, const std::string& arguments) {
+    return aquascope::mcp::DispatchTool(name, arguments, context);
+  };
+  auto urls = [&] {
+    std::vector<std::string> result;
+    const auto listed = call("list_rules", "{}");
+    if (!listed.ok) return result;
+    aquascope::json::Value root;
+    if (!aquascope::json::Parse(listed.result_json, &root).ok) return result;
+    const auto* blocks = root.Find("blocks")->Find("rules");
+    for (const auto& block : blocks->array)
+      result.push_back(block.Find("url")->AsString(""));
+    return result;
+  };
+  for (int index = 0; index < 3; ++index) {
+    const std::string url = "https://move-" + std::to_string(index) + ".test/*";
+    const auto created = call("create_block",
+        "{\"url\":\"" + url + "\",\"expected_revision\":7}");
+    Check(created.ok, "movement fixture created at revision 7");
+  }
+  Check(urls() == std::vector<std::string>({
+                    "https://move-0.test/*", "https://move-1.test/*",
+                    "https://move-2.test/*"}),
+        "movement fixture initial order");
+  auto listed = call("list_rules", R"({"expected_revision":7})");
+  Check(listed.ok && listed.result_json.find("\"revision\":7") !=
+                         std::string::npos,
+        "list_rules exposes current revision and accepts matching precondition");
+  auto stale = call("update_block",
+                    R"({"index":0,"enabled":false,"expected_revision":6})");
+  Check(!stale.ok && stale.error == "rules_changed" &&
+            stale.details_json.find("\"current_revision\":7") !=
+                std::string::npos,
+        "stale expected_revision conflicts before update");
+  Check(urls()[0] == "https://move-0.test/*" &&
+            rules.document("block").Find("rules")->array[0]
+                    .Find("enabled")->AsBool(true),
+        "stale revision does not mutate rule or enabled state");
+  auto bad_revision = call("list_rules", R"({"expected_revision":7.0})");
+  Check(!bad_revision.ok && bad_revision.error == "invalid_argument",
+        "non-integer expected_revision is rejected");
+  bad_revision = call("list_rules", R"({"expected_revision":-1})");
+  Check(!bad_revision.ok && bad_revision.error == "invalid_argument",
+        "negative expected_revision is rejected");
+
+  auto moved = call("update_block",
+                    R"({"index":0,"target_index":2,"type":"blockResponse"})");
+  Check(moved.ok && moved.result_json.find("\"index\":2") !=
+                         std::string::npos &&
+            moved.result_json.find("\"from_index\":0") != std::string::npos,
+        "move first rule to final position and report final index");
+  Check(urls() == std::vector<std::string>({
+                    "https://move-1.test/*", "https://move-2.test/*",
+                    "https://move-0.test/*"}),
+        "first-to-last movement uses final-position semantics");
+  Check(rules.document("block").Find("rules")->array[2]
+                    .Find("type")->AsString("") == "blockResponse",
+        "field update and movement commit together");
+
+  moved = call("update_block", R"({"index":2,"target_index":0})");
+  Check(moved.ok, "move last rule back to first");
+  Check(urls()[0] == "https://move-0.test/*" && urls()[2] == "https://move-2.test/*",
+        "last-to-first movement reverses order");
+  auto noop = call("update_block", R"({"index":1,"target_index":1})");
+  Check(noop.ok && noop.result_json.find("from_index") == std::string::npos,
+        "target_index equal to index is a successful no-op without from_index");
+
+  const std::string before = aquascope::json::Serialize(rules.State());
+  for (const std::string arguments : {
+           R"({"index":0,"target_index":9})",
+           R"({"index":0,"target_index":-1})",
+           R"({"index":0,"target_index":1.5})",
+           R"({"index":0,"target_index":"2"})",
+           R"({"index":0,"target_index":9223372036854775808})"}) {
+    const auto invalid = call("update_block", arguments);
+    Check(!invalid.ok &&
+              (invalid.error == "invalid_index" ||
+               invalid.error == "invalid_argument"),
+          ("invalid target_index rejected: " + arguments).c_str());
+    Check(aquascope::json::Serialize(rules.State()) == before,
+          ("invalid movement is atomic: " + arguments).c_str());
+  }
+  const auto stale_remove = call("remove_block",
+      R"({"index":0,"confirm":true,"expected_revision":6})");
+  Check(!stale_remove.ok && stale_remove.error == "rules_changed",
+        "remove honors expected_revision before deletion");
+  Check(aquascope::json::Serialize(rules.State()) == before,
+        "stale remove leaves every rule unchanged");
+  const auto stale_host = call("add_host",
+      R"({"pattern":"stale.invalid","expected_revision":6})");
+  Check(!stale_host.ok && stale_host.error == "rules_changed",
+        "host writes honor expected_revision");
+  const auto legacy = call("update_block", R"({"index":0,"enabled":false})");
+  Check(legacy.ok, "omitting expected_revision preserves legacy clients");
+}
+
 }  // namespace
 
 int main() {
@@ -886,6 +1338,8 @@ int main() {
   }
 #endif
   TestDispatch();
+  TestStrictRuleUpdates();
+  TestRuleMovementAndRevision();
   TestHistoryArchive();
   TestNetworkTools();
 #ifdef _WIN32

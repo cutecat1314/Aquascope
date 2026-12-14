@@ -20,6 +20,10 @@ class RuleService {
   json::Value State() const;
   bool LoadState(const json::Value& state);
 
+  void set_revision(int64_t revision) { revision_ = revision; }
+  int64_t revision() const { return revision_; }
+  static bool ParseRevision(const json::Value& args, int64_t* revision);
+
   RuleResult ListRules() const;
   RuleResult ListHosts() const;
   RuleResult Create(const std::string& kind, const json::Value& args);
@@ -41,6 +45,7 @@ class RuleService {
 
   std::map<std::string, json::Value> documents_;
   json::Value hosts_;
+  int64_t revision_ = 0;
 };
 
 }  // namespace aquascope::mcp

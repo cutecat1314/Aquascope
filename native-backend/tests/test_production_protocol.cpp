@@ -31,7 +31,7 @@ extern std::size_t g_test_buffered_body_limit;
 }  // namespace aquascope::runtime
 namespace {
 int failures = 0;
-void Check(bool value, const char* name) {
+void Check(bool value, const std::string& name) {
   if (!value) {
     ++failures;
     std::cerr << "FAIL: " << name << '\n';
@@ -986,7 +986,8 @@ int main() {
       Check(max_inflight.load() >= 2,
             "multiple origin streams are in flight at the same time");
       Check(accepts.load() == 1,
-            "six simultaneous requests share one origin h2 connection");
+            "six simultaneous requests share one origin h2 connection (accepts=" +
+                std::to_string(accepts.load()) + ")");
     }
 
     {

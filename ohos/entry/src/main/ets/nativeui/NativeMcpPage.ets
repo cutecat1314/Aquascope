@@ -46,6 +46,7 @@ export struct NativeMcpPage {
       if (!this.active) return;
       if (raw === null) { this.notice = $r('app.string.native_cancelled'); return; }
       this.data = NativeAdvancedCodec.parse(raw, 'mcp');
+      NativeUiStore.notifyMcpChanged(this.data.connected);
       if (action === 'start') this.notice = $r('app.string.native_mcp_running');
       if (action === 'stop') this.notice = $r('app.string.native_mcp_stopped');
       if (action === 'rotate') this.notice = $r('app.string.native_action_rotate');

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 
 namespace aquascope::mcp {
 namespace {
@@ -25,6 +27,223 @@ const json::Value* Get(const json::Value& value, const std::string& key) {
 
 bool Has(const json::Value& value, const std::string& key) {
   return Get(value, key) != nullptr;
+}
+
+bool IntegerValue(const json::Value& value, int64_t* out) {
+  if (!value.IsNumber() || value.number_text.empty()) return false;
+  const std::string& text = value.number_text;
+  std::size_t position = 0;
+  bool negative = false;
+  if (text[position] == '-') {
+    negative = true;
+    if (++position == text.size()) return false;
+  }
+  if (text[position] == '+' ||
+      (position == 0 && text[position] == '0' && position + 1 < text.size())) {
+    return false;
+  }
+  uint64_t parsed = 0;
+  const uint64_t limit = negative
+      ? static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1
+      : static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  for (; position < text.size(); ++position) {
+    const char ch = text[position];
+    if (ch < '0' || ch > '9') return false;
+    const uint64_t digit = static_cast<uint64_t>(ch - '0');
+    if (parsed > (limit - digit) / 10) return false;
+    parsed = parsed * 10 + digit;
+  }
+  if (out != nullptr) {
+    *out = negative && parsed == limit
+        ? std::numeric_limits<int64_t>::min()
+        : static_cast<int64_t>(negative ? -parsed : parsed);
+  }
+  return true;
+}
+
+bool CheckString(const json::Value& args, const char* key, bool* valid) {
+  const json::Value* value = Get(args, key);
+  if (value != nullptr && !value->IsString()) *valid = false;
+  return true;
+}
+
+bool CheckBool(const json::Value& args, const char* key, bool* valid) {
+  const json::Value* value = Get(args, key);
+  if (value != nullptr && !value->IsBool()) *valid = false;
+  return true;
+}
+
+bool CheckIndex(const json::Value& args, bool* valid) {
+  const json::Value* value = Get(args, "index");
+  if (value == nullptr) return true;  // Existing callers return invalid_index.
+  int64_t index = -1;
+  if (!IntegerValue(*value, &index)) *valid = false;
+  // Negative integers retain invalid_index rather than becoming type errors.
+  return true;
+}
+
+bool CheckRewriteFields(const json::Value& value) {
+  for (const char* key : {"key", "value", "redirectUrl", "target_url",
+                          "path", "queryParam", "body", "bodyType",
+                          "bodyFile", "method"}) {
+    if (const auto* field = Get(value, key);
+        field != nullptr && !field->IsString()) {
+      return false;
+    }
+  }
+  for (const char* key : {"enabled", "useRegex", "use_regex"}) {
+    if (const auto* field = Get(value, key);
+        field != nullptr && !field->IsBool()) {
+      return false;
+    }
+  }
+  for (const char* key : {"statusCode", "status_code"}) {
+    if (const auto* field = Get(value, key)) {
+      int64_t status = 0;
+      if (!IntegerValue(*field, &status) || status < 0 || status > 599)
+        return false;
+    }
+  }
+  if (const auto* headers = Get(value, "headers")) {
+    if (!headers->IsObject()) return false;
+    for (const auto& entry : headers->object) {
+      if (entry.second.IsString()) continue;
+      if (!entry.second.IsArray()) return false;
+      for (const auto& header : entry.second.array)
+        if (!header.IsString()) return false;
+    }
+  }
+  return true;
+}
+
+bool CheckRewriteOperation(const json::Value& operation) {
+  if (!operation.IsObject()) return false;
+  if (!CheckRewriteFields(operation)) return false;
+  for (const char* key : {"type", "op"}) {
+    if (const auto* kind = Get(operation, key);
+        kind != nullptr && !kind->IsString()) {
+      return false;
+    }
+  }
+  if (const auto* values = Get(operation, "values")) {
+    if (!values->IsObject() || !CheckRewriteFields(*values)) return false;
+  }
+  return true;
+}
+
+bool ValidateRuleArguments(const std::string& operation,
+                           const std::string& kind,
+                           const json::Value& args) {
+  bool valid = args.IsObject();
+  const bool create = operation == "create";
+  const bool update = operation == "update";
+  const bool remove = operation == "remove";
+  const bool detail = operation == "detail";
+  if (create || update) {
+    for (const char* key : {"url", "name", "method", "body", "type",
+                            "target_url", "script", "remote_url",
+                            "remoteUrl"}) {
+      CheckString(args, key, &valid);
+    }
+    for (const char* key : {"enabled", "intercept_request",
+                            "intercept_response", "interceptRequest",
+                            "interceptResponse"}) {
+      CheckBool(args, key, &valid);
+    }
+    if (const auto* a = Get(args, "intercept_request")) {
+      if (const auto* b = Get(args, "interceptRequest");
+          b != nullptr && a->IsBool() && b->IsBool() &&
+          a->bool_value != b->bool_value) {
+        valid = false;
+      }
+    }
+    if (const auto* a = Get(args, "remote_url")) {
+      if (const auto* b = Get(args, "remoteUrl");
+          b != nullptr && a->IsString() && b->IsString() &&
+          a->string_value != b->string_value) {
+        valid = false;
+      }
+    }
+  }
+  if (update || remove || detail) CheckIndex(args, &valid);
+  if (remove) CheckBool(args, "enabled", &valid);
+  if (kind == "map" && (create || update)) {
+    if (const auto* status = Get(args, "status_code")) {
+      int64_t code = 0;
+      if (!IntegerValue(*status, &code) || code < 100 || code > 599)
+        valid = false;
+    }
+    if (const auto* headers = Get(args, "headers");
+        headers != nullptr && !headers->IsObject()) {
+      valid = false;
+    } else if (headers != nullptr) {
+      for (const auto& entry : headers->object)
+        if (!entry.second.IsString()) valid = false;
+    }
+  }
+  if (kind == "rewrite" && (create || update)) {
+    if (const auto* operations = Get(args, "operations");
+        operations != nullptr && !operations->IsArray()) {
+      valid = false;
+    } else if (operations != nullptr) {
+      for (const auto& operation_value : operations->array)
+        if (!CheckRewriteOperation(operation_value)) valid = false;
+    }
+  }
+  if (kind == "script" && (create || update)) {
+    if (const auto* urls = Get(args, "urls"); urls != nullptr) {
+      if (urls->IsString()) {
+        if (urls->string_value.empty()) valid = false;
+      } else if (urls->IsArray()) {
+        if (urls->array.empty()) valid = false;
+        for (const auto& url : urls->array)
+          if (!url.IsString() || url.string_value.empty()) valid = false;
+      } else {
+        valid = false;
+      }
+    }
+  }
+  if (kind == "block" && (create || update)) {
+    if (const auto* type = Get(args, "type"); type != nullptr &&
+        (!type->IsString() || (type->string_value != "blockRequest" &&
+                               type->string_value != "blockResponse"))) {
+      valid = false;
+    }
+  }
+  if (kind == "rewrite" && create) {
+    if (const auto* type = Get(args, "type"); type != nullptr &&
+        (!type->IsString() ||
+         (type->string_value != "requestReplace" &&
+          type->string_value != "responseReplace" &&
+          type->string_value != "requestUpdate" &&
+          type->string_value != "responseUpdate" &&
+          type->string_value != "redirect"))) {
+      valid = false;
+    }
+  }
+  return valid;
+}
+
+bool ValidateHostArguments(const json::Value& args, const std::string& operation) {
+  bool valid = args.IsObject();
+  CheckString(args, "list", &valid);
+  CheckString(args, "pattern", &valid);
+  CheckBool(args, "enabled", &valid);
+  if (const auto* list = Get(args, "list"); list != nullptr && list->IsString() &&
+      list->string_value != "whitelist" && list->string_value != "blacklist") {
+    valid = false;
+  }
+  if ((operation == "add" || operation == "remove")) {
+    const auto* pattern = Get(args, "pattern");
+    if (pattern == nullptr ||
+        (pattern->IsString() && pattern->string_value.empty())) {
+      // Missing/empty patterns retain host_pattern_required below.
+      if (pattern != nullptr && !pattern->IsString()) valid = false;
+    }
+  }
+  if (operation == "enabled" && Get(args, "enabled") == nullptr)
+    return false;
+  return valid;
 }
 
 std::string Text(const json::Value& value, const std::string& key,
@@ -90,11 +309,24 @@ std::string BlockType(const json::Value& args) {
   return type == "blockResponse" ? "blockResponse" : "blockRequest";
 }
 
+std::string RemoteUrl(const json::Value& args) {
+  if (const auto* url = Get(args, "remote_url"))
+    return url->AsString("");
+  return Text(args, "remoteUrl");
+}
+
+bool InterceptFlag(const json::Value& args, const char* snake_case,
+                   const char* camel_case, bool fallback) {
+  const json::Value* value = Get(args, snake_case);
+  if (value == nullptr) value = Get(args, camel_case);
+  return value != nullptr && value->IsBool() ? value->bool_value : fallback;
+}
+
 bool RemoteUrlValid(const json::Value& args) {
-  if (!Has(args, "remote_url")) {
+  if (!Has(args, "remote_url") && !Has(args, "remoteUrl")) {
     return true;
   }
-  const std::string url = Text(args, "remote_url");
+  const std::string url = RemoteUrl(args);
   if (url.empty()) {
     return true;  // Clearing a previously stored value is allowed.
   }
@@ -133,9 +365,11 @@ json::Value MakeItem(const std::string& kind, const json::Value& args) {
       item.Set("method", json::Value::String(Text(args, "method")));
     }
     item.Set("interceptRequest",
-             json::Value::Bool(Boolean(args, "intercept_request", true)));
+             json::Value::Bool(InterceptFlag(
+                 args, "intercept_request", "interceptRequest", true)));
     item.Set("interceptResponse",
-             json::Value::Bool(Boolean(args, "intercept_response", true)));
+             json::Value::Bool(InterceptFlag(
+                 args, "intercept_response", "interceptResponse", true)));
     item.Set("enabled", json::Value::Bool(Boolean(args, "enabled", true)));
     return item;
   }
@@ -182,7 +416,7 @@ json::Value MakeItem(const std::string& kind, const json::Value& args) {
     }
     item.Set("urls", StringArray(args));
     item.Set("script", json::Value::String(Text(args, "script")));
-    item.Set("remoteUrl", json::Value::String(Text(args, "remote_url")));
+    item.Set("remoteUrl", json::Value::String(RemoteUrl(args)));
     item.Set("enabled", json::Value::Bool(Boolean(args, "enabled", true)));
   }
   return item;
@@ -212,13 +446,17 @@ void MergeFields(const std::string& kind, const json::Value& args,
     if (Has(args, "method")) {
       item->Set("method", json::Value::String(Text(args, "method")));
     }
-    if (Has(args, "intercept_request")) {
-      item->Set("interceptRequest",
-                json::Value::Bool(Boolean(args, "intercept_request")));
+    if (Has(args, "intercept_request") || Has(args, "interceptRequest")) {
+      const bool value = Has(args, "intercept_request")
+          ? Boolean(args, "intercept_request")
+          : Boolean(args, "interceptRequest");
+      item->Set("interceptRequest", json::Value::Bool(value));
     }
-    if (Has(args, "intercept_response")) {
-      item->Set("interceptResponse",
-                json::Value::Bool(Boolean(args, "intercept_response")));
+    if (Has(args, "intercept_response") || Has(args, "interceptResponse")) {
+      const bool value = Has(args, "intercept_response")
+          ? Boolean(args, "intercept_response")
+          : Boolean(args, "interceptResponse");
+      item->Set("interceptResponse", json::Value::Bool(value));
     }
     if (Has(args, "enabled")) {
       item->Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
@@ -261,6 +499,12 @@ void MergeFields(const std::string& kind, const json::Value& args,
     if (Has(args, "method")) {
       item->Set("method", json::Value::String(Text(args, "method")));
     }
+    if (Has(args, "type")) {
+      item->Set("type", json::Value::String(Text(args, "type")));
+    }
+    if (Has(args, "operations")) {
+      item->Set("items", *Get(args, "operations"));
+    }
     if (Has(args, "enabled")) {
       item->Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
     }
@@ -287,8 +531,8 @@ void MergeFields(const std::string& kind, const json::Value& args,
     if (Has(args, "script")) {
       item->Set("script", json::Value::String(Text(args, "script")));
     }
-    if (Has(args, "remote_url")) {
-      item->Set("remoteUrl", json::Value::String(Text(args, "remote_url")));
+    if (Has(args, "remote_url") || Has(args, "remoteUrl")) {
+      item->Set("remoteUrl", json::Value::String(RemoteUrl(args)));
     }
     if (Has(args, "enabled")) {
       item->Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
@@ -330,6 +574,18 @@ json::Value RuleSummary(const json::Value& item, const std::string& kind) {
 }
 
 }  // namespace
+
+bool RuleService::ParseRevision(const json::Value& args, int64_t* revision) {
+  const json::Value* value = args.Find("expected_revision");
+  if (value == nullptr) {
+    if (revision != nullptr) *revision = -1;
+    return true;
+  }
+  int64_t parsed = -1;
+  if (!IntegerValue(*value, &parsed) || parsed < 0) return false;
+  if (revision != nullptr) *revision = parsed;
+  return true;
+}
 
 RuleService::RuleService() {
   for (const auto* kind : {"block", "breakpoint", "map", "rewrite", "script"}) {
@@ -443,6 +699,8 @@ RuleResult RuleService::Create(const std::string& kind,
   if (found == documents_.end()) {
     return Failure("unknown_rule_kind");
   }
+  if (!ValidateRuleArguments("create", kind, args))
+    return Failure("invalid_argument");
   if ((kind == "block" || kind == "map" || kind == "rewrite" ||
        kind == "breakpoint") &&
       Text(args, "url").empty()) {
@@ -476,6 +734,8 @@ RuleResult RuleService::Remove(const std::string& kind,
   if (found == documents_.end()) {
     return Failure("unknown_rule_kind");
   }
+  if (!ValidateRuleArguments("remove", kind, args))
+    return Failure("invalid_argument");
   if (Has(args, "enabled")) {
     found->second.Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
     json::Value root = json::Value::Object();
@@ -497,6 +757,23 @@ RuleResult RuleService::Remove(const std::string& kind,
 
 RuleResult RuleService::Update(const std::string& kind,
                                const json::Value& args) {
+  auto found = documents_.find(kind);
+  if (found == documents_.end()) return Failure("unknown_rule_kind");
+  if (!ValidateRuleArguments("update", kind, args))
+    return Failure("invalid_argument");
+  if (const auto* target = Get(args, "target_index")) {
+    int64_t target_index = -1;
+    if (!IntegerValue(*target, &target_index))
+      return Failure("invalid_argument");
+  }
+  if (kind == "rewrite" && Has(args, "type")) {
+    const std::string type = Text(args, "type");
+    if (type != "requestReplace" && type != "responseReplace" &&
+        type != "requestUpdate" && type != "responseUpdate" &&
+        type != "redirect") {
+      return Failure("invalid_argument");
+    }
+  }
   const int64_t index = Number(args, "index", -1);
   json::Value* item = Item(kind, index);
   if (item == nullptr) {
@@ -505,15 +782,51 @@ RuleResult RuleService::Update(const std::string& kind,
   if (kind == "script" && !RemoteUrlValid(args)) {
     return Failure("invalid_remote_url");
   }
+  if ((kind == "block" || kind == "map" || kind == "rewrite" ||
+       kind == "breakpoint") &&
+      Has(args, "url") && Text(args, "url").empty()) {
+    return Failure("url_required");
+  }
+  if (kind == "rewrite" && Has(args, "target_url") &&
+      Text(args, "target_url").empty()) {
+    return Failure("invalid_argument");
+  }
+  int64_t final_index = index;
+  int64_t target_index = index;
+  if (Has(args, "target_index")) {
+    target_index = Number(args, "target_index", -1);
+    const json::Value* rules = found->second.Find("rules");
+    if (rules == nullptr || !rules->IsArray() || target_index < 0 ||
+        static_cast<std::size_t>(target_index) >= rules->array.size()) {
+      return Failure("invalid_index");
+    }
+  }
   MergeFields(kind, args, item);
+  if (target_index != index) {
+    json::Value* rules = found->second.Find("rules");
+    json::Value moved = std::move(rules->array[static_cast<std::size_t>(index)]);
+    rules->array.erase(rules->array.begin() +
+                       static_cast<std::ptrdiff_t>(index));
+    rules->array.insert(rules->array.begin() +
+                            static_cast<std::ptrdiff_t>(target_index),
+                        std::move(moved));
+    final_index = target_index;
+  }
+  const json::Value* final_item = Item(kind, final_index);
   json::Value root = json::Value::Object();
   root.Set("updated", json::Value::Bool(true));
-  root.Set("index", json::Value::Integer(index));
-  root.Set("url", json::Value::String(Text(*item, "url")));
+  root.Set("index", json::Value::Integer(final_index));
+  if (final_index != index)
+    root.Set("from_index", json::Value::Integer(index));
+  root.Set("url", json::Value::String(Text(final_item == nullptr ? *item
+                                                                 : *final_item,
+                                            "url")));
   return Success(json::Serialize(root));
 }
 
 RuleResult RuleService::RewriteDetail(const json::Value& args) const {
+  if (!ValidateRuleArguments("detail", "rewrite", args))
+    return Failure("invalid_argument");
   const int64_t index = Number(args, "index", -1);
   const json::Value* item = Item("rewrite", index);
   if (item == nullptr) {
@@ -534,6 +847,8 @@ RuleResult RuleService::RewriteDetail(const json::Value& args) const {
 }
 
 RuleResult RuleService::ScriptDetail(const json::Value& args) const {
+  if (!ValidateRuleArguments("detail", "script", args))
+    return Failure("invalid_argument");
   const int64_t index = Number(args, "index", -1);
   const json::Value* item = Item("script", index);
   if (item == nullptr) {
@@ -560,6 +875,7 @@ std::string RuleService::ScriptTemplate() const {
 }
 
 RuleResult RuleService::AddHost(const json::Value& args) {
+  if (!ValidateHostArguments(args, "add")) return Failure("invalid_argument");
   const std::string list = Text(args, "list", "blacklist");
   const std::string pattern = Text(args, "pattern");
   if (pattern.empty() || (list != "whitelist" && list != "blacklist")) {
@@ -588,6 +904,7 @@ RuleResult RuleService::AddHost(const json::Value& args) {
 }
 
 RuleResult RuleService::RemoveHost(const json::Value& args) {
+  if (!ValidateHostArguments(args, "remove")) return Failure("invalid_argument");
   const std::string list = Text(args, "list", "blacklist");
   const std::string pattern = Text(args, "pattern");
   if (pattern.empty() || (list != "whitelist" && list != "blacklist")) {
@@ -613,6 +930,7 @@ RuleResult RuleService::RemoveHost(const json::Value& args) {
 }
 
 RuleResult RuleService::SetHostsEnabled(const json::Value& args) {
+  if (!ValidateHostArguments(args, "enabled")) return Failure("invalid_argument");
   const std::string list = Text(args, "list", "blacklist");
   if (list != "whitelist" && list != "blacklist") {
     return Failure("invalid_host_arguments");

@@ -2349,6 +2349,10 @@
       "value": "Rules busy"
     },
     {
+      "name": "native_error_rules_changed",
+      "value": "Configuration changed; reload rules and retry"
+    },
+    {
       "name": "native_error_session_expired",
       "value": "Session expired"
     },

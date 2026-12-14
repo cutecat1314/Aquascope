@@ -149,6 +149,55 @@ test('restarting the VPN reuses the retained authorization observer', async () =
   assert.equal(registrations, 2);
 });
 
+test('MCP background acquire failure rolls back UI state and retries the same running target', async () => {
+  const { f, ability } = lifecycle();
+  const { NativeUiStore } = f.load('../nativeui/NativeUiStore');
+  const sdk = f.stubs['@kit.BackgroundTasksKit'].backgroundTaskManager;
+  let failures = 1;
+  let starts = 0;
+  sdk.startBackgroundRunning = async () => {
+    starts++;
+    if (failures-- > 0) throw new Error('temporary background failure');
+  };
+  const changed = [];
+  NativeUiStore.platform = { onMcpRunningChanged: running => changed.push(running) };
+  NativeUiStore.mcpBackgroundState = true;
+  await assert.rejects(ability.setMcpBackground(true), /temporary background failure/);
+  assert.equal(ability.mcpBackgroundHeld, false);
+  assert.equal(NativeUiStore.mcpBackgroundState, false);
+  await ability.setMcpBackground(true);
+  assert.equal(starts, 2);
+  assert.equal(ability.mcpBackgroundHeld, true);
+  await ability.setMcpBackground(true);
+  assert.equal(starts, 2, 'duplicate successful state does not restart the task');
+  await ability.setMcpBackground(false);
+  assert.equal(ability.mcpBackgroundHeld, false);
+  NativeUiStore.platform = null;
+});
+
+test('queued MCP background changes reflect the latest target without stale success', async () => {
+  const { f, ability } = lifecycle();
+  const sdk = f.stubs['@kit.BackgroundTasksKit'].backgroundTaskManager;
+  const starting = deferred();
+  let starts = 0;
+  let stops = 0;
+  sdk.startBackgroundRunning = () => { starts++; return starting.promise; };
+  sdk.stopBackgroundRunning = async () => { stops++; };
+
+  const enabling = ability.setMcpBackground(true);
+  await tick();
+  const disabling = ability.setMcpBackground(false);
+  starting.resolve();
+  await enabling;
+  await disabling;
+  assert.equal(starts, 1);
+  assert.equal(stops, 1);
+  assert.equal(ability.mcpBackgroundHeld, false);
+  await ability.setMcpBackground(true);
+  assert.equal(starts, 2, 'a later enable is not merged into the stale first request');
+  await ability.setMcpBackground(false);
+});
+
 test('background cancellation during authorization load detaches and ignores late denial', async () => {
   const { f, ability, sdk } = lifecycle();
   let cancelled;

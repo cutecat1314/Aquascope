@@ -1,7 +1,12 @@
 #ifndef AQUASCOPE_RUNTIME_NATIVE_BACKEND_H
 #define AQUASCOPE_RUNTIME_NATIVE_BACKEND_H
+#include <chrono>
 #include <condition_variable>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 
 #include "../interceptors/report.h"
 #include "../mcp/http_server.h"
@@ -39,9 +44,16 @@ class NativeBackend {
   const std::string& root() const { return root_; }
   struct SnapshotCounters { uint64_t rebuilds = 0; uint64_t cache_hits = 0; };
   SnapshotCounters snapshot_counters_for_test();
-  bool platform_capture_for_test(bool enabled, std::string* error) {
-    return PlatformCapture(enabled, error);
+  bool platform_capture_for_test(bool enabled, std::string* error,
+                                 int timeout_seconds = 30) {
+    return PlatformCapture(enabled, error, std::chrono::seconds(timeout_seconds));
   }
+  using PlatformCommandListener =
+      std::function<void(uint64_t id, bool enabled)>;
+  // Optional push channel for platform commands. Snapshots still carry the
+  // pending command so a missed callback or a suspended UI can recover by
+  // polling; the listener only lowers latency while the app is responsive.
+  void SetPlatformCommandListener(PlatformCommandListener listener);
 
  private:
   void PersistCapture(uint64_t id);
@@ -56,7 +68,8 @@ class NativeBackend {
   uint64_t snapshot_rebuilds_ = 0;
   uint64_t snapshot_cache_hits_ = 0;
   bool snapshot_initialized_ = false;
-  bool PlatformCapture(bool enabled, std::string* error);
+  bool PlatformCapture(bool enabled, std::string* error,
+                       std::chrono::seconds timeout = std::chrono::seconds(30));
   void ConfigureProtocol();
   bool CommitConfig(std::string* error);
   void LoadRules();
@@ -85,6 +98,13 @@ class NativeBackend {
   bool platform_bound_ = false, vpn_running_ = false, platform_enabled_ = false;
   uint64_t platform_request_ = 0, platform_receipt_ = 0;
   std::string platform_error_;
+  std::unordered_map<std::thread::id, std::size_t> platform_dispatch_threads_;
+  struct PlatformListenerRegistration {
+    explicit PlatformListenerRegistration(PlatformCommandListener fn)
+        : callback(std::move(fn)) {}
+    PlatformCommandListener callback;
+  };
+  std::shared_ptr<PlatformListenerRegistration> platform_listener_;
   json::Value config_, preferences_, documents_;
   const std::string upstream_ca_pem_;
   std::atomic<uint64_t> version_{1};

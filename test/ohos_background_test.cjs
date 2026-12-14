@@ -107,6 +107,62 @@ test('queued cancellation from an old task cannot cancel the newly started task'
   await task.stop();
 });
 
+test('failed acquire removes only its owner and permits a clean retry', async () => {
+  const { task, sdk, calls } = background();
+  sdk.startBackgroundRunning = async () => { calls.starts++; throw new Error('temporary failure'); };
+  await assert.rejects(task.acquire('mcp'), /temporary failure/);
+  await task.release('mcp');
+  assert.equal(calls.stops, 0);
+  sdk.startBackgroundRunning = async () => { calls.starts++; };
+  await task.acquire('mcp');
+  assert.equal(calls.starts, 2);
+  await task.release('mcp');
+  assert.equal(calls.stops, 1);
+});
+
+test('release while acquire is pending stops the task instead of leaking an owner', async () => {
+  const { task, sdk, calls } = background();
+  const starting = deferred();
+  sdk.startBackgroundRunning = () => { calls.starts++; return starting.promise; };
+  const acquiring = task.acquire('mcp');
+  await tick();
+  const releasing = task.release('mcp');
+  starting.resolve();
+  await acquiring;
+  await releasing;
+  assert.equal(calls.starts, 1);
+  assert.equal(calls.stops, 1);
+  assert.equal(calls.listener, null);
+});
+
+test('MCP and VPN owner holds share one task until the last release', async () => {
+  const { task, calls } = background();
+  await task.acquire('vpn');
+  await task.acquire('mcp');
+  assert.equal(calls.starts, 1);
+  await task.release('vpn');
+  assert.equal(calls.stops, 0, 'MCP hold keeps the task alive');
+  await task.release('vpn');
+  assert.equal(calls.stops, 0, 'duplicate VPN release cannot drop MCP');
+  await task.release('mcp');
+  assert.equal(calls.stops, 1, 'last owner release stops the task');
+  assert.equal(calls.listener, null);
+});
+
+test('system cancellation clears all owner holds so a later acquire restarts', async () => {
+  const { task, calls } = background();
+  await task.acquire('mcp');
+  await task.acquire('vpn');
+  calls.listener({ reason: 1 });
+  assert.equal(calls.cancelled, 1);
+  await task.release('mcp');
+  assert.equal(calls.stops, 0);
+  await task.acquire('mcp');
+  assert.equal(calls.starts, 2);
+  await task.release('mcp');
+  await task.release('vpn');
+});
+
 test('normal background task shutdown does not trigger system-cancellation handling', async () => {
   const { task, sdk, calls } = background();
   await task.start();

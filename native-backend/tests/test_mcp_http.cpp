@@ -374,6 +374,52 @@ void TestStopReclaims() {
   Check(!server.running(), "MCP.http Stop leaves stopped state");
 }
 
+void TestTruncatedBody() {
+  InvokeGate gate(false);
+  aquascope::mcp::McpContext context;
+  context.invoke = [&](const std::string&, const std::string&) {
+    return gate.Call();
+  };
+  auto auth = Auth();
+  aquascope::mcp::McpHttpServer server;
+  std::string error;
+  Check(server.Start("127.0.0.1", 0, auth, &context, &error),
+        "truncated-body server starts");
+  const RawSocket client = OpenRawConnection(server.port());
+  Check(client != kInvalidSocket, "truncated-body connection opened");
+  const std::string json = CallBody(1, "list_flows", R"({"limit":1})");
+  const std::string request =
+      "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+      "Authorization: Bearer " + std::string(kToken) +
+      "\r\nContent-Type: application/json\r\nContent-Length: " +
+      std::to_string(json.size() + 32) + "\r\nConnection: close\r\n\r\n" + json;
+  std::size_t sent = 0;
+  while (sent < request.size()) {
+    const int written = send(client, request.data() + sent,
+                             static_cast<int>(request.size() - sent), 0);
+    if (written <= 0) break;
+    sent += static_cast<std::size_t>(written);
+  }
+  Check(sent == request.size(), "truncated fixture bytes sent");
+#ifdef _WIN32
+  shutdown(client, SD_SEND);
+#else
+  shutdown(client, SHUT_WR);
+#endif
+  std::string response;
+  char buffer[1024];
+  while (true) {
+    const int received = recv(client, buffer, sizeof(buffer), 0);
+    if (received <= 0) break;
+    response.append(buffer, static_cast<std::size_t>(received));
+  }
+  Check(response.rfind("HTTP/1.1 400", 0) == 0,
+        "truncated Content-Length body receives 400");
+  Check(!gate.WaitForCalls(1), "truncated body never reaches tool dispatch");
+  CloseRaw(client);
+  server.Stop();
+}
+
 void TestServer() {
   const std::string root = TempRoot();
   aquascope::capture::BodyStore store(root + "/bodies", 1024 * 1024);
@@ -387,11 +433,13 @@ void TestServer() {
 
   aquascope::capture::HistoryCoordinator history(root, root + "/history");
   aquascope::tools::ReplayManager replay;
+  aquascope::mcp::RuleService rules;
   aquascope::mcp::McpContext context;
   context.index = &index;
   context.bodies = &store;
   context.history = &history;
   context.replay = &replay;
+  context.rules = &rules;
   context.proxy_status = [] { return std::string("{\"running\":true}"); };
 
   auto auth = Auth();
@@ -412,6 +460,168 @@ void TestServer() {
   Check(outcome.body.find("tools") != std::string::npos &&
             outcome.body.find("list_flows") != std::string::npos,
         "mcp http tools/list payload");
+  {
+    aquascope::json::Value document;
+    Check(aquascope::json::Parse(outcome.body, &document).ok,
+          "mcp tools/list response is JSON");
+    const auto* tools = document.Find("result")->Find("tools");
+    const aquascope::json::Value* favorite = nullptr;
+    for (const auto& tool : tools->array) {
+      if (tool.Find("name")->AsString("") == "add_favorite") favorite = &tool;
+    }
+    Check(favorite != nullptr, "mcp tools/list contains add_favorite");
+    const auto* id_type = favorite == nullptr ? nullptr
+        : favorite->Find("inputSchema")->Find("properties")->Find("id")->Find("type");
+    Check(id_type != nullptr && id_type->IsArray() && id_type->array.size() == 2 &&
+              id_type->array[0].AsString("") == "string" &&
+              id_type->array[1].AsString("") == "integer",
+          "add_favorite advertises both supported id representations");
+  }
+
+  {
+    aquascope::json::Value rule_document;
+    Check(aquascope::json::Parse(outcome.body, &rule_document).ok,
+          "rule schema response is JSON");
+    const auto* tools = rule_document.Find("result")->Find("tools");
+    const aquascope::json::Value* create_block = nullptr;
+    const aquascope::json::Value* create_script = nullptr;
+    const aquascope::json::Value* create_map = nullptr;
+    for (const auto& tool : tools->array) {
+      if (tool.Find("name")->AsString("") == "create_block")
+        create_block = &tool;
+      if (tool.Find("name")->AsString("") == "create_script")
+        create_script = &tool;
+      if (tool.Find("name")->AsString("") == "create_map_local")
+        create_map = &tool;
+    }
+    auto property = [](const aquascope::json::Value* tool, const char* name) {
+      if (tool == nullptr)
+        return static_cast<const aquascope::json::Value*>(nullptr);
+      const auto* schema = tool->Find("inputSchema");
+      const auto* properties = schema == nullptr ? nullptr
+          : schema->Find("properties");
+      return properties == nullptr ? nullptr : properties->Find(name);
+    };
+    Check(create_block != nullptr, "create_block schema exists");
+    const auto* block_type = property(create_block, "type");
+    Check(block_type->Find("enum") != nullptr &&
+              block_type->Find("enum")->array.size() == 2,
+          "block schema enumerates request/response modes");
+    const auto* script_urls = property(create_script, "urls");
+    Check(script_urls->Find("type") != nullptr &&
+              script_urls->Find("type")->IsArray(),
+          "script urls schema allows string and array");
+    const auto* map_status = property(create_map, "status_code");
+    Check(map_status->Find("minimum")->AsInt(0) == 100 &&
+              map_status->Find("maximum")->AsInt(0) == 599,
+          "map status schema documents valid range");
+    Check(create_block->Find("inputSchema")->Find("required") != nullptr,
+          "create_block declares required url");
+
+    auto find_tool = [&](const std::string& name) {
+      for (const auto& tool : tools->array)
+        if (tool.Find("name")->AsString("") == name) return &tool;
+      return static_cast<const aquascope::json::Value*>(nullptr);
+    };
+    auto required_fields = [](const aquascope::json::Value* tool) {
+      std::string fields;
+      const auto* required = tool->Find("inputSchema")->Find("required");
+      if (required != nullptr && required->IsArray()) {
+        for (const auto& field : required->array) {
+          if (!fields.empty()) fields += ",";
+          fields += field.AsString("");
+        }
+      }
+      return fields;
+    };
+    const std::vector<std::pair<std::string, std::string>> expected_required = {
+        {"get_rewrite_detail", "index"}, {"get_script_detail", "index"},
+        {"create_block", "url"}, {"update_block", "index"},
+        {"create_breakpoint", "url"}, {"update_breakpoint", "index"},
+        {"create_map_local", "url"}, {"update_map_local", "index"},
+        {"create_rewrite", "url"}, {"update_rewrite", "index"},
+        {"create_redirect", "url,target_url"},
+        {"update_redirect", "index"},
+        {"create_script", "urls"}, {"update_script", "index"},
+        {"add_host", "pattern"}, {"remove_host", "pattern"},
+        {"set_hosts_enabled", "enabled"}};
+    for (const auto& expected : expected_required) {
+      const auto* tool = find_tool(expected.first);
+      Check(tool != nullptr, ("schema tool exists: " + expected.first).c_str());
+      if (tool != nullptr)
+        Check(required_fields(tool) == expected.second,
+              ("schema required fields: " + expected.first + " expected " +
+               expected.second + " got " + required_fields(tool)).c_str());
+    }
+    for (const char* name : {"remove_block", "remove_breakpoint",
+                             "remove_map_rule", "remove_rewrite_rule",
+                             "remove_script"}) {
+      const auto* tool = find_tool(name);
+      const auto* any_of = tool == nullptr ? nullptr
+          : tool->Find("inputSchema")->Find("anyOf");
+      Check(any_of != nullptr && any_of->IsArray() && any_of->array.size() == 2,
+            ("remove schema offers index/category form: " + std::string(name))
+                .c_str());
+    }
+    const auto* update_rewrite = find_tool("update_rewrite");
+    Check(property(update_rewrite, "target_url") != nullptr &&
+              property(update_rewrite, "operations") != nullptr,
+          "update_rewrite advertises target and whole-operations replacement");
+    const auto* operations_schema = property(update_rewrite, "operations");
+    const auto* operation_items = operations_schema == nullptr ? nullptr
+        : operations_schema->Find("items");
+    const auto* operation_properties = operation_items == nullptr ? nullptr
+        : operation_items->Find("properties");
+    const auto* operation_values = operation_properties == nullptr ? nullptr
+        : operation_properties->Find("values");
+    const auto* values_properties = operation_values == nullptr ? nullptr
+        : operation_values->Find("properties");
+    Check(operation_values != nullptr &&
+              operation_values->Find("type") != nullptr &&
+              operation_values->Find("type")->AsString("") == "object" &&
+              values_properties != nullptr &&
+              values_properties->Find("useRegex") != nullptr &&
+              values_properties->Find("statusCode") != nullptr,
+          "rewrite operation values expose parsed boolean/integer fields");
+    const auto* create_rewrite = find_tool("create_rewrite");
+    Check(property(create_rewrite, "target_url") == nullptr,
+          "create_rewrite does not advertise ignored target_url");
+    Check(property(create_map, "name") != nullptr &&
+              property(find_tool("create_script"), "name") != nullptr,
+          "map and script schemas expose persisted name fields");
+    Check(property(find_tool("get_rewrite_detail"), "enabled") == nullptr,
+          "rewrite detail does not advertise ignored enabled argument");
+
+    const std::vector<std::string> rule_schema_names = {
+        "list_rules", "list_hosts", "get_rewrite_detail", "get_script_detail",
+        "create_block", "update_block", "remove_block",
+        "create_breakpoint", "update_breakpoint", "remove_breakpoint",
+        "create_map_local", "update_map_local", "remove_map_rule",
+        "create_rewrite", "update_rewrite", "create_redirect",
+        "update_redirect", "remove_rewrite_rule",
+        "create_script", "update_script", "remove_script",
+        "add_host", "remove_host", "set_hosts_enabled"};
+    for (const auto& name : rule_schema_names) {
+      const auto* revision = property(find_tool(name), "expected_revision");
+      Check(revision != nullptr &&
+                revision->Find("type")->AsString("") == "integer" &&
+                revision->Find("minimum")->AsInt(-1) == 0,
+            ("rule schema exposes expected_revision: " + name).c_str());
+    }
+    for (const char* name : {"update_block", "update_breakpoint",
+                             "update_map_local", "update_rewrite",
+                             "update_redirect", "update_script"}) {
+      const auto* target = property(find_tool(name), "target_index");
+      Check(target != nullptr &&
+                target->Find("minimum")->AsInt(-1) == 0,
+            ("update schema exposes target_index: " + std::string(name)).c_str());
+    }
+    for (const char* name : {"create_block", "remove_block",
+                             "get_rewrite_detail", "list_rules", "add_host"}) {
+      Check(property(find_tool(name), "target_index") == nullptr,
+            ("target_index limited to updates: " + std::string(name)).c_str());
+    }
+  }
 
   auto unauthorized = spec;
   unauthorized.headers.clear();
@@ -432,6 +642,16 @@ void TestServer() {
   Check(outcome.status == 200 &&
             outcome.body.find("confirm_required") != std::string::npos,
         "mcp http destructive call still requires confirmation");
+
+  auto revision_conflict = McpSpec(first_port,
+      CallBody(4, "update_block",
+               R"({"index":0,"expected_revision":99})"));
+  outcome = aquascope::tools::ExecuteHttp(revision_conflict);
+  Check(outcome.status == 200 &&
+            outcome.body.find("rules_changed") != std::string::npos &&
+            outcome.body.find("\"current_revision\":0") != std::string::npos &&
+            outcome.body.find("structuredContent") != std::string::npos,
+        "mcp http revision conflict exposes current_revision details");
 
   // A JSON-RPC client escapes every separator in an absolute path, so a
   // Windows archive path arrives as `C:\\Users\\...`. If the parser rejected
@@ -515,6 +735,7 @@ int main(int argc, char** argv) {
   if (Selected(argc, argv, "limit")) TestConnectionLimit();
   if (Selected(argc, argv, "exception")) TestExceptionIsolation();
   if (Selected(argc, argv, "stop")) TestStopReclaims();
+  if (Selected(argc, argv, "truncated")) TestTruncatedBody();
   if (Selected(argc, argv, "server")) TestServer();
 #ifdef _WIN32
   WSACleanup();

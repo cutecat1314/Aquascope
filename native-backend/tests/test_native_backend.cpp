@@ -98,6 +98,77 @@ std::string Field(const Value& state, const std::string& key) {
       if (Text(row, "id") == key) return Text(row, "value");
   return "";
 }
+void TestPlatformListenerLifecycle(int* failures) {
+  const std::string root =
+      (std::filesystem::temp_directory_path() /
+       ("aquascope-listener-life-" + std::to_string(runtime::NowMs())))
+          .string();
+  std::filesystem::create_directories(root + "/.aquascope");
+  runtime::NativeBackend app(root);
+  Check(app.Handle("bindPlatform", "true").ok,
+        "listener lifecycle binds platform");
+
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool entered = false;
+  bool release = false;
+  app.SetPlatformCommandListener([&](uint64_t, bool) {
+    std::unique_lock<std::mutex> lock(mutex);
+    entered = true;
+    cv.notify_all();
+    cv.wait(lock, [&] { return release; });
+  });
+  std::string command_error;
+  bool command_completed = true;
+  std::thread command([&] {
+    command_completed =
+        app.platform_capture_for_test(true, &command_error, 1);
+  });
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; });
+    Check(entered, "old listener entered controlled callback");
+  }
+  app.SetPlatformCommandListener([](uint64_t, bool) {});
+  app.SetPlatformCommandListener(nullptr);
+  auto stopping = std::async(std::launch::async, [&app] { app.Stop(); });
+  Check(stopping.wait_for(std::chrono::milliseconds(100)) ==
+            std::future_status::timeout,
+        "Stop waits for another thread's active push submission");
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    release = true;
+  }
+  cv.notify_all();
+  Check(stopping.wait_for(std::chrono::seconds(5)) ==
+            std::future_status::ready,
+        "Stop finishes after old push submission returns");
+  command.join();
+  Check(!command_completed && command_error == "runtime_closed",
+        "Stop releases the waiting platform command as runtime_closed");
+
+  std::error_code code;
+  std::filesystem::remove_all(root, code);
+
+  const std::string reentrant_root = root + "-reentrant";
+  std::filesystem::create_directories(reentrant_root + "/.aquascope");
+  runtime::NativeBackend reentrant_app(reentrant_root);
+  Check(reentrant_app.Handle("bindPlatform", "true").ok,
+        "reentrant listener lifecycle binds platform");
+  bool reentered = false;
+  reentrant_app.SetPlatformCommandListener([&](uint64_t, bool) {
+    reentrant_app.Stop();
+    reentered = true;
+  });
+  std::string reentrant_error;
+  Check(reentrant_app.platform_capture_for_test(false, &reentrant_error, 1) == false,
+        "reentrant Stop closes the pending platform command");
+  Check(reentered, "listener may call Stop from its own dispatch thread");
+  reentrant_app.SetPlatformCommandListener(nullptr);
+  std::filesystem::remove_all(reentrant_root, code);
+  *failures += reentered ? 0 : 1;
+}
+
 }  // namespace
 int main(int argc, char** argv) {
   if (argc >= 2 && std::string(argv[1]) == "--snapshot-bench") {
@@ -157,6 +228,7 @@ int main(int argc, char** argv) {
   for (const auto* name : {"hosts.json", "request_map.json", "script.json",
                            "client_certificates.json", "report_servers.json"})
     storage::AtomicWriteFile(root + "/" + name, "", false);
+  uint64_t revision_to_survive_restart = 0;
   try {
     {
       runtime::NativeBackend app(root);
@@ -240,6 +312,86 @@ int main(int argc, char** argv) {
         const std::string cleared = app.Handle("getSnapshot", "").output;
         Check(cleared != changed && Parse(cleared).Find("items")->array.empty(),
               "clear invalidates snapshot cache");
+
+        // Push delivery is an optimization over the same pending command that
+        // the snapshot poll exposes. A throwing listener must not block it.
+        std::mutex pushed_mutex;
+        std::condition_variable pushed_cv;
+        std::vector<std::pair<uint64_t, bool>> pushed;
+        app.SetPlatformCommandListener([&](uint64_t id, bool enabled) {
+          std::lock_guard<std::mutex> lock(pushed_mutex);
+          pushed.push_back({id, enabled});
+          pushed_cv.notify_all();
+        });
+        std::thread pushed_thread([&app] {
+          std::string error;
+          Check(app.platform_capture_for_test(true, &error),
+                "pushed platform command completes after receipt");
+        });
+        uint64_t pushed_id = 0;
+        {
+          std::unique_lock<std::mutex> lock(pushed_mutex);
+          pushed_cv.wait_for(lock, std::chrono::seconds(5),
+                             [&] { return !pushed.empty(); });
+          Check(pushed.size() == 1 && pushed[0].second,
+                "platform command listener receives id and target state");
+          if (!pushed.empty()) pushed_id = pushed[0].first;
+        }
+        app.Handle("platformState", "{\"id\":" + std::to_string(pushed_id) +
+                                     ",\"running\":true,\"error\":\"\"}");
+        pushed_thread.join();
+        app.SetPlatformCommandListener([](uint64_t, bool) {
+          throw std::runtime_error("listener failure must be swallowed");
+        });
+        std::string listener_error;
+        std::thread throwing_thread([&app, &listener_error] {
+          Check(app.platform_capture_for_test(false, &listener_error, 2),
+                "throwing listener does not fail the command by itself");
+        });
+        uint64_t second_id = 0;
+        for (int n = 0; n < 200; ++n) {
+          auto pending = Parse(app.Handle("getSnapshot", "").output)
+                             .Find("platformCommand");
+          second_id = pending == nullptr ? 0 : Number(*pending, "id");
+          if (second_id != 0) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        Check(second_id != 0, "second platform command becomes pending");
+        app.Handle("platformState", "{\"id\":" + std::to_string(second_id) +
+                                     ",\"running\":false,\"error\":\"\"}");
+        throwing_thread.join();
+        app.SetPlatformCommandListener(nullptr);
+
+        // A missing receipt is "state unconfirmed", not proof of failure. The
+        // request stays pending so a late platform receipt is still accepted.
+        std::string timeout_error;
+        Check(app.platform_capture_for_test(true, &timeout_error, 1) == false &&
+                  timeout_error == "platform_state_unconfirmed",
+              "platform receipt timeout reports unconfirmed state");
+        auto late_pending = Parse(app.Handle("getSnapshot", "").output)
+                                .Find("platformCommand");
+        const uint64_t late_id =
+            late_pending == nullptr ? 0 : Number(*late_pending, "id");
+        Check(late_id != 0, "timed-out command remains pending for a late receipt");
+        app.Handle("platformState", "{\"id\":" + std::to_string(late_id) +
+                                     ",\"running\":true,\"error\":\"\"}");
+        std::string after_late;
+        std::thread late_thread([&app, &after_late] {
+          Check(app.platform_capture_for_test(false, &after_late, 2),
+                "command after a late receipt is accepted");
+        });
+        uint64_t last_id = 0;
+        for (int n = 0; n < 200; ++n) {
+          auto pending = Parse(app.Handle("getSnapshot", "").output)
+                                .Find("platformCommand");
+          last_id = pending == nullptr ? 0 : Number(*pending, "id");
+          if (last_id > late_id) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        Check(last_id > late_id, "follow-up command becomes pending");
+        app.Handle("platformState", "{\"id\":" + std::to_string(last_id) +
+                                     ",\"running\":false,\"error\":\"\"}");
+        late_thread.join();
       }
       bool conflict = false;
       try {
@@ -266,6 +418,17 @@ int main(int argc, char** argv) {
                       "{\"url\":\"http://no-network.invalid/"
                       "*\",\"status_code\":201,\"body\":\"native-map\"}");
       Check(mapped.ok, "MCP updates the production rule store");
+      const auto valid_version = app.applied_version();
+      const auto invalid_update = app.CallMcp(
+          "update_map_local",
+          R"({"index":0,"status_code":"202","body":"must-not-commit"})");
+      Check(!invalid_update.ok &&
+                invalid_update.error == "invalid_argument" &&
+                app.applied_version() == valid_version,
+            "invalid MCP rule update cannot reach production persistence");
+      Check(app.CallMcp("remove_map_rule", "{\"index\":").error ==
+                "invalid_arguments",
+            "malformed MCP rule removal is rejected before confirmation/defaults");
       Check(
           Get(app.port(), "http://no-network.invalid/path") == "201:native-map",
           "UI/MCP rule changes alter real traffic without upstream DNS");
@@ -273,6 +436,65 @@ int main(int argc, char** argv) {
       app.index().Query(0, 200, &page);
       Check(!page.items.empty() && page.items.back().status == 201,
             "real traffic reaches shared capture index");
+
+      const auto first_block = app.CallMcp("create_block",
+          R"({"url":"https://revision-one.invalid/*"})");
+      const auto second_block = app.CallMcp("create_block",
+          R"({"url":"https://revision-two.invalid/*"})");
+      Check(first_block.ok && second_block.ok,
+            "production revision movement fixtures created");
+      const uint64_t revision_before_move = app.applied_version();
+      auto listed_rules = app.CallMcp("list_rules", "{}");
+      auto listed_document = Parse(listed_rules.result_json);
+      const auto* revision_value = listed_document.Find("revision");
+      Check(listed_rules.ok && revision_value != nullptr &&
+                revision_value->AsInt(-1) ==
+                    static_cast<int64_t>(revision_before_move),
+            "production list_rules reports the committed configuration revision");
+      const auto stale_move = app.CallMcp("update_block",
+          R"({"index":0,"target_index":1,"expected_revision":1})");
+      Check(!stale_move.ok && stale_move.error == "rules_changed" &&
+                stale_move.details_json.find(
+                    "\"current_revision\":" +
+                    std::to_string(revision_before_move)) != std::string::npos &&
+                app.applied_version() == revision_before_move,
+            "production stale expected_revision blocks movement and commit");
+      const auto valid_move = app.CallMcp("update_block",
+          "{\"index\":0,\"target_index\":1,\"expected_revision\":" +
+              std::to_string(revision_before_move) + "}");
+      Check(valid_move.ok && app.applied_version() == revision_before_move + 1 &&
+                valid_move.result_json.find(
+                    "\"revision\":" +
+                    std::to_string(revision_before_move + 1)) !=
+                    std::string::npos,
+            "matching revision permits one atomic move and returns new revision");
+      auto moved_rules = Parse(app.CallMcp("list_rules", "{}").result_json);
+      const auto* block_rules =
+          moved_rules.Find("blocks")->Find("rules");
+      Check(block_rules != nullptr && block_rules->array.size() == 2 &&
+                block_rules->array[0].Find("url")->AsString("") ==
+                    "https://revision-two.invalid/*" &&
+                block_rules->array[1].Find("url")->AsString("") ==
+                    "https://revision-one.invalid/*",
+            "production target_index persists final order");
+      const auto invalid_target = app.CallMcp("update_block",
+          R"({"index":0,"target_index":99,"enabled":false})");
+      Check(!invalid_target.ok && invalid_target.error == "invalid_index" &&
+                app.applied_version() == revision_before_move + 1,
+            "invalid production target_index does not commit partial field update");
+      const auto retry_after_reload = app.CallMcp("update_block",
+          "{\"index\":1,\"enabled\":false,\"expected_revision\":" +
+              std::to_string(revision_before_move + 1) + "}");
+      Check(retry_after_reload.ok &&
+                app.applied_version() == revision_before_move + 2,
+            "client reload with current revision recovers after conflict");
+      const auto legacy_update = app.CallMcp("update_block",
+          R"({"index":1,"enabled":true})");
+      Check(legacy_update.ok &&
+                app.applied_version() == revision_before_move + 3,
+            "legacy caller without expected_revision remains compatible");
+      revision_to_survive_restart = app.applied_version();
+
       auto rule = Value::Object();
       rule.Set("rule",
                Value::String("{\"url\":\"http://pause.invalid/"
@@ -578,6 +800,7 @@ int main(int argc, char** argv) {
       bool timed=recorded.IsArray()&&!recorded.array.empty();
       for(const auto& entry:recorded.array) timed=timed && Text(entry,"name")==capture::HistoryCoordinator::TimeName(Number(entry,"createTime"));
       Check(timed,"real captured archive names are persisted as local creation time");
+      revision_to_survive_restart = app.applied_version();
     }
     {
       runtime::NativeBackend reopened(root);
@@ -594,6 +817,20 @@ int main(int argc, char** argv) {
       Check(Get(reopened.port(), "http://no-network.invalid/after-restart") ==
                 "201:native-map",
             "committed production rules survive restart");
+      auto restarted_rules =
+          Parse(reopened.CallMcp("list_rules", "{}").result_json);
+      Check(reopened.applied_version() == revision_to_survive_restart,
+            "configuration version survives restart");
+      Check(restarted_rules.Find("revision") != nullptr &&
+                restarted_rules.Find("revision")->AsInt(-1) ==
+                    static_cast<int64_t>(revision_to_survive_restart),
+            "restarted list_rules exposes recovered revision");
+      const auto* restarted_blocks =
+          restarted_rules.Find("blocks")->Find("rules");
+      Check(restarted_blocks != nullptr && restarted_blocks->array.size() == 2 &&
+                restarted_blocks->array[0].Find("url")->AsString("") ==
+                    "https://revision-two.invalid/*",
+            "moved block order survives restart");
       Check(
           reopened
               .CallMcp(
@@ -627,6 +864,7 @@ int main(int argc, char** argv) {
     ++failures;
     std::cerr << "EXCEPTION: " << error.what() << '\n';
   }
+  TestPlatformListenerLifecycle(&failures);
   const auto crash_root = root + "-crash";
 #ifdef _WIN32
   const char* child_args[] = {argv[0], "--crash-root", crash_root.c_str(),

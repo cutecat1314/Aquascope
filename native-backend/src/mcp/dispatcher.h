@@ -21,6 +21,8 @@ struct McpCallResult {
   bool implemented = true;
   std::string result_json;
   std::string error;
+  // Optional machine-readable error context (for example current_revision).
+  std::string details_json;
 };
 
 struct McpContext {
@@ -48,6 +50,7 @@ struct McpContext {
 McpCallResult DispatchTool(const std::string& name,
                            const std::string& arguments_json,
                            McpContext& context);
+McpCallResult AnnotateRuleResult(McpCallResult result, int64_t revision);
 
 }  // namespace aquascope::mcp
 

@@ -48,7 +48,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<string>('vpnError', VpnStateStore.error);
     NativeUiStore.reportPlatform(0, VpnStateStore.error);
     if (!VpnStateStore.running && !VpnStateStore.starting) {
-      this.background?.stop().catch(() => {});
+      this.background?.release('vpn').catch(() => {});
     }
   };
 
@@ -111,6 +111,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     VpnStateStore.refresh();
     NativeUiStore.onForeground();
+    NativeUiStore.syncMcpBackground(true);
   }
 
   onBackground(): void {
@@ -130,10 +131,12 @@ export default class EntryAbility extends UIAbility {
     this.vpnAuthorization.stop();
     this.vpnRequest++;
     VpnStateStore.cancelStart();
+    this.mcpBackgroundHeld = false;
     const want: Want = this.buildVpnWant('');
     this.vpnOperation = this.vpnOperation.then(async (): Promise<void> => {
       await vpnExtension.stopVpnExtensionAbility(want).catch(() => {});
-      await this.background?.stop().catch(() => {});
+      await this.background?.release('vpn').catch(() => {});
+      await this.background?.release('mcp').catch(() => {});
     });
   }
 
@@ -206,9 +209,9 @@ export default class EntryAbility extends UIAbility {
           this.background = new OhosBackground(this.context,
             () => this.stopForBackgroundCancellation());
         }
-        await this.background.start();
+        await this.background.acquire('vpn');
         if (request !== this.vpnRequest) {
-          await this.background.stop();
+          await this.background.release('vpn');
           resolve(false);
           return;
         }
@@ -253,7 +256,7 @@ export default class EntryAbility extends UIAbility {
         if (request === this.vpnRequest) {
           this.vpnAuthorization.stop();
           await vpnExtension.stopVpnExtensionAbility(want).catch(() => {});
-          await this.background?.stop().catch(() => {});
+          await this.background?.release('vpn').catch(() => {});
         }
         VpnStateStore.stopped(token,
           (error as Error).message ?? 'Could not start the VPN extension');
@@ -269,7 +272,7 @@ export default class EntryAbility extends UIAbility {
     const want: Want = this.buildVpnWant('');
     this.vpnOperation = this.vpnOperation.then(async (): Promise<void> => {
       await vpnExtension.stopVpnExtensionAbility(want);
-      await this.background?.stop();
+      await this.background?.release('vpn');
     }).catch(() => {});
     return this.vpnOperation.then(() => true).catch(() => false);
   }
@@ -279,7 +282,59 @@ export default class EntryAbility extends UIAbility {
     return this.startVpn(params);
   }
 
+  private mcpBackgroundHeld: boolean = false;
+  private mcpBackgroundDirty: boolean = false;
+  private mcpBackgroundGeneration: number = 0;
+  private mcpBackgroundOperation: Promise<void> = Promise.resolve();
+
+  /** Hold a DATA_TRANSFER task while MCP can dispatch platform commands. */
+  setMcpBackground(running: boolean): Promise<void> {
+    const operation = this.mcpBackgroundOperation.then(async (): Promise<void> => {
+      if (!this.mcpBackgroundDirty && running === this.mcpBackgroundHeld) return;
+      if (this.background === null) {
+        this.background = new OhosBackground(this.context,
+          () => this.stopForBackgroundCancellation());
+      }
+      const generation = this.mcpBackgroundGeneration;
+      try {
+        if (running) {
+          await this.background.acquire('mcp');
+        } else {
+          await this.background.release('mcp');
+        }
+        if (running && generation !== this.mcpBackgroundGeneration) {
+          // System cancellation cleared the owner set while start was in its
+          // final continuation. Do not let the stale success restore held=true.
+          this.mcpBackgroundHeld = false;
+          this.mcpBackgroundDirty = true;
+          NativeUiStore.mcpBackgroundOperationFailed(false);
+          throw new Error('background_cancelled');
+        }
+        this.mcpBackgroundHeld = running;
+        this.mcpBackgroundDirty = false;
+      } catch (error) {
+        this.mcpBackgroundDirty = true;
+        // A failed acquire owns no hold. A failed release may still own the
+        // active task, so preserve the previous held state in that direction.
+        if (running) this.mcpBackgroundHeld = false;
+        NativeUiStore.mcpBackgroundOperationFailed(this.mcpBackgroundHeld);
+        throw error instanceof Error ? error : new Error('mcp_background_operation_failed');
+      }
+    });
+    // The queue must continue after a rejected operation; callers still get
+    // this operation's rejection and can observe/log it as appropriate.
+    this.mcpBackgroundOperation = operation.catch(() => {});
+    return operation;
+  }
+
   private stopForBackgroundCancellation(): void {
+    this.mcpBackgroundGeneration++;
+    this.mcpBackgroundHeld = false;
+    this.mcpBackgroundDirty = true;
+    NativeUiStore.clearMcpBackgroundHold();
+    // MCP alone can own the background task. Losing that hold must not tear
+    // down a VPN session that was never running.
+    if (!VpnStateStore.running && !VpnStateStore.starting) return;
     const request: number = ++this.vpnRequest;
     this.vpnAuthorization.stop();
     VpnStateStore.cancelStart();
@@ -355,6 +410,7 @@ class EntryNativePorts implements NativeUiPorts {
   async certificateFile(payload: string): Promise<string | null> { return this.owner.certificateFile(payload); }
   async configurationFile(payload: string): Promise<string | null> { return this.owner.configurationFile(payload); }
   async openUrl(url: string): Promise<boolean> { return this.owner.launchUrl(url); }
+  onMcpRunningChanged(running: boolean): void { this.owner.setMcpBackground(running).catch(() => {}); }
   async historyFile(payload: string): Promise<string | null> { return this.owner.historyFile(payload); }
   async mediaFile(payload: string): Promise<string | null> { return this.owner.mediaFile(payload); }
 }

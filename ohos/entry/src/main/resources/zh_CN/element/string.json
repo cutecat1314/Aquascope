@@ -2349,6 +2349,10 @@
       "value": "规则正忙"
     },
     {
+      "name": "native_error_rules_changed",
+      "value": "配置已变更，请重新读取规则后重试"
+    },
+    {
       "name": "native_error_session_expired",
       "value": "会话已过期"
     },

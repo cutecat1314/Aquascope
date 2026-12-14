@@ -7,6 +7,11 @@ export interface NativeDispatchResult {
   error: string;
 }
 
+export interface NativeCommandPush {
+  id: number;
+  enabled: boolean;
+}
+
 export class NativeCore {
   private static ready: boolean = false;
   private static initializationError: string = '';
@@ -59,6 +64,29 @@ export class NativeCore {
       return JSON.parse(raw) as NativeDispatchResult;
     } catch (error) {
       return { ok: false, output: '', error: 'native_dispatch_failed' };
+    }
+  }
+
+  static setCommandListener(listener: ((command: NativeCommandPush) => void) | null): boolean {
+    if (!NativeCore.ready) return false;
+    try {
+      // The native module keeps at most one TSFN. null releases it. Older
+      // packaged cores without this export simply fall back to snapshot polls.
+      const nativeCore = core as Record<string, Object>;
+      if (typeof nativeCore.setCommandListener !== 'function') return false;
+      const raw: string = listener === null
+        ? (nativeCore.setCommandListener(null) as string)
+        : (nativeCore.setCommandListener((command: NativeCommandPush): void => {
+            try {
+              listener(command);
+            } catch (error) {
+              // A listener failure must not unwind into the N-API callback.
+            }
+          }) as string);
+      const result = JSON.parse(raw) as NativeDispatchResult;
+      return result.ok;
+    } catch (error) {
+      return false;
     }
   }
 

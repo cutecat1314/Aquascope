@@ -145,9 +145,17 @@ class UpstreamH2Pool {
     while (true) {
       auto& list = entries_[key];
       PruneLocked(list);
+      // Decide sharing and "still negotiating" in ONE pass. The previous code
+      // scanned entries twice: SETTINGS could arrive between the scans, so
+      // the first pass saw an unnegotiated connection that could not take a
+      // third stream while the second no longer saw `negotiating`, and the
+      // pool opened a redundant parallel connection. PumpH2Events wakes us
+      // on capacity changes, so waiting here is both safe and race-free.
+      bool negotiating = false;
       for (const auto& entry : list) {
         if (!entry->usable.load()) continue;
         std::lock_guard<std::mutex> entry_lock(entry->mu);
+        if (!entry->settings_received) negotiating = true;
         // Before SETTINGS, allow at most one stream but also admit waiters as
         // soon as the first exchange is pumping: it reads the preface
         // SETTINGS, after which the advertised capacity applies. Never open
@@ -170,14 +178,6 @@ class UpstreamH2Pool {
       }
       std::size_t global = 0;
       for (const auto& origin : entries_) global += origin.second.size();
-      // Do not open parallel legs while an existing connection has not yet
-      // published its SETTINGS or still has stream slots that will become
-      // usable once they arrive. Waiters are woken by PumpH2Events.
-      bool negotiating = false;
-      for (const auto& entry : list) {
-        std::lock_guard<std::mutex> entry_lock(entry->mu);
-        if (!entry->settings_received) negotiating = true;
-      }
       const bool first_connect_in_flight = list.empty() && pending_[key] > 0;
       if (!negotiating && !first_connect_in_flight &&
           list.size() + pending_[key] < kMaxPerOrigin &&

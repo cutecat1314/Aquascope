@@ -15,7 +15,7 @@
     },
     {
       "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "0d8e22fd55983207685b88d7872f570da05aefc62e5b673420316e9a930b2ebf"
+      "sha256": "2663e0e4817baadc5e320e0d3f5ab06b259a1b28d641426a19ad11805bb208cf"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -27,7 +27,7 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "d2418ba4e2c0cd568dd4fd40d8063d227cd5203a118995802c3808b5fe4ad675"
+      "sha256": "936e2cf259583bf772785114c516848dfd450d0cdf798c5671f8336a7ebb3d86"
     }
   ],
   "count": 13,

@@ -1049,3 +1049,185 @@ HAR 脱敏核对（`session.har`，6 条合成记录）：`Authorization` 与 `C
 | 完整门禁日志 | **完成** | `build/ci-r7-p2.log`（96.52 s）、`build/ci-r7-p3.log`（90.30 s）与修复后 `build/ci-r7-fix.log`（93.34 s，Node 191/191）均 `CI_EXIT=0`；推送前 `build/ci-r7-release.log`（96.16 s）脚本正常结束、`blocking=0` |
 | 外部条件 P4 | **blocked** | 需 AGC 凭据 / runner / 工具链镜像 / 额外设备，非代码问题 |
 | 提交与推送 | **完成** | `48f3bf4` 已推送 `origin/master`（`be36503..48f3bf4`），`origin/master..master` = 0；详见「R7 落库」段 |
+
+---
+
+# R8 执行记录（2026-12-14，工作区未提交）
+
+依据 `PLAN_ROUND8.md` 与 `OPTIMIZATION_PROMPTS_ROUND8.md` 执行。起点 `c728f74`、工作区干净；本段所有结果对应本轮工作区改动，**尚未 commit/push**。
+
+## 1. 完成项与证据
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| P0 MCP record id 契约 | **完成** | `dispatcher.cpp`：`recordId`/`id` 互为别名，覆盖 detail/body/messages/export curl/generate_code；字符串、布尔、null、负数、小数、0、溢出、两别名冲突 → `invalid_record_id`；合法但不存在仍为 `record_not_found` / `request_expired`。新增 18 组断言；变异①非法类型放行、②禁用别名均被用例抓住后恢复。`SKILL.md` 已写明 |
+| P1 后台命令代码侧 | **完成（主机/ArkTS）；真机 blocked** | 新增 N-API `setCommandListener` TSFN 推送，快照轮询保留并按 id 去重；超时由 `platform_operation_timeout` 改为 `platform_state_unconfirmed`，请求不再被假回执关闭，迟到回执仍接受；MCP/VPN 使用命名所有者共享 `DATA_TRANSFER` 任务，最后一个释放才停止；MCP-only 任务被系统取消不再误停未运行的 VPN；回前台强制重同步。新增后端 3 组并发用例、Node 推送去重与所有者保活用例；OHOS Debug/Release HAP 构建通过 |
+| P2 h2 复用偶发失败 | **已定位并修复** | 修复前：首轮 15 次 1 次 accepts=2；随后 40 次中 2 次（总 55 次 3 次），请求均成功。日志证明 `Acquire` 两次扫描之间 SETTINGS 到达，第一次不可共享、第二次已非 negotiating，误开第二条连接。合并为单次持锁判定后连续 25 轮 0 失败；完整门禁中的 PRODUCTION 用例通过 |
+| P4 策略/语义判定 | **结论完成，未改行为** | HAR 为固定 5 头名单 + URL userinfo 遮蔽；建议保持默认名单，可配置额外头需另行批准。消息翻页已接线（25/页），中间文本是“本页结束下标/总帧数”而非页码；8 帧只有 1 页。详见 `docs/ohos-outbound-egress-policy.md` §7 与 `docs/ohos-device-acceptance-matrix.md` R8 段 |
+| P5 版本收口 | **方案完成，未改版本** | 建议 1.1.0 / 1001000（备选 1.0.2），发布前清单、提交切片与回滚见 `docs/ohos-install-coverage.md` R8 段 |
+| P3 设备验收 | **blocked（无设备）** | 本轮 `hdc list targets` = `[Empty]`；5.2 需用含上游重连修复的当前 HEAD 复测，5.1/5.7/5.10/5.6 均未执行，不改变 `unverified=11` |
+
+## 2. 最终门禁
+
+```text
+命令：powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1 -SdkRoot "D:\DevEco Studio\sdk"
+日志：build/ci-r8-final3.log
+退出码：0
+CTest：65/65（100%）
+Node：194/194，fail 0
+material-policy：4/4
+API 20 兼容包：COMPAT_OK，warnings=0，native=4
+HAP：Debug + Release contents check passed；官方 verify-app 均 success（2026-12-14 08:59）
+  Debug   sha256=cfb0e88caeecc8b2234a829dd6ab4c5dae86594c0db9a52e4d9235f38dce3311
+  Release sha256=d9eb38351d23e5b69e251a8d1e9029f624a3c4436dfccd99174272d95d832f97
+  日志：build/r8-verify-Debug.log、build/r8-verify-Release.log
+审计：contract_mismatch=0 / integration_errors=0 / unverified=11 / stable_error=53 / runtime_error=48 / blocking=0
+契约：contract_extract --check=0；storage_inventory --check=0；23/42/13/43/22 未变
+```
+
+过程中的失败与处理（均未隐藏）：
+
+1. `storage_inventory --check` 因 `native_backend.cpp` 行号漂移报 `stale writers.md`；运行生成器仅更新两处行号，`contracts/writers.md` 无路径/写入语义变化。
+2. `ohos_native_build_test.py` 的生产集成锚点仍查找已移除的 `platform_operation_timeout`，改为新状态 `platform_state_unconfirmed`。
+3. 新增后端并发用例在并行 CTest 下因 sleep/读取时序失败 3 项；改为条件变量等待命令与状态，连续 5 次单独运行通过。
+4. 审计一度报 `production_regression_stale`：CTest 后曾触碰测试文件时间戳（内容已还原）。未改审计规则，最终重新运行完整门禁后清零。
+
+## 3. 未完成 / 边界
+
+- **真机全部未验**：后台连续 5 次只读 + 2 轮启停 + 10 分钟、5.2 TUN/h2、5.1 两子项、5.7 迟到响应/翻页、5.10 文件字节均无新证据；不得把主机/ArkTS 结果写成设备通过。
+- TSFN 仅在 OHOS 编译通过，线程调度、后台冻结与系统取消的真实行为仍需设备验证；若系统直接冻结进程，连续任务也不能保证命令执行。
+- `platform_state_unconfirmed` 未新增 UI 错误码映射：它由 MCP 客户端读取，UI 的 `setCapture` 失败仍走既有错误文本；若要在 UI 单独提示需另走错误码契约。
+- 未提交、未推送、未打标签、未改 `AppScope/app.json5`、未动签名/发布配置与 `dist/unsigned`。
+- 外部 blocked 不变：AGC release 证书/profile、自托管 runner、ASan/UBSan/libFuzzer、x86_64、API 25 映射、API 27+ SDK/设备。
+
+## 4. P0 提示词 1 逐项收口（2026-12-14 09:16）
+
+按原提示词 7 项重新对照后，发现并补齐首轮遗漏，**未改变 43 工具与 `surface.cpp` schema**：
+
+1. `get_flow_messages` 原先直接 `FramePage`，未知/已释放记录返回 `frames_not_found`；现先 `Find(recordId)`，未知/已释放返回 `record_not_found`，记录存在但帧偏移非法仍返回 `frames_not_found`。历史归档分支在 live 检查之前返回 `frames_unavailable_for_history`，不受影响。
+2. `get_flow_body` 增加显式记录存在性检查：未知/已释放为 `record_not_found`，记录存在但无正文仍为 `body_not_found`（原有语义）。
+3. 非法参数矩阵补齐五个工具的缺失、字符串、布尔、null、数组、0、负数、小数、指数、溢出与双别名冲突；另加未知/已释放的 body/messages 用例和帧偏移反向用例。
+4. `add_favorite` 按原提示词要求**保持原行为**：字符串 `id`，空/非数字/未知仍为 `request_expired`。`SKILL.md` 已说明它与整数 `recordId` 的区别，并如实记录通用 `tools/list` 目前把所有 `id` 标成 integer 的工具级例外；逐工具 schema 修正属于单独的契约变更，本轮未做。
+5. 变异验证：禁用 messages 的 `Find` 存在性检查后，“未知 id”和“已释放记录”两条用例失败；恢复后 `aquascope_test_mcp_tools.exe` 通过。此前非法类型放行与禁用 `id` 别名两轮变异仍有效。
+
+补漏后的完整门禁：
+
+```text
+日志：build/ci-r8-p0-complete.log；退出码 0
+CTest 65/65；Node 194/194；material-policy 4/4
+API 20：COMPAT_OK，warnings=0，native=4
+Debug/Release HAP contents check passed；官方 verify-app 均 success
+  Debug   sha256=0fe24e8db23664176eb3389bcff36ef5875156f98c7b3bce468b6d94263dab38
+  Release sha256=c14962b260135e8d0412d1ad6f5299c98c74a6cdbe14d3ac458412a6eae2c3dc
+  日志：build/r8-p0-verify-Debug.log、build/r8-p0-verify-Release.log
+审计：blocking=0，unverified=11，integration_errors=0；contract/storage --check 均为 0
+```
+
+上述新 HAP 哈希取代本文件第 2 节的较早哈希作为本轮最终构建；较早验签记录仍保留，不回改历史。P0 的设备侧行为不涉及新的设备操作，MCP 实际客户端调用仍可在设备恢复后随 5.x 一起抽查。
+
+## 5. R8 整体审查整改（2026-12-14）
+
+### 5.1 已修复
+
+1. **平台命令 listener 生命周期**：`PlatformListenerRegistration` 由 backend 与每次派发共享；N-API `CommandPush` 随最后一个引用释放，替换 listener 不再提前释放 worker 仍可能调用的 TSFN。`Stop()` 在锁外摘除 listener，并等待其他线程的非阻塞 push 提交退出；回调线程自身重入 `Stop()` 不等待自己。等待期间平台命令以 `runtime_closed` 结束，正常 30 秒超时仍为 `platform_state_unconfirmed`。
+2. **MCP 后台保活状态**：owner 仅在启动成功后保留；失败 acquire 撤销本次 owner。Ability 串行化开关操作，成功后才提交 `mcpBackgroundHeld`，失败标记 dirty 并回滚 UI 状态；系统取消代际防止旧启动成功覆盖取消。失败后的重试发生在显式 MCP 状态同步、回前台或再次启用时，**不在每次后台轮询中自动重启**，避免持续失败时反复调用系统接口或立即撤销系统取消。
+3. **收藏契约**：`add_favorite.id` 的 `tools/list` schema 为 `["string","integer"]`，历史字符串和数字 JSON 均接受；空、非数字、0、负数、小数、布尔和溢出返回 `invalid_record_id`，合法但不存在/释放的记录保持 `request_expired`。
+4. **MCP HTTP framing**：实际正文不足声明的 `Content-Length`、EOF/读取失败或长度不一致均返回 400 并关闭连接，不进入鉴权后的 JSON 分发。真实 socket 用例使用“完整合法 JSON 前缀 + 更大 Content-Length + EOF”，确认旧实现会调用工具。
+5. **历史分页**：`list_histories.offset/limit` 在 uint32 转换前严格校验；负数、字符串、小数、溢出分别返回 `invalid_offset` / `invalid_limit`，limit 上限 200，显式 0 仍返回空页。
+
+### 5.2 失败与变异记录
+
+- 首次完整门禁 `build/ci-r8-review-fixes.log` 退出 1：API 20 ArkTS 编译发现 `throw error` 违反 `arkts-limited-throw`。两处均改为仅抛 `Error` 实例；`build/r8-fix-api20-retry.log` 的 `COMPAT_OK` 确认修复。
+- 生命周期测试最初误把 `Stop()` 导致的 `runtime_closed` 写成 `platform_state_unconfirmed`，并遗漏 mock 启动计数；这些测试预期/夹具错误已修正，未放宽产品断言。
+- 变异 1：取消 `Stop()` 的在飞派发等待 → 生命周期测试因“Stop waits for another thread's active push submission”失败；恢复后通过。
+- 变异 2：同时跳过 EOF 与正文长度检查 → 短正文测试因未返回 400 且到达工具分发而失败；恢复后通过。
+- 变异 3：关闭共享十进制解析的范围检查 → `add_favorite` 溢出及既有 record id 溢出用例失败；恢复后通过。
+- 所有临时代码均已恢复；变异日志保留在 `build/r8-review-mutation-*.log`。
+
+### 5.3 验证与边界
+
+最终完整门禁为 `build/ci-r8-review-verified.log` / `build/ci-r8-review-verified-exit.txt`，`CI_EXIT=0`：CTest 65/65、Node 199/199、API 20 `COMPAT_OK`（warnings=0、native=4、min=60000020、target=260000026），审计 `blocking=0`、`integration_errors=0`、`unverified=11`。
+
+最终 HAP contents check 与官方 `verify-app` 均通过（日志 `build/r8-review-verified-verify-Debug.log`、`build/r8-review-verified-verify-Release.log`）：
+
+```text
+Debug   sha256=523986e2ea28ea5ec5a4bdf578555c2d8d451821895a96b894f4da631c303e7f
+Release sha256=b35fd111490d66a7a204818ed0b0ae071e40f1215c0a4a621c30820c6ead23e1
+```
+
+设备相关 `unverified=11` 未手工下调；TSFN 的真实线程调度、进程冻结、后台连续任务和系统取消仍需设备验证。未提交、未推送、未改版本号或签名配置。
+
+## 6. R9 流量规则 MCP 控制阶段 A（2026-12-14）
+
+### 6.1 范围与实现
+
+- 保持 43 个 MCP 工具、23 个原生方法、42 项功能、13 个操作和 22 个存储路径不变；未新增排序、批量、试运行或弱网工具。
+- 24 个规则查询/写入工具改用工具级 schema：必填 `index`/`url`/`urls`/`pattern`/`enabled`（按工具实际语义）、block/rewrite/host 枚举、map 状态码 100–599、字符串 `urls` 或数组、字符串 map headers、数组 operations；未知扩展字段继续允许。
+- `RuleService` 在合并或修改文档前检查已存在字段的 JSON 类型、整数范围、状态码、headers、operations、urls、枚举和别名冲突。错误统一为 `invalid_argument`；负数/越界 index 保持 `invalid_index`，缺失 URL 保持 `url_required`，非法 remote URL 保持 `invalid_remote_url`。
+- `interceptRequest`/`intercept_request`、`interceptResponse`/`intercept_response`、`remoteUrl`/`remote_url` 均参与读取；双别名值冲突返回 `invalid_argument`。
+- `update_rewrite` 现在可更新已提供的 `type` 和整个 `operations` 数组，未提供字段保留；`create_redirect` 缺失、空或非字符串 `target_url` 返回 `invalid_argument`。
+- `DispatchTool` 与生产 `NativeBackend::CallMcp` 均在任何工具默认执行/确认前拒绝畸形 JSON（`invalid_arguments`），避免解析失败后按空参数创建、删除或启停规则。
+
+### 6.2 测试与变异
+
+- `test_mcp_tools.cpp` 覆盖 20 组非法参数、拒绝后原规则不变、别名、map/rewrite/redirect 合法写入、畸形 JSON 不产生默认 block。
+- `test_mcp_http.cpp` 通过真实 `tools/list` 校验规则 schema。
+- `test_native_backend.cpp` 验证生产入口的非法更新不增加 applied version、不进入持久化，畸形删除在默认参数执行前拒绝，随后真实 map 流量仍保持原响应。
+- 变异：关闭状态码范围检查后，非法状态码用例失败；恢复。将 `CallMcp` 解析失败改回空对象默认值后，畸形删除生产用例失败；恢复。日志为 `build/r9-mutation-status.log`、`build/r9-mutation-json.log`。
+- 源码契约和存储 writer 行号已重新生成，`--check` 均通过。
+
+### 6.3 验证与未覆盖边界
+
+最终完整门禁：`build/ci-r9-rule-mcp-verified.log` / `build/ci-r9-rule-mcp-verified-exit.txt`，`CI_EXIT=0`：CTest 65/65、Node 199/199、API 20 `COMPAT_OK`（warnings=0、native=4、min=60000020、target=260000026），审计 `blocking=0`、`integration_errors=0`、`unverified=11`。Debug/Release 内容检查与官方 `verify-app` 均通过：
+
+```text
+Debug   sha256=0b78b58e19b031ba8552ebc13ecfdc2cf686ce4fd0437419583232ac5f57d573
+Release sha256=ec663693bf1ba20f1ef8761806cbaf13341dab41bbd1c9491796f08050f5c716
+```
+
+未改变通配符/正则 matcher、拦截器顺序、持久化格式或敏感信息策略。规则索引仍是数组索引，MCP 与 UI 并发修改的 stale-update 防护、规则移动排序、`update_redirect` 对不存在 redirect operation 的“成功但无变更”语义留待后续单独决策。真实设备上的规则命中、VPN 流量与重启恢复仍需设备验收，主机测试不能替代。
+
+### 6.4 阶段 A 二次对照收口（同日）
+
+逐项对照 24 个规则工具的 schema、读取字段和更新路径后，补齐首轮遗漏：
+
+- `update_block` 与 `update_rewrite` 现在和创建路径一样校验枚举、`operations` 及操作字段；`remoteUrl` 与 `remote_url` 均做字符串类型检查。
+- rewrite operation 同时检查直接字段和 `values` 嵌套对象：`type`/`op`、字符串字段、`enabled`、`useRegex`/`use_regex`、`statusCode`/`status_code`（0–599 整数）以及 headers 的字符串/字符串数组值。schema 同步描述该嵌套结构。
+- 创建 breakpoint 时 camelCase `interceptRequest`/`interceptResponse` 不再通过校验后被忽略，已与 snake_case 统一读取并断言持久化。
+- schema 补齐 map/script `name`、rewrite `target_url`/`type`/`operations` 的实际适用范围、非空 URL/target/pattern/script URL、删除工具 `index`/`enabled` 两种形式的 `anyOf`；`get_rewrite_detail` 不再声明会被忽略的 `enabled`，`create_rewrite` 不声明不会生成 redirect operation 的 `target_url`。未知扩展字段仍允许。
+- 更新已有规则时显式拒绝空 `url`（`url_required`）和空 `target_url`（`invalid_argument`），均在合并前返回；空 `remote_url` 仍用于清除元数据。未修改 `update_redirect` 的既有 no-op 行为或删除确认流程。
+- 新增独立原子性测试：非法更新返回后完整 `RuleService::State()` 必须逐字节不变；真实 HTTP `tools/list` 对 17 个创建/更新/详情工具的 required 字段及 5 个删除工具的 anyOf 做表驱动检查。
+- 变异：移除 `update_block` 枚举检查 → 4 个断言失败；移除 `update_rewrite` operations 校验 → 多个拒绝/原子性断言失败；恢复创建路径只读 snake_case → camelCase 持久化断言失败。均已恢复并复跑通过，日志为 `build/r9a-mutation-block.log`、`build/r9a-mutation-operations.log`、`build/r9a-mutation-alias.log`。
+
+最终完整门禁：`build/ci-r9a-rule-schema-closeout.log` / `build/ci-r9a-rule-schema-closeout-exit.txt`，`CI_EXIT=0`，`CI_TOTAL=80.17s`：CTest 65/65、Node 199/199、API 20 `COMPAT_OK`（warnings=0、native=4），契约/存储检查通过；审计 `contract_mismatch=0`、`stale=0`、`blocking=0`、`integration_errors=0`、`unverified=11`。43 个 MCP 工具计数不变。
+
+本轮精确重建 HAP 的内容检查与官方 `verify-app` 均成功，日志为 `build/r9a-rule-schema-verify-Debug.log`、`build/r9a-rule-schema-verify-Release.log`：
+
+```text
+Debug   sha256=c83e21e9374036f9fc795c86ac504908b6c603d608f333c4cbc5474495c64440
+Release sha256=67bfc1709f2e9ca1bf755e4b88af6155390103e9524f0a0d88522bdca74c1c4b
+```
+
+临时验签证书/Profile 导出已删除，仅保留非秘密日志。未提交、未推送、未改版本号或签名配置；上一节哈希仅属于较早构建，不覆盖本节最终证据。
+
+### 6.5 规则顺序控制与乐观并发保护（阶段 B，计划已批准）
+
+按 `.trae/documents/rule-order-concurrency_plan.md` 实施，未新增 MCP 工具，43 个工具计数不变：
+
+- 六个 `update_block`、`update_breakpoint`、`update_map_local`、`update_rewrite`、`update_redirect`、`update_script` 接受可选 `target_index`。其语义是字段更新完成后的最终零基数组位置；越界/负数为 `invalid_index`，非整数/溢出为 `invalid_argument`。目标范围在字段合并前检查，字段与移动在同一次候选状态和生产提交中完成；成功移动返回最终 `index` 与 `from_index`，相同位置为 no-op。
+- 24 个规则查询/写入工具接受可选 `expected_revision`，成功 JSON 增加 `revision`。该值复用 `.native-state.json` 的全局配置文档 `version`，不是按类别独立的规则版本；代理/HTTPS 等其他配置文档提交也可能使其递增。省略参数保持旧客户端行为。
+- 不匹配时在执行工具前返回可重试 `rules_changed`，不改变规则、不增加 `applied_version`。HTTP MCP 失败结果通过 `structuredContent.current_revision` 提供当前版本；`NativeUiErrors.ets` 和 base/zh_CN/en_US 文案已同步，契约 `retriable=true`。
+- 生产路径在同一 `control_` 锁内完成预检、Dispatch、`CommitDocuments` 与 `SyncMcpRules`；成功提交后返回新版本，no-op 返回当前版本，提交失败不伪造新版本。重启后从状态文件恢复 revision。
+- 测试覆盖首↔尾及反向移动、no-op、非法目标原子性、stale update/remove/host、重读后成功、省略 revision 的旧客户端、生产持久化与重启恢复、真实 HTTP structuredContent。变异：关闭 revision 冲突检查导致 5 个断言失败；关闭实际移动导致 3 个断言失败，均已恢复并通过。
+- 明确边界：revision/index 不是稳定 rule id，不解决跨进程或多实例同写一个 SupportRoot；未实现批量启停、排序专用工具、试运行或 `update_redirect` no-op 语义变更。
+
+最终完整门禁：`build/ci-r9b-rule-order-revision.log` / `build/ci-r9b-rule-order-revision-exit.txt`，`CI_EXIT=0`，`CI_TOTAL=78.54s`：CTest 65/65、Node 199/199、API 20 `COMPAT_OK`（warnings=0、native=4）、Debug/Release HAP 内容检查通过；审计 `contract_mismatch=0`、`stale=0`、`blocking=0`、`integration_errors=0`、`unverified=11`。契约/存储生成及 `--check`、`git diff --check` 均通过。
+
+本轮精确 HAP 的官方 `verify-app` 成功，日志 `build/r9b-rule-order-verify-Debug.log`、`build/r9b-rule-order-verify-Release.log`：
+
+```text
+Debug   sha256=9c8ba990894e5d822097cea0e29af0ae073bfeb02983adc956352d478f656d0b
+Release sha256=bf23e1f69d89240dca26246ff69ed98350c5754138f5d05ed30e73eeeb1c1f3b
+```
+
+验签临时导出已清理。`hdc list targets` 仍为 `[Empty]`，真机规则移动、MCP/UI 交叉操作、VPN 命中及重启恢复未做设备验收。未提交、未推送、未改版本号或签名配置。

@@ -14,6 +14,7 @@ struct McpToolInfo {
 
 const std::vector<McpToolInfo>& Tools();
 const McpToolInfo* FindTool(const std::string& name);
+bool IsRuleTool(const std::string& name);
 bool ToolRequiresConfirmation(const std::string& name);
 
 struct AuthConfig {

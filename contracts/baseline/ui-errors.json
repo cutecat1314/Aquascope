@@ -319,6 +319,10 @@
       "retriable": false
     },
     {
+      "code": "rules_changed",
+      "retriable": true
+    },
+    {
       "code": "session_expired",
       "retriable": false
     },

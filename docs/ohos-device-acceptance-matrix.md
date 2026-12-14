@@ -320,6 +320,34 @@ python tool/device_acceptance.py --hdc "<SDK>\default\openharmony\toolchains\hdc
 
 ---
 
+# R8 代码侧判定与设备待验证项（2026-12-14）
+
+## 消息分页语义（对应 R7P4-57-2）
+
+详情页消息标签的“上一页/下一页”**已接线**：`NativeRequestDetail.ets` 的 `frameOffset` 以 25 条为一页，上一页取 `max(0, offset-25)`，下一页取 `frames.next`，按钮 enabled 分别由 `offset>0` 与 `next<total` 控制。中间文本是 `${frames.next} / ${frames.total}`，即“本页结束下标 / 总帧数”，**不是当前页码 / 总页数**。
+
+因此 8 条帧时点击翻页无变化符合当前数据量（只有 1 页），不是“分页未接线”。若产品希望显示“1/1 页”，属于 UI 文案调整，需另行实施与三语验证；本轮不改。真机若观察到按钮在应禁用时仍可点击，需单独按渲染/ enabled 状态取证。
+
+## 5.10 已保存文件字节比对的可行路径
+
+系统保存选择器只授权用户选中的文件，`hdc shell` 直接读取 `/storage/media/100/local/files` 会被拒绝。下一轮设备执行按以下顺序取证，不要把“无法读取”写成通过：
+
+1. 优先在应用内导出到 `context.filesDir/exports/`（或既有 `exports/` 目录），用 `hdc file recv` 从应用沙箱可读路径取回，再与源站正文/`get_flow_body` 重组结果比对 SHA-256；该路径验证导出器字节，不验证系统选择器授权后的落盘副本。
+2. 若必须验证用户通过选择器保存的那份文件，在应用内通过 picker 返回的 URI 重新以读模式打开并计算哈希（可在导出完成后增加一次性“校验已保存文件”调试动作，或用现有测试入口），不要依赖 `hdc shell` 直接读媒体库。
+3. 两条路径都不可行时，5.10 保持 `inconclusive` 并记录具体权限错误；不得用“保存面板出现且 Toast 成功”替代字节比对。
+
+## 5.6 后台 MCP 命令：代码修复已落地，设备仍 blocked
+
+代码侧已做三项改动，但**尚无设备证据**，5.6 不因此转为 pass：
+
+1. MCP 运行期间持有独立的 `DATA_TRANSFER` 所有者句柄，与 VPN 句柄共存，最后一个释放才停止系统后台任务；
+2. 原生产生 `platformCommand` 时通过 N-API TSFN 主动推送，快照 2 s 轮询保留为兜底，ArkTS 按命令 id 去重；
+3. 30 s 未收到回执改为 `platform_state_unconfirmed`，请求保持 pending，迟到回执仍接受；客户端必须先 `get_proxy_status` 再决定是否重试。
+
+设备恢复后需重新执行“后台连续 5 次只读 + 2 轮启停 + 10 分钟持续采样”，并记录系统是否仍冻结进程或取消连续任务。主机与 ArkTS 组件测试不能替代该结论。
+
+---
+
 # R7 P5 实执行记录（2026-12-13，API 26 / SGT-AL10 / 7.0.0.130）
 
 本轮按上文 P2 的前置记录要求执行 **5.2 / 5.7 / 5.10** 三项。产物集中在 `build/device-test/r7-p4/`：`preflight.json`（提交 `be36503`、Debug HAP SHA-256、设备/API/系统、43 工具、`redactContent` 原值、规则/hosts/VPN/转发初始状态）、逐项 `case-5.2.json` / `case-5.7.json` / `case-5.10.json`、`manual.json`、`acceptance-summary.json` 与仅含合成数据的 UI 截图。`tool/device_acceptance.py --only 5.2,5.7,5.10` 输出 **fail 1 / inconclusive 2**，`deviceConclusion: not_verified`、`hostOnly: true`，未改 `unverified`。

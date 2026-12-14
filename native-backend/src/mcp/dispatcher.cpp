@@ -61,6 +61,72 @@ int64_t Number(const json::Value& args, const std::string& key,
   return value != nullptr ? value->AsInt(fallback) : fallback;
 }
 
+bool Uint32Argument(const json::Value& args, const std::string& key,
+                    uint32_t fallback, uint32_t* out) {
+  const json::Value* value = Find(args, key);
+  if (value == nullptr) {
+    *out = fallback;
+    return true;
+  }
+  if (!value->IsNumber() || value->number_text.empty()) return false;
+  uint64_t parsed = 0;
+  for (const char ch : value->number_text) {
+    if (ch < '0' || ch > '9') return false;
+    const uint64_t digit = static_cast<uint64_t>(ch - '0');
+    if (parsed > (uint64_t{std::numeric_limits<uint32_t>::max()} - digit) / 10)
+      return false;
+    parsed = parsed * 10 + digit;
+  }
+  *out = static_cast<uint32_t>(parsed);
+  return true;
+}
+
+// Flow record ids are positive integers. Number() deliberately keeps its
+// permissive fallback for optional paging fields, but using it for record ids
+// turned a wrong type such as "1" or a missing field into id 0 and a misleading
+// record_not_found/request_expired. Validate the JSON type and grammar here.
+bool ParseDecimalRecordId(const std::string& text, uint64_t* out) {
+  if (text.empty() || out == nullptr) return false;
+  uint64_t parsed = 0;
+  for (const char ch : text) {
+    if (ch < '0' || ch > '9') return false;  // no sign, fraction or exponent
+    const uint64_t digit = static_cast<uint64_t>(ch - '0');
+    if (parsed > (static_cast<uint64_t>(
+                      std::numeric_limits<int64_t>::max()) - digit) / 10) return false;
+    parsed = parsed * 10 + digit;
+  }
+  if (parsed == 0) return false;
+  *out = parsed;
+  return true;
+}
+
+bool ParseRecordId(const json::Value& value, uint64_t* out) {
+  return value.IsNumber() && ParseDecimalRecordId(value.number_text, out);
+}
+
+enum class RecordIdStatus { kOk, kMissing, kInvalid };
+
+// `recordId` is the canonical name; `id` is the historical export alias.
+// Accept either on every live-flow tool, but never silently prefer one when
+// both are supplied and disagree.
+RecordIdStatus RecordIdArg(const json::Value& args, uint64_t* out) {
+  const json::Value* canonical = Find(args, "recordId");
+  const json::Value* alias = Find(args, "id");
+  if (canonical == nullptr && alias == nullptr) return RecordIdStatus::kMissing;
+  uint64_t record_id = 0;
+  if (canonical != nullptr && !ParseRecordId(*canonical, &record_id))
+    return RecordIdStatus::kInvalid;
+  if (alias != nullptr) {
+    uint64_t alias_id = 0;
+    if (!ParseRecordId(*alias, &alias_id)) return RecordIdStatus::kInvalid;
+    if (canonical != nullptr && alias_id != record_id)
+      return RecordIdStatus::kInvalid;
+    record_id = alias_id;
+  }
+  *out = record_id;
+  return RecordIdStatus::kOk;
+}
+
 bool Has(const json::Value& args, const std::string& key) {
   return Find(args, key) != nullptr;
 }
@@ -713,8 +779,13 @@ McpCallResult GetFlowDetail(const std::string& arguments, McpContext& context) {
     return result;
   }
   query::RecordSummary summary;
-  if (context.index->Find(static_cast<uint64_t>(Number(args, "recordId")),
-                          &summary) != query::QueryStatus::kOk) {
+  uint64_t record_id = 0;
+  const RecordIdStatus id_status = RecordIdArg(args, &record_id);
+  if (id_status != RecordIdStatus::kOk) {
+    result.error = "invalid_record_id";
+    return result;
+  }
+  if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
     result.error = "record_not_found";
     return result;
   }
@@ -804,9 +875,15 @@ McpCallResult GetFlowBody(const std::string& arguments, McpContext& context) {
     result.error = "body_store_unavailable";
     return result;
   }
-  const uint64_t record_id = static_cast<uint64_t>(Number(args, "recordId"));
+  uint64_t record_id = 0;
+  if (RecordIdArg(args, &record_id) != RecordIdStatus::kOk) {
+    result.error = "invalid_record_id";
+    return result;
+  }
   query::RecordSummary summary;
   if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
+    // Distinguish an unknown/released flow from an existing flow whose body
+    // bytes are absent, just like detail and message reads.
     result.error = "record_not_found";
     return result;
   }
@@ -852,8 +929,20 @@ McpCallResult GetFlowMessages(const std::string& arguments,
     return result;
   }
   std::vector<std::string> frames;
+  uint64_t record_id = 0;
+  if (RecordIdArg(args, &record_id) != RecordIdStatus::kOk) {
+    result.error = "invalid_record_id";
+    return result;
+  }
+  query::RecordSummary summary;
+  if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
+    // Check existence before paging frames: an unknown/released flow is not
+    // the same as an existing flow with no frame data at this offset.
+    result.error = "record_not_found";
+    return result;
+  }
   if (context.index->FramePage(
-          static_cast<uint64_t>(Number(args, "recordId")),
+          record_id,
           static_cast<uint32_t>(Number(args, "start")),
           static_cast<uint32_t>(Number(args, "count", 50)), &frames) !=
       query::QueryStatus::kOk) {
@@ -886,9 +975,17 @@ McpCallResult ListHistories(const std::string& arguments,
     result.error = error.empty() ? "history_index_failed" : error;
     return result;
   }
-  const auto page = capture::HistoryCoordinator::Page(
-      index, static_cast<uint32_t>(Number(args, "offset", 0)),
-      static_cast<uint32_t>(Number(args, "limit", 50)));
+  uint32_t offset = 0;
+  uint32_t limit = 50;
+  if (!Uint32Argument(args, "offset", 0, &offset)) {
+    result.error = "invalid_offset";
+    return result;
+  }
+  if (!Uint32Argument(args, "limit", 50, &limit) || limit > kListLimit) {
+    result.error = "invalid_limit";
+    return result;
+  }
+  const auto page = capture::HistoryCoordinator::Page(index, offset, limit);
   json::Value items = json::Value::Array();
   for (const auto& entry : page) {
     json::Value item = json::Value::Object();
@@ -1032,16 +1129,14 @@ McpCallResult AddFavoriteTool(const json::Value& args, McpContext& context) {
   if (context.index == nullptr || context.favorites == nullptr) {
     return ErrorResult("favorite_unavailable");
   }
-  const std::string id = Text(args, "id");
-  if (id.empty()) {
-    return ErrorResult("request_expired");
-  }
+  const json::Value* id_value = Find(args, "id");
+  if (id_value == nullptr) return ErrorResult("invalid_record_id");
+  const bool textual = id_value->IsString();
+  const std::string id = textual ? id_value->string_value : id_value->number_text;
   uint64_t record_id = 0;
-  for (const char ch : id) {
-    if (ch < '0' || ch > '9') {
-      return ErrorResult("request_expired");
-    }
-    record_id = record_id * 10 + static_cast<uint64_t>(ch - '0');
+  if ((!textual && !id_value->IsNumber()) ||
+      !ParseDecimalRecordId(id, &record_id)) {
+    return ErrorResult("invalid_record_id");
   }
   query::RecordSummary summary;
   if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
@@ -1177,8 +1272,11 @@ McpCallResult ExportFlowCurlTool(const json::Value& args, McpContext& context) {
     return ErrorResult("index_unavailable");
   }
   query::RecordSummary summary;
-  if (context.index->Find(static_cast<uint64_t>(Number(args, "id")), &summary) !=
-      query::QueryStatus::kOk) {
+  uint64_t record_id = 0;
+  if (RecordIdArg(args, &record_id) != RecordIdStatus::kOk) {
+    return ErrorResult("invalid_record_id");
+  }
+  if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
     return ErrorResult("request_expired");
   }
   const ExportBody body = ReadExportBody(summary, context);
@@ -1196,8 +1294,11 @@ McpCallResult GenerateCodeTool(const json::Value& args, McpContext& context) {
     return ErrorResult("index_unavailable");
   }
   query::RecordSummary summary;
-  if (context.index->Find(static_cast<uint64_t>(Number(args, "id")), &summary) !=
-      query::QueryStatus::kOk) {
+  uint64_t record_id = 0;
+  if (RecordIdArg(args, &record_id) != RecordIdStatus::kOk) {
+    return ErrorResult("invalid_record_id");
+  }
+  if (context.index->Find(record_id, &summary) != query::QueryStatus::kOk) {
     return ErrorResult("request_expired");
   }
   const std::string language = Text(args, "language", "curl");
@@ -1249,13 +1350,12 @@ McpCallResult RuntimeTool(const std::string& name, const json::Value& args,
   return context.runtime_action(name, json::Serialize(args));
 }
 
-}  // namespace
-
-McpCallResult DispatchTool(const std::string& name,
-                           const std::string& arguments_json,
-                           McpContext& context) {
+McpCallResult DispatchToolInternal(const std::string& name,
+                                   const std::string& arguments_json,
+                                   McpContext& context) {
   json::Value arguments = json::Value::Object();
   const bool arguments_ok = ParseArgs(arguments_json, &arguments);
+  if (!arguments_ok) return ErrorResult("invalid_arguments");
   if (name == "list_rules") {
     if (context.rules == nullptr) {
       return ErrorResult("rule_service_unavailable");
@@ -1319,6 +1419,11 @@ McpCallResult DispatchTool(const std::string& name,
     return RuleCreate(context, "rewrite", arguments);
   }
   if (name == "create_redirect") {
+    const json::Value* target = Find(arguments, "target_url");
+    if (target == nullptr || !target->IsString() ||
+        target->string_value.empty()) {
+      return ErrorResult("invalid_argument");
+    }
     json::Value redirect = arguments;
     redirect.Set("type", json::Value::String("redirect"));
     json::Value operations = json::Value::Array();
@@ -1380,9 +1485,6 @@ McpCallResult DispatchTool(const std::string& name,
       name == "get_ssl_proxying_list") {
     return RuntimeTool(name, arguments, context);
   }
-  if (!arguments_ok) {
-    return ErrorResult("invalid_arguments");
-  }
   if (name == "list_flows") {
     return ListFlows(arguments, context);
   }
@@ -1414,6 +1516,45 @@ McpCallResult DispatchTool(const std::string& name,
     return result;
   }
   return ErrorResult("unknown_tool");
+}
+
+}  // namespace
+
+McpCallResult DispatchTool(const std::string& name,
+                           const std::string& arguments_json,
+                           McpContext& context) {
+  if (!IsRuleTool(name) || context.rules == nullptr)
+    return DispatchToolInternal(name, arguments_json, context);
+  json::Value arguments;
+  if (!ParseArgs(arguments_json, &arguments))
+    return ErrorResult("invalid_arguments");
+  int64_t expected_revision = -1;
+  if (!RuleService::ParseRevision(arguments, &expected_revision))
+    return ErrorResult("invalid_argument");
+  const int64_t current_revision = context.rules->revision();
+  if (expected_revision >= 0 && expected_revision != current_revision) {
+    McpCallResult conflict = ErrorResult("rules_changed");
+    return AnnotateRuleResult(std::move(conflict), current_revision);
+  }
+  return AnnotateRuleResult(
+      DispatchToolInternal(name, arguments_json, context), current_revision);
+}
+
+McpCallResult AnnotateRuleResult(McpCallResult result, int64_t revision) {
+  if (result.ok) {
+    json::Value root;
+    if (json::Parse(result.result_json, &root).ok && root.IsObject()) {
+      root.Set("revision", json::Value::Integer(revision));
+      result.result_json = json::Serialize(root);
+    }
+    return result;
+  }
+  if (result.error == "rules_changed" && result.details_json.empty()) {
+    json::Value details = json::Value::Object();
+    details.Set("current_revision", json::Value::Integer(revision));
+    result.details_json = json::Serialize(details);
+  }
+  return result;
 }
 
 }  // namespace aquascope::mcp

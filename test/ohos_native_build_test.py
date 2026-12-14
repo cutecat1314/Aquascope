@@ -112,7 +112,7 @@ class OhosNativeBuildTest(unittest.TestCase):
         # Packaged C++ symbols are hidden/stripped. Check distinct production
         # code anchors in addition to the common source graph and live host tests.
         data = self.libs['aquascope_core'].read_bytes()
-        for owner, anchor in [('NativeBackend', b'platform_operation_timeout'),
+        for owner, anchor in [('NativeBackend', b'platform_state_unconfirmed'),
                               ('ProtocolSession', b'h2_upgrade_requires_extended_connect'),
                               ('RuleEngine', b'invalid_rule_snapshot'),
                               ('Editor', b'unknown_replay_action'),
