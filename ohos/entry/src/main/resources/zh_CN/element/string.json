@@ -2555,6 +2555,18 @@
     {
       "name": "native_error_native_not_initialized",
       "value": "原生服务未就绪，请重启应用"
+    },
+    {
+      "name": "native_format_done",
+      "value": "格式化完成"
+    },
+    {
+      "name": "native_replay_done",
+      "value": "回放已完成"
+    },
+    {
+      "name": "native_body_empty",
+      "value": "无正文内容"
     }
   ]
 }

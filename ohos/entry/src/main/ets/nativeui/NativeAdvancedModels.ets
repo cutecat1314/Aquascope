@@ -27,6 +27,23 @@ export class NativeEditorResult {
   offset: number = 0;
   total: number = 0;
   connected: boolean = false;
+
+  /**
+   * Reassignable copy for @State. Screens edit field objects in place and only
+   * need a new top-level identity for ArkUI, so the decoded arrays stay shared;
+   * the previous JSON round-trip copied the whole payload on every keystroke.
+   */
+  static snapshot(source: NativeEditorResult): NativeEditorResult {
+    const data = new NativeEditorResult();
+    data.version = source.version; data.feature = source.feature;
+    data.fields = source.fields; data.actions = source.actions;
+    data.items = source.items; data.output = source.output;
+    data.token = source.token; data.target = source.target;
+    data.route = source.route; data.routeTarget = source.routeTarget;
+    data.selected = source.selected; data.offset = source.offset;
+    data.total = source.total; data.connected = source.connected;
+    return data;
+  }
 }
 export class NativeEditorQuery {
   feature: string;

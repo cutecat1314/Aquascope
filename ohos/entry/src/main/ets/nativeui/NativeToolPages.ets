@@ -29,9 +29,7 @@ export struct NativeXmlPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -43,7 +41,7 @@ export struct NativeXmlPage {
       if (!this.active) return;
       if (raw === null) { this.notice = $r('app.string.native_cancelled'); return; }
       this.data = NativeAdvancedCodec.parse(raw, 'xml');
-      if (action === 'run') this.notice = $r('app.string.native_saved');
+      if (action === 'run') this.notice = $r('app.string.native_format_done');
     } catch (error) { if (this.active) this.error = (error as Error).message; }
     finally { if (this.active) this.busy = false; }
   }
@@ -105,9 +103,7 @@ export struct NativeTextPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -169,9 +165,7 @@ export struct NativeUnicodePage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -253,9 +247,7 @@ export struct NativeCertificateHashPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;

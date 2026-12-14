@@ -101,10 +101,22 @@ export default class VpnTunnelAbility extends VpnExtensionAbility {
       const stat: fs.Stat = fs.statSync(path);
       const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
       const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
-      fs.readSync(file.fd, buffer);
-      fs.closeSync(file);
+      let filled: number = 0;
+      try {
+        // A single readSync may return a short read; a truncated JSON body would
+        // silently fall back to the default proxy parameters.
+        while (filled < stat.size) {
+          const chunk: ArrayBuffer = buffer.slice(filled);
+          const count: number = fs.readSync(file.fd, chunk);
+          if (!(count > 0)) break;
+          new Uint8Array(buffer).set(new Uint8Array(chunk, 0, count), filled);
+          filled += count;
+        }
+      } finally {
+        fs.closeSync(file);
+      }
       const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
-      return decoder.decodeToString(new Uint8Array(buffer));
+      return decoder.decodeToString(new Uint8Array(buffer, 0, filled));
     } catch (e) {
       return '';
     }

@@ -3,6 +3,7 @@ import { NativeSecondaryHeader } from './NativeSecondaryHeader';
 import { NativeUiStore } from './NativeUiStore';
 import { NativeCardModifier, NativeUiTheme } from './NativeUiTheme';
 import { NativeEmptyState } from './NativeEmptyState';
+import { NativeUiErrors } from './NativeUiErrors';
 
 @Component
 export struct NativeHistoryPage {
@@ -37,7 +38,13 @@ export struct NativeHistoryPage {
       if (action === 'history_record') this.side = 'request';
       if (action === 'history_export') this.notice = $r('app.string.native_history_exported');
       if (action === 'history_import') this.notice = $r('app.string.native_history_imported');
-    } catch (_) { if (this.active) this.error = $r('app.string.native_history_failed'); }
+    } catch (error) {
+      if (!this.active) return;
+      // Keep a classified native cause (expired archive, disk failure) visible;
+      // unclassified text keeps the actionable HAR recovery hint.
+      const mapped: ResourceStr = NativeUiErrors.message((error as Error).message);
+      this.error = typeof mapped === 'string' ? $r('app.string.native_history_failed') : mapped;
+    }
     finally { if (this.active) this.busy = false; }
   }
   private remove(entry: NativeHistoryArchive): void {
@@ -104,7 +111,7 @@ export struct NativeHistoryPage {
         action: this.data.mode === 'archives' ? $r('app.string.native_import') : $r('app.string.native_history_export'),disabled: this.busy,
         onBack: () => this.back(),onAction: () => { this.run(this.data.mode === 'archives' ? 'history_import' : 'history_export',this.data.archive?.token ?? ''); } })
       if (this.busy) { LoadingProgress().width(24).height(24) }
-      if (this.error !== '') { Text(this.error).fontSize(12).fontColor($r('app.color.native_error')).padding(12).width('100%') }
+      if (this.error !== '') { Text(NativeUiErrors.resolve(this.error)).fontSize(12).fontColor($r('app.color.native_error')).padding(12).width('100%') }
       if (this.notice !== '') { Text(this.notice).fontSize(12).fontColor($r('app.color.native_muted')).padding(12).width('100%') }
       if (this.data.skipped > 0) { Text($r('app.string.native_history_skipped',this.data.skipped)).fontSize(12).fontColor($r('app.color.native_muted')).padding(12) }
       if (this.data.mode === 'record') {

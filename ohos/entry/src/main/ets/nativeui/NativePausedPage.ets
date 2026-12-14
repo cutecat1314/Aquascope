@@ -42,9 +42,7 @@ export struct NativePausedPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string, item: string = ''): Promise<void> {
     if (this.busy) return;

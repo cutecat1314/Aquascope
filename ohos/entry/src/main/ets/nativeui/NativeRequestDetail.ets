@@ -202,7 +202,10 @@ export struct NativeRequestDetail {
         .fontSize(12).fontColor($r('app.color.native_muted')).padding(12).width('100%')
     }
     Scroll() {
-      if (this.body.mode === 'hex') {
+      if (this.body.text.length === 0 && !this.loading) {
+        Text($r('app.string.native_body_empty')).fontSize(13).fontColor($r('app.color.native_muted'))
+          .textAlign(TextAlign.Center).padding({ top: 24, bottom: 24 }).width('100%')
+      } else if (this.body.mode === 'hex') {
         Scroll() { Text(this.body.text).fontSize(12).fontFamily(NativeUiTheme.MONO)
           .width('100%').constraintSize({ minWidth: 650 })
           .fontColor($r('app.color.native_text')).copyOption(CopyOptions.LocalDevice) }

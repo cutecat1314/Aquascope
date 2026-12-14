@@ -33,9 +33,7 @@ export struct NativeReplayPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    const data = JSON.parse(JSON.stringify(this.data)) as NativeEditorResult;
-    data.fields = this.data.fields;
-    return data;
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string, item: string = ''): Promise<void> {
     if (this.busy) return;
@@ -52,7 +50,7 @@ export struct NativeReplayPage {
       if (action === 'new') { this.selected = ''; this.editing = true; }
       if (action === 'save') this.editing = false;
       if (action === 'delete') { this.selected = ''; this.editing = false; }
-      if (action === 'run') this.notice = $r('app.string.native_saved');
+      if (action === 'run') this.notice = $r('app.string.native_replay_done');
     } catch (error) { if (this.active) this.error = (error as Error).message; }
     finally { if (this.active) this.busy = false; }
   }
@@ -102,6 +100,20 @@ export struct NativeReplayPage {
       }.width('100%')
     }.width('100%')
   }
+  /** Native returns the replay response as "status\nbody"; keep it visible and copyable. */
+  @Builder
+  result() {
+    Column({ space: 8 }) {
+      Row() {
+        Text($r('app.string.native_output')).fontSize(13).layoutWeight(1).fontColor($r('app.color.native_muted'))
+        Button($r('app.string.native_copy_output')).fontSize(12).fontColor(this.accent)
+          .backgroundColor(Color.Transparent).enabled(!this.busy)
+          .onClick(() => NativeUiStore.perform('copyText', this.data.output))
+      }.width('100%')
+      Text(this.data.output).fontSize(13).fontFamily(NativeUiTheme.MONO)
+        .fontColor($r('app.color.native_text')).copyOption(CopyOptions.LocalDevice).width('100%')
+    }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
+  }
   build() {
     Column({ space: 10 }) {
       NativeSecondaryHeader({ title: NativeUiCatalog.title('replay'),
@@ -123,6 +135,9 @@ export struct NativeReplayPage {
       if (this.editing) {
         List({ space: NativeUiTheme.LIST_SPACE }) {
           ListItem() { this.editor() }
+          if (this.data.output.length > 0) {
+            ListItem() { this.result() }
+          }
         }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 }).scrollBar(BarState.Off)
       } else {
         List({ space: NativeUiTheme.LIST_SPACE }) {
