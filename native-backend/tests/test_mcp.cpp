@@ -24,7 +24,7 @@ aquascope::mcp::AuthConfig Config() {
 }
 
 void TestCatalog() {
-  Check(aquascope::mcp::Tools().size() == 43, "mcp tool count");
+  Check(aquascope::mcp::Tools().size() == 45, "mcp tool count");
   Check(aquascope::mcp::FindTool("list_flows") != nullptr, "mcp tool lookup");
   Check(aquascope::mcp::FindTool("clear_session")->destructive,
         "mcp destructive tool marked");
@@ -81,7 +81,7 @@ void TestHandle() {
   aquascope::json::Value document;
   Check(aquascope::json::Parse(response.body, &document).ok,
         "mcp tools/list body parses");
-  Check(document.Find("result")->Find("tools")->array.size() == 43,
+  Check(document.Find("result")->Find("tools")->array.size() == 45,
         "mcp tools/list complete");
 
   request.body =

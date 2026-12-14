@@ -2105,6 +2105,10 @@
       "value": "原生接口已停用"
     },
     {
+      "name": "native_error_batch_too_large",
+      "value": "单次批量规则数超出上限（200 条）"
+    },
+    {
       "name": "native_error_breakpoint_expired",
       "value": "断点已过期"
     },

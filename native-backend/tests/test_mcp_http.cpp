@@ -616,7 +616,8 @@ void TestServer() {
         "create_rewrite", "update_rewrite", "create_redirect",
         "update_redirect", "remove_rewrite_rule",
         "create_script", "update_script", "remove_script",
-        "add_host", "remove_host", "set_hosts_enabled"};
+        "add_host", "remove_host", "set_hosts_enabled",
+        "set_rules_enabled", "sort_rules"};
     for (const auto& name : rule_schema_names) {
       const auto* revision = property(find_tool(name), "expected_revision");
       Check(revision != nullptr &&
@@ -624,6 +625,35 @@ void TestServer() {
                 revision->Find("minimum")->AsInt(-1) == 0,
             ("rule schema exposes expected_revision: " + name).c_str());
     }
+    const auto* batch = find_tool("set_rules_enabled");
+    const auto* batch_any_of =
+        batch == nullptr ? nullptr : batch->Find("inputSchema")->Find("anyOf");
+    Check(property(batch, "enabled") != nullptr &&
+              property(batch, "kind") != nullptr &&
+              property(batch, "ids") != nullptr &&
+              property(batch, "indices") != nullptr &&
+              property(batch, "all") != nullptr &&
+              batch_any_of != nullptr && batch_any_of->IsArray() &&
+              batch_any_of->array.size() == 3,
+          "set_rules_enabled advertises exactly one of ids/indices/all");
+    const auto* sort = find_tool("sort_rules");
+    const auto* sort_schema =
+        sort == nullptr ? nullptr : sort->Find("inputSchema");
+    const auto* sort_required =
+        sort_schema == nullptr ? nullptr : sort_schema->Find("required");
+    bool sort_requires_kind_and_key = false;
+    if (sort_required != nullptr && sort_required->IsArray()) {
+      bool has_kind = false, has_by = false;
+      for (const auto& entry : sort_required->array) {
+        has_kind = has_kind || entry.AsString("") == "kind";
+        has_by = has_by || entry.AsString("") == "by";
+      }
+      sort_requires_kind_and_key = has_kind && has_by;
+    }
+    Check(property(sort, "kind") != nullptr && property(sort, "by") != nullptr &&
+              property(sort, "order") != nullptr &&
+              sort_requires_kind_and_key,
+          "sort_rules requires a category and a sort key");
     for (const char* name : {"update_block", "update_breakpoint",
                              "update_map_local", "update_rewrite",
                              "update_redirect", "update_script"}) {

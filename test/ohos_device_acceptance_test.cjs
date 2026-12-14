@@ -64,7 +64,7 @@ function mcpServer(state) {
           .end(rpc(body.id, result));
       };
       if (body.method === 'tools/list') {
-        const tools = Array.from({ length: 43 }, (_, index) => ({
+        const tools = Array.from({ length: 45 }, (_, index) => ({
           name: 'tool_' + index, confirmationRequired: index < 12,
         }));
         reply({ tools });
@@ -207,7 +207,7 @@ test('automated MCP boundary checks pass against the documented contract', () =>
     assert.ok(checks.includes('raw_body_default_denied'));
     assert.ok(checks.includes('audit_contains_no_token'));
     const tools = row.observations.find((item) => item.check === 'tools_list');
-    assert.equal(tools.tools, 43);
+    assert.equal(tools.tools, 45);
     assert.equal(tools.confirmationRequired, 12);
     assert.equal(row.cleanup.ok, true);
   }));

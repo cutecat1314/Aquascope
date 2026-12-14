@@ -1419,6 +1419,160 @@ void TestRuleIdentityAddressing() {
         "a non-string id is invalid_argument");
 }
 
+void TestRuleBatchAndSort() {
+  aquascope::mcp::RuleService rules;
+  rules.set_revision(11);
+  aquascope::mcp::McpContext context;
+  context.rules = &rules;
+  auto call = [&](const std::string& name, const std::string& arguments) {
+    return aquascope::mcp::DispatchTool(name, arguments, context);
+  };
+  auto id_of = [](const std::string& json) {
+    aquascope::json::Value root;
+    if (!aquascope::json::Parse(json, &root).ok) return std::string();
+    const auto* id = root.Find("id");
+    return id == nullptr ? std::string() : id->AsString("");
+  };
+  auto enabled_of = [&](const std::string& kind, std::size_t index) {
+    const auto* rules_list = rules.document(kind).Find("rules");
+    if (rules_list == nullptr || index >= rules_list->array.size()) return false;
+    const auto* enabled = rules_list->array[index].Find("enabled");
+    return enabled == nullptr || enabled->AsBool(false);
+  };
+  auto ids_of = [&](const std::string& kind) {
+    std::vector<std::string> result;
+    const auto* rules_list = rules.document(kind).Find("rules");
+    if (rules_list == nullptr) return result;
+    for (const auto& item : rules_list->array) {
+      const auto* id = item.Find("id");
+      result.push_back(id == nullptr ? std::string() : id->AsString(""));
+    }
+    return result;
+  };
+
+  const std::string z = id_of(call("create_block", R"({"url":"https://z.test/*"})").result_json);
+  const std::string a = id_of(call("create_block", R"({"url":"https://a.test/*"})").result_json);
+  const std::string m = id_of(call("create_block", R"({"url":"https://m.test/*"})").result_json);
+  const std::string rewrite =
+      id_of(call("create_rewrite",
+                 R"({"url":"https://r.test/*","type":"requestUpdate"})")
+                .result_json);
+  Check(z.rfind("blk_", 0) == 0 && a.rfind("blk_", 0) == 0 &&
+            m.rfind("blk_", 0) == 0 && rewrite.rfind("rwt_", 0) == 0,
+        "batch fixture created with stable ids");
+
+  auto batch = call("set_rules_enabled",
+      "{\"enabled\":false,\"kind\":\"block\",\"ids\":[\"" + z + "\",\"" + m + "\"]}");
+  Check(batch.ok && batch.result_json.find("\"count\":2") != std::string::npos &&
+            batch.result_json.find("\"unchanged\":0") != std::string::npos &&
+            batch.result_json.find("\"previous\":true") != std::string::npos,
+        "batch disable reports count, previous state and one commit");
+  Check(!enabled_of("block", 0) && enabled_of("block", 1) && !enabled_of("block", 2),
+        "batch disable touched exactly the selected rules");
+  auto repeat = call("set_rules_enabled",
+      "{\"enabled\":false,\"kind\":\"block\",\"ids\":[\"" + z + "\",\"" + m + "\"]}");
+  Check(repeat.ok && repeat.result_json.find("\"count\":0") != std::string::npos &&
+            repeat.result_json.find("\"unchanged\":2") != std::string::npos,
+        "repeating the same batch is a reported no-op");
+  const auto cross_kind =
+      call("set_rules_enabled", "{\"enabled\":false,\"ids\":[\"" + rewrite + "\"]}");
+  Check(cross_kind.ok && !enabled_of("rewrite", 0),
+        "ids without kind address a rule across categories");
+  const auto mismatch = call("set_rules_enabled",
+      "{\"enabled\":true,\"kind\":\"block\",\"ids\":[\"" + rewrite + "\"]}");
+  Check(!mismatch.ok && mismatch.error == "rule_not_found",
+        "an id outside the requested kind is rule_not_found");
+  const auto by_indices =
+      call("set_rules_enabled", R"({"enabled":true,"kind":"block","indices":[0,2]})");
+  Check(by_indices.ok && enabled_of("block", 0) && enabled_of("block", 2) &&
+            by_indices.result_json.find("\"count\":2") != std::string::npos,
+        "indices address batch targets inside one category");
+  const auto all_off =
+      call("set_rules_enabled", R"({"enabled":false,"kind":"block","all":true})");
+  Check(all_off.ok && !enabled_of("block", 0) && !enabled_of("block", 1) &&
+            !enabled_of("block", 2) &&
+            all_off.result_json.find("\"count\":3") != std::string::npos,
+        "all:true applies to every rule in the category");
+
+  const std::string before = aquascope::json::Serialize(rules.State());
+  for (const std::string arguments : {
+           R"({"enabled":false})",
+           R"({"enabled":false,"kind":"block"})",
+           R"({"enabled":false,"kind":"block","all":true,"ids":["blk_00000000000000000000000000000000"]})",
+           R"({"kind":"block","indices":[0]})",
+           R"({"enabled":"false","kind":"block","indices":[0]})",
+           R"({"enabled":false,"indices":[0]})",
+           R"({"enabled":false,"kind":"nope","indices":[0]})",
+           R"({"enabled":false,"kind":"block","indices":[]})",
+           R"({"enabled":false,"kind":"block","indices":["0"]})",
+           R"({"enabled":false,"kind":"block","indices":[9]})",
+           R"({"enabled":false,"kind":"block","indices":[0,9223372036854775808]})"}) {
+    const auto invalid = call("set_rules_enabled", arguments);
+    Check(!invalid.ok, ("invalid batch rejected: " + arguments).c_str());
+    Check(aquascope::json::Serialize(rules.State()) == before,
+          ("invalid batch is atomic: " + arguments).c_str());
+  }
+  const auto missing = call(
+      "set_rules_enabled",
+      R"({"enabled":true,"kind":"block","ids":["blk_00000000000000000000000000000000"]})");
+  Check(!missing.ok && missing.error == "rule_not_found" &&
+            missing.details_json.find("\"issues\"") != std::string::npos &&
+            missing.details_json.find("\"applied\":false") != std::string::npos,
+        "unknown batch ids report structured issues and apply nothing");
+  Check(aquascope::json::Serialize(rules.State()) == before,
+        "an unknown batch id leaves every rule unchanged");
+
+  std::string oversized = R"({"enabled":true,"kind":"block","ids":[)";
+  for (int index = 0; index < 201; ++index) {
+    if (index != 0) oversized += ",";
+    oversized += "\"blk_00000000000000000000000000000000\"";
+  }
+  oversized += "]}";
+  const auto too_large = call("set_rules_enabled", oversized);
+  Check(!too_large.ok && too_large.error == "batch_too_large" &&
+            too_large.details_json.find("\"limit\":200") != std::string::npos,
+        "batches above the target cap fail before mutation");
+  const auto stale = call("set_rules_enabled",
+      R"({"enabled":true,"kind":"block","all":true,"expected_revision":10})");
+  Check(!stale.ok && stale.error == "rules_changed",
+        "a stale revision rejects the whole batch");
+  Check(aquascope::json::Serialize(rules.State()) == before,
+        "a stale revision leaves the whole batch unapplied");
+  const auto fresh = call("set_rules_enabled",
+      R"({"enabled":true,"kind":"block","all":true,"expected_revision":11})");
+  Check(fresh.ok && enabled_of("block", 0), "a matching revision applies the batch");
+
+  auto sorted = call("sort_rules", R"({"kind":"block","by":"url"})");
+  Check(sorted.ok && ids_of("block") == std::vector<std::string>({a, m, z}) &&
+            sorted.result_json.find("\"order_changed\":true") != std::string::npos &&
+            sorted.result_json.find("\"count\":3") != std::string::npos,
+        "sort_rules orders one category by url ascending");
+  sorted = call("sort_rules", R"({"kind":"block","by":"url","order":"desc"})");
+  Check(sorted.ok && ids_of("block") == std::vector<std::string>({z, m, a}),
+        "sort_rules honors descending order");
+  sorted = call("sort_rules", R"({"kind":"block","by":"url"})");
+  Check(sorted.ok && ids_of("block") == std::vector<std::string>({a, m, z}),
+        "re-sorting an already sorted category is stable");
+  const auto stable = call("sort_rules", R"({"kind":"block","by":"enabled"})");
+  Check(stable.ok && ids_of("block") == std::vector<std::string>({a, m, z}) &&
+            stable.result_json.find("\"order_changed\":false") != std::string::npos,
+        "sorting by an equal key keeps the previous order");
+  const std::string before_sort = aquascope::json::Serialize(rules.State());
+  for (const std::string arguments : {
+           R"({"by":"url"})",
+           R"({"kind":"nope","by":"url"})",
+           R"({"kind":"block"})",
+           R"({"kind":"block","by":"index"})",
+           R"({"kind":"block","by":"url","order":"sideways"})",
+           R"({"kind":"block","by":"url","order":1})"}) {
+    const auto invalid = call("sort_rules", arguments);
+    Check(!invalid.ok && invalid.error == "invalid_argument",
+          ("invalid sort rejected: " + arguments).c_str());
+    Check(aquascope::json::Serialize(rules.State()) == before_sort,
+          ("invalid sort leaves the order unchanged: " + arguments).c_str());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1433,6 +1587,7 @@ int main() {
   TestStrictRuleUpdates();
   TestRuleMovementAndRevision();
   TestRuleIdentityAddressing();
+  TestRuleBatchAndSort();
   TestHistoryArchive();
   TestNetworkTools();
 #ifdef _WIN32

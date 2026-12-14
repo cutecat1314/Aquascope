@@ -20,6 +20,7 @@ export class NativeUiErrors {
       case 'services_unavailable': return $r('app.string.native_error_services_unavailable');
       case 'spool_directory_unavailable': return $r('app.string.native_error_spool_directory_unavailable');
       case 'abi_retired': return $r('app.string.native_error_abi_retired');
+      case 'batch_too_large': return $r('app.string.native_error_batch_too_large');
       case 'breakpoint_expired': return $r('app.string.native_error_breakpoint_expired');
       case 'busy': return $r('app.string.native_error_busy');
       case 'capture_busy': return $r('app.string.native_error_capture_busy');

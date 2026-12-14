@@ -33,7 +33,7 @@ try:
  check(rpc('tools/list',auth=False)[0]==401,'MCP rejects missing credentials')
  status,initialized=rpc('initialize',{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'P7 native probe','version':'1'}})
  check(status==200 and initialized['id']==1 and 'tools' in initialized['result']['capabilities'],'MCP initialization and numeric response identity')
- status,tools=rpc('tools/list');check(status==200 and len(tools['result']['tools'])==43 and all('inputSchema' in t for t in tools['result']['tools']),'MCP discovers all 43 schemas on the device')
+ status,tools=rpc('tools/list');check(status==200 and len(tools['result']['tools'])==45 and all('inputSchema' in t for t in tools['result']['tools']),'MCP discovers all 45 schemas on the device')
  if not call('get_proxy_status')['running']:call('toggle_recording',{'enabled':True})
  check(call('get_proxy_status')['running'],'Native proxy and HarmonyOS VPN report running')
  hdc('rport','tcp:18081','tcp:18081')

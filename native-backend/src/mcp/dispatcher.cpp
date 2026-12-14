@@ -1098,7 +1098,9 @@ McpCallResult FromRule(const RuleResult& rule) {
   if (rule.ok) {
     return SuccessResult(rule.json);
   }
-  return ErrorResult(rule.error);
+  McpCallResult result = ErrorResult(rule.error);
+  result.details_json = rule.details_json;
+  return result;
 }
 
 McpCallResult RuleCreate(McpContext& context, const std::string& kind,
@@ -1467,6 +1469,18 @@ McpCallResult DispatchToolInternal(const std::string& name,
       return ErrorResult("rule_service_unavailable");
     }
     return FromRule(context.rules->SetHostsEnabled(arguments));
+  }
+  if (name == "set_rules_enabled") {
+    if (context.rules == nullptr) {
+      return ErrorResult("rule_service_unavailable");
+    }
+    return FromRule(context.rules->SetRulesEnabled(arguments));
+  }
+  if (name == "sort_rules") {
+    if (context.rules == nullptr) {
+      return ErrorResult("rule_service_unavailable");
+    }
+    return FromRule(context.rules->SortRules(arguments));
   }
   if (name == "add_favorite") {
     return AddFavoriteTool(arguments, context);

@@ -15,7 +15,7 @@
     },
     {
       "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "63c39480672e2899ad263ac795ff25d31917e8a4f6fd98b439c5e5a962abf65e"
+      "sha256": "658559d0eb481e351f4318929d57369322eb62bdffb829d622312bae61400fae"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -27,10 +27,10 @@
     },
     {
       "path": "contracts/baseline/ui-errors.json",
-      "sha256": "4792f74626d1bd859ed8f5a65e2e9887d449df5fe6e649d5bf91a5cd9c00bd72"
+      "sha256": "b7d00570fd4fcc12e43ba1fda8439d0515c662ae80a6dd5165495dec4e2399da"
     }
   ],
-  "count": 107,
+  "count": 108,
   "errors": [
     {
       "code": "abi_retired",
@@ -39,6 +39,11 @@
     },
     {
       "code": "action_unavailable",
+      "retriable": false,
+      "source": "compatibility-contract"
+    },
+    {
+      "code": "batch_too_large",
       "retriable": false,
       "source": "compatibility-contract"
     },

@@ -47,7 +47,9 @@ const std::vector<McpToolInfo> kTools = {
     {"search_flows", false},
     {"send_request", false},
     {"set_hosts_enabled", false},
+    {"set_rules_enabled", false},
     {"set_system_proxy", true},
+    {"sort_rules", false},
     {"toggle_recording", true},
     {"update_block", false},
     {"update_breakpoint", false},
@@ -100,6 +102,26 @@ json::Value SchemaRuleId() {
   return field;
 }
 
+json::Value SchemaEnum(const std::vector<const char*>& values) {
+  json::Value field = json::Value::Object();
+  field.Set("type", json::Value::String("string"));
+  json::Value allowed = json::Value::Array();
+  for (const char* value : values) allowed.Push(json::Value::String(value));
+  field.Set("enum", std::move(allowed));
+  return field;
+}
+
+// Batch selectors share the engine's cap so a schema-validated call can never
+// trip the runtime limit after the client already confirmed the arguments.
+json::Value SchemaTargetArray(const json::Value& items) {
+  json::Value field = json::Value::Object();
+  field.Set("type", json::Value::String("array"));
+  field.Set("items", items);
+  field.Set("minItems", json::Value::Integer(1));
+  field.Set("maxItems", json::Value::Integer(200));
+  return field;
+}
+
 json::Value SchemaRequired(const char* field) {
   json::Value entry = json::Value::Object();
   entry.Set("required", json::Value::Array());
@@ -144,7 +166,8 @@ bool IsRuleToolName(const std::string& name) {
       "create_rewrite", "update_rewrite", "create_redirect",
       "update_redirect", "remove_rewrite_rule",
       "create_script", "update_script", "remove_script",
-      "add_host", "remove_host", "set_hosts_enabled"};
+      "add_host", "remove_host", "set_hosts_enabled",
+      "set_rules_enabled", "sort_rules"};
   return std::find(rule_tools.begin(), rule_tools.end(), name) !=
          rule_tools.end();
 }
@@ -158,6 +181,31 @@ bool RuleToolSchema(const std::string& name, json::Value* properties,
   *properties = json::Value::Object();
   properties->Set("expected_revision", SchemaIndex());
   if (name == "list_rules" || name == "list_hosts") return true;
+
+  if (name == "set_rules_enabled") {
+    // One explicit selector is required; the runtime rejects a bare
+    // {"enabled":false} instead of disabling every rule by accident.
+    properties->Set("enabled", SchemaBool());
+    required->push_back("enabled");
+    properties->Set("kind", SchemaEnum(
+                                {"block", "breakpoint", "map", "rewrite", "script"}));
+    properties->Set("ids", SchemaTargetArray(SchemaRuleId()));
+    properties->Set("indices", SchemaTargetArray(SchemaIndex()));
+    properties->Set("all", SchemaBool());
+    any_of->Push(SchemaRequired("ids"));
+    any_of->Push(SchemaRequired("indices"));
+    any_of->Push(SchemaRequired("all"));
+    return true;
+  }
+  if (name == "sort_rules") {
+    properties->Set("kind", SchemaEnum(
+                                {"block", "breakpoint", "map", "rewrite", "script"}));
+    required->push_back("kind");
+    properties->Set("by", SchemaEnum({"name", "url", "enabled"}));
+    required->push_back("by");
+    properties->Set("order", SchemaEnum({"asc", "desc"}));
+    return true;
+  }
 
   const bool create = name.rfind("create_", 0) == 0 || name == "add_host";
   const bool update = name.rfind("update_", 0) == 0;

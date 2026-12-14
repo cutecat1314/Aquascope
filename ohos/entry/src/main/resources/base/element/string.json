@@ -2105,6 +2105,10 @@
       "value": "Native interface retired"
     },
     {
+      "name": "native_error_batch_too_large",
+      "value": "Too many rules in one batch (limit 200)"
+    },
+    {
       "name": "native_error_breakpoint_expired",
       "value": "Breakpoint expired"
     },

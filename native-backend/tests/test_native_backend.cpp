@@ -843,13 +843,13 @@ int main(int argc, char** argv) {
               R"({"jsonrpc":"2.0","id":"schema","method":"tools/list"})", token)
               .substr(4));
       auto tools = listed.Find("result")->Find("tools");
-      bool schemas = tools && tools->array.size() == 43;
+      bool schemas = tools && tools->array.size() == 45;
       if (schemas)
         for (const auto& tool : tools->array)
           schemas = schemas && tool.Find("inputSchema") &&
                     Text(*tool.Find("inputSchema"), "type") == "object";
       Check(schemas && Text(listed, "id") == "schema",
-            "all 43 MCP tools expose input schemas and preserve string ids");
+            "all 45 MCP tools expose input schemas and preserve string ids");
       const auto unconfirmed = app.CallMcp("send_request",
           R"({"method":"GET","url":"http://127.0.0.1:1/should-not-send"})");
       Check(!unconfirmed.ok && unconfirmed.error == "confirmation_required",

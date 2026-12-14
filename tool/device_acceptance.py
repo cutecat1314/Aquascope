@@ -114,7 +114,7 @@ CASES: list[dict[str, Any]] = [
     {
         "id": "5.14", "title": "MCP、鉴权、确认与远程边界", "kind": "semi",
         "preconditions": "MCP 仅 loopback；通过 hdc fport 或受控转发访问；token 只保存在进程内存；使用合成参数。",
-        "steps": "验证无 token 401、错误 token 限流、tools/list=43；无 confirm 的 send_request/clear_session 被拒绝；默认 body 读取被拒绝；审计不含 token/参数。",
+        "steps": "验证无 token 401、错误 token 限流、tools/list=45；无 confirm 的 send_request/clear_session 被拒绝；默认 body 读取被拒绝；审计不含 token/参数。",
         "pass": "鉴权和确认生效；工具数量不变；敏感结果被遮蔽；loopback 之外不可直接访问；remote_url 不被当成已实现更新。",
         "inconclusive": "端口转发断开、设备休眠、token 无法由授权测试者取得或网络策略阻止反向连接。",
         "cleanup": "移除 fport；不轮换用户 token（除非用户明确要求）；不执行 clear_session。",
@@ -335,7 +335,7 @@ def load_manual(path: Path | None, selected: set[str]) -> dict[str, dict[str, An
 # Keep in sync with native-backend/src/mcp/surface.cpp (destructive flags) and
 # contracts/mcp-surface.json. A drifting count fails the case instead of being
 # silently accepted.
-EXPECTED_MCP_TOOLS = 43
+EXPECTED_MCP_TOOLS = 45
 EXPECTED_CONFIRMATION_TOOLS = 12
 
 

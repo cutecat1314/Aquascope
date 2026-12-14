@@ -17,7 +17,7 @@ CONTRACT_COUNTS = {
     "ui_methods": (REPO / "contracts/ui-methods.json", "methods", 23),
     "features": (REPO / "contracts/feature-actions.json", "features", 42),
     "operations": (REPO / "contracts/tool-operations.json", "operations", 13),
-    "mcp_tools": (REPO / "contracts/mcp-surface.json", "tools", 43),
+    "mcp_tools": (REPO / "contracts/mcp-surface.json", "tools", 45),
     "storage": (REPO / "contracts/storage-paths.json", "entries", 22),
     "rule_kinds": (REPO / "contracts/rule-schema.json", "documents", 8),
 }

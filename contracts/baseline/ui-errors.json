@@ -7,6 +7,10 @@
       "retriable": false
     },
     {
+      "code": "batch_too_large",
+      "retriable": false
+    },
+    {
       "code": "body_store_unavailable",
       "retriable": false
     },

@@ -18,6 +18,29 @@ RuleResult Failure(const std::string& error) {
   return result;
 }
 
+RuleResult Failure(const std::string& error, const json::Value& details) {
+  RuleResult result;
+  result.error = error;
+  result.details_json = json::Serialize(details);
+  return result;
+}
+
+// A batch is a single write, so the cap keeps one MCP call from rewriting an
+// unbounded document while still covering realistic "select all" workflows.
+constexpr std::size_t kMaxBatchTargets = 200;
+
+bool IsRuleKind(const std::string& kind) {
+  return kind == "block" || kind == "breakpoint" || kind == "map" ||
+         kind == "rewrite" || kind == "script";
+}
+
+json::Value BatchDetails(std::size_t limit, std::size_t requested) {
+  json::Value details = json::Value::Object();
+  details.Set("limit", json::Value::Integer(static_cast<int64_t>(limit)));
+  details.Set("requested", json::Value::Integer(static_cast<int64_t>(requested)));
+  return details;
+}
+
 RuleResult Success(const std::string& json) {
   RuleResult result;
   result.ok = true;
@@ -671,6 +694,31 @@ const json::Value& RuleService::document(const std::string& kind) const {
   return found == documents_.end() ? empty : found->second;
 }
 
+bool RuleService::FindRule(const std::string& kind, const std::string& id,
+                           int64_t* index) const {
+  const json::Value* rules = document(kind).Find("rules");
+  if (rules == nullptr || !rules->IsArray() || id.empty()) return false;
+  for (std::size_t offset = 0; offset < rules->array.size(); ++offset) {
+    if (Text(rules->array[offset], "id") == id) {
+      if (index != nullptr) *index = static_cast<int64_t>(offset);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool RuleService::FindRuleAcrossKinds(const std::string& id, std::string* kind,
+                                      int64_t* index) const {
+  for (const auto* candidate : {"block", "breakpoint", "map", "rewrite",
+                                "script"}) {
+    if (FindRule(candidate, id, index)) {
+      if (kind != nullptr) *kind = candidate;
+      return true;
+    }
+  }
+  return false;
+}
+
 bool RuleService::ResolveRuleIndex(const std::string& kind,
                                    const json::Value& args, int64_t* index,
                                    std::string* error) const {
@@ -719,6 +767,219 @@ bool RuleService::ResolveRuleIndex(const std::string& kind,
   }
   *index = found;
   return true;
+}
+
+RuleResult RuleService::SetRulesEnabled(const json::Value& args) {
+  if (!args.IsObject()) return Failure("invalid_argument");
+  const json::Value* enabled = Get(args, "enabled");
+  if (enabled == nullptr || !enabled->IsBool())
+    return Failure("invalid_argument");
+  const bool wanted = enabled->bool_value;
+
+  std::string kind;
+  if (const json::Value* value = Get(args, "kind")) {
+    if (!value->IsString() || !IsRuleKind(value->string_value))
+      return Failure("invalid_argument");
+    kind = value->string_value;
+  }
+  const json::Value* ids = Get(args, "ids");
+  const json::Value* indices = Get(args, "indices");
+  const json::Value* all = Get(args, "all");
+  if (all != nullptr && !all->IsBool()) return Failure("invalid_argument");
+  // Exactly one selector: a caller must say which rules it means. There is no
+  // implicit "everything" form, because a bare {"enabled":false} must never
+  // disable the whole rule set by accident.
+  const int selectors = (ids != nullptr ? 1 : 0) +
+                        (indices != nullptr ? 1 : 0) +
+                        (all != nullptr && all->bool_value ? 1 : 0);
+  if (selectors != 1) return Failure("invalid_argument");
+  if ((indices != nullptr || (all != nullptr && all->bool_value)) &&
+      kind.empty()) {
+    return Failure("invalid_argument");
+  }
+  if (ids != nullptr && (!ids->IsArray() || ids->array.empty()))
+    return Failure("invalid_argument");
+  if (indices != nullptr && (!indices->IsArray() || indices->array.empty()))
+    return Failure("invalid_argument");
+  if (ids != nullptr && ids->array.size() > kMaxBatchTargets)
+    return Failure("batch_too_large", BatchDetails(kMaxBatchTargets, ids->array.size()));
+  if (indices != nullptr && indices->array.size() > kMaxBatchTargets)
+    return Failure("batch_too_large",
+                   BatchDetails(kMaxBatchTargets, indices->array.size()));
+
+  struct Target {
+    std::string kind;
+    int64_t index = -1;
+  };
+  std::vector<Target> targets;
+  json::Value issues = json::Value::Array();
+  auto reject = [&issues](const std::string& code, const json::Value& target) {
+    json::Value issue = json::Value::Object();
+    issue.Set("code", json::Value::String(code));
+    issue.Set("target", target);
+    issues.Push(std::move(issue));
+  };
+
+  if (ids != nullptr) {
+    for (const auto& entry : ids->array) {
+      json::Value target = json::Value::Object();
+      if (!entry.IsString() || entry.string_value.empty()) {
+        target.Set("id", entry);
+        reject("invalid_argument", target);
+        continue;
+      }
+      target.Set("id", json::Value::String(entry.string_value));
+      int64_t index = -1;
+      if (!kind.empty()) {
+        if (!FindRule(kind, entry.string_value, &index)) {
+          reject("rule_not_found", target);
+          continue;
+        }
+        targets.push_back({kind, index});
+      } else {
+        std::string found_kind;
+        if (!FindRuleAcrossKinds(entry.string_value, &found_kind, &index)) {
+          reject("rule_not_found", target);
+          continue;
+        }
+        targets.push_back({found_kind, index});
+      }
+    }
+  } else if (indices != nullptr) {
+    for (const auto& entry : indices->array) {
+      json::Value target = json::Value::Object();
+      target.Set("kind", json::Value::String(kind));
+      target.Set("index", entry);
+      int64_t index = -1;
+      if (!IntegerValue(entry, &index)) {
+        reject("invalid_argument", target);
+        continue;
+      }
+      if (index < 0 || Item(kind, index) == nullptr) {
+        reject("invalid_index", target);
+        continue;
+      }
+      targets.push_back({kind, index});
+    }
+  } else {
+    const json::Value* rules = document(kind).Find("rules");
+    if (rules == nullptr || !rules->IsArray())
+      return Failure("unknown_rule_kind");
+    for (std::size_t offset = 0; offset < rules->array.size(); ++offset)
+      targets.push_back({kind, static_cast<int64_t>(offset)});
+    if (targets.size() > kMaxBatchTargets)
+      return Failure("batch_too_large",
+                     BatchDetails(kMaxBatchTargets, targets.size()));
+  }
+
+  if (!issues.array.empty()) {
+    json::Value details = json::Value::Object();
+    details.Set("issues", issues);
+    details.Set("applied", json::Value::Bool(false));
+    return Failure(issues.array.front().Find("code")->AsString("invalid_argument"),
+                   details);
+  }
+
+  json::Value changed = json::Value::Array();
+  int64_t unchanged = 0;
+  for (const auto& target : targets) {
+    json::Value* item = Item(target.kind, target.index);
+    if (item == nullptr) continue;
+    const bool previous = Boolean(*item, "enabled", true);
+    if (previous == wanted) {
+      ++unchanged;
+      continue;
+    }
+    item->Set("enabled", json::Value::Bool(wanted));
+    json::Value entry = json::Value::Object();
+    entry.Set("kind", json::Value::String(target.kind));
+    const std::string id = Text(*item, "id");
+    if (!id.empty()) entry.Set("id", json::Value::String(id));
+    entry.Set("index", json::Value::Integer(target.index));
+    entry.Set("previous", json::Value::Bool(previous));
+    changed.Push(std::move(entry));
+  }
+
+  json::Value root = json::Value::Object();
+  root.Set("updated", json::Value::Bool(true));
+  root.Set("enabled", json::Value::Bool(wanted));
+  if (!kind.empty()) root.Set("kind", json::Value::String(kind));
+  root.Set("count", json::Value::Integer(
+                        static_cast<int64_t>(changed.array.size())));
+  root.Set("unchanged", json::Value::Integer(unchanged));
+  root.Set("changed", changed);
+  return Success(json::Serialize(root));
+}
+
+RuleResult RuleService::SortRules(const json::Value& args) {
+  if (!args.IsObject()) return Failure("invalid_argument");
+  const json::Value* kind_value = Get(args, "kind");
+  if (kind_value == nullptr || !kind_value->IsString() ||
+      !IsRuleKind(kind_value->string_value)) {
+    return Failure("invalid_argument");
+  }
+  const std::string kind = kind_value->string_value;
+  const json::Value* by_value = Get(args, "by");
+  if (by_value == nullptr || !by_value->IsString())
+    return Failure("invalid_argument");
+  const std::string by = by_value->string_value;
+  if (by != "name" && by != "url" && by != "enabled")
+    return Failure("invalid_argument");
+  std::string order = "asc";
+  if (const json::Value* order_value = Get(args, "order")) {
+    if (!order_value->IsString()) return Failure("invalid_argument");
+    order = order_value->string_value;
+  }
+  if (order != "asc" && order != "desc") return Failure("invalid_argument");
+
+  json::Value* rules = documents_[kind].Find("rules");
+  if (rules == nullptr || !rules->IsArray())
+    return Failure("unknown_rule_kind");
+  auto identity = [](const json::Value& item) {
+    const std::string id = Text(item, "id");
+    return !id.empty() ? id : Text(item, "url");
+  };
+  std::vector<std::string> before;
+  before.reserve(rules->array.size());
+  for (const auto& item : rules->array) before.push_back(identity(item));
+
+  // stable_sort keeps the previous relative order for equal keys, so sorting
+  // an already grouped category is a no-op instead of an arbitrary shuffle.
+  std::stable_sort(rules->array.begin(), rules->array.end(),
+                   [&](const json::Value& left, const json::Value& right) {
+                     if (by == "enabled") {
+                       const bool left_value = Boolean(left, "enabled", true);
+                       const bool right_value = Boolean(right, "enabled", true);
+                       if (left_value == right_value) return false;
+                       return order == "asc" ? (!left_value && right_value)
+                                             : (left_value && !right_value);
+                     }
+                     const std::string left_value = Text(left, by);
+                     const std::string right_value = Text(right, by);
+                     if (left_value == right_value) return false;
+                     return order == "asc" ? left_value < right_value
+                                           : left_value > right_value;
+                   });
+
+  json::Value listed = json::Value::Array();
+  bool moved = false;
+  for (std::size_t offset = 0; offset < rules->array.size(); ++offset) {
+    const json::Value& item = rules->array[offset];
+    json::Value summary = RuleSummary(item, kind);
+    summary.Set("index", json::Value::Integer(static_cast<int64_t>(offset)));
+    listed.Push(std::move(summary));
+    if (before[offset] != identity(item)) moved = true;
+  }
+  json::Value root = json::Value::Object();
+  root.Set("sorted", json::Value::Bool(true));
+  root.Set("kind", json::Value::String(kind));
+  root.Set("by", json::Value::String(by));
+  root.Set("order", json::Value::String(order));
+  root.Set("count", json::Value::Integer(
+                        static_cast<int64_t>(rules->array.size())));
+  root.Set("order_changed", json::Value::Bool(moved));
+  root.Set("rules", listed);
+  return Success(json::Serialize(root));
 }
 
 RuleResult RuleService::ListRules() const {
