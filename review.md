@@ -1231,3 +1231,12 @@ Release sha256=bf23e1f69d89240dca26246ff69ed98350c5754138f5d05ed30e73eeeb1c1f3b
 ```
 
 验签临时导出已清理。`hdc list targets` 仍为 `[Empty]`，真机规则移动、MCP/UI 交叉操作、VPN 命中及重启恢复未做设备验收。未提交、未推送、未改版本号或签名配置。
+
+## R8/R9 落库：提交与推送（2026-12-14 19:23）
+
+用户要求"推送代码至仓库"，即对 R8（`PLAN_ROUND8.md`）与 R9 阶段 A/B 的工作区改动给出提交/推送批准。工作区 **41 个修改文件 + 2 个未跟踪计划文档**合成 **1 个提交** `15996a0`（`feat(ohos): R8/R9 round-up - MCP record id contract, background listener, rule ordering and revision guard`，43 files / +2939 / -107）。按 R6/R7 惯例，`build/` 下的门禁日志、设备截图与 HAP 产物不纳入源码提交。
+
+- **门禁**：沿用推送前最后一次完整运行 `build/ci-r9b-rule-order-revision.log` 与 `build/ci-r9b-rule-order-revision-exit.txt`（2026-12-14 19:18，`CI_EXIT=0`，`CI_TOTAL 78.54 s`）：CTest **65/65**、Node **199/199**、API 20 兼容包 `COMPAT_OK`（warnings=0、native=4）、Debug/Release HAP 内容检查通过；审计 `contract_mismatch=0`、`stale=0`、`blocking=0`、`integration_errors=0`、`unverified=11`、`stable_error=53`、`runtime_error=48`；契约 23/42/13/43 与存储 22 项未变。该次运行覆盖全部源码改动（工作区源码最新 mtime 19:16，日志结束 19:18）；提交后未重跑门禁，仅追加本段文档。
+- **未包含**：未打标签、未创建 Release、未改 `AppScope/app.json5` 版本号、未动 `dist/unsigned`、未读 `.sign/**` 或根 `ohos/build-profile.json5`、未改签名配置。
+- **推送**：`git push origin master` 一次成功（`c728f74..15996a0  master -> master`），`git rev-list --count origin/master..master` = 0；`git ls-remote origin refs/heads/master` = `15996a0160d28b41d455ef84880a57184d40fe46`。未出现 schannel 重试。
+- **诚实边界**：真机 11 项仍 `unverified`，本轮无设备接入，不得把主机/ArkTS 结果写成设备通过；TSFN 后台推送仅通过 OHOS 编译与主机用例；`platform_state_unconfirmed` 仍无独立 UI 错误码映射；外部 blocked（AGC 证书/profile、自托管 runner、ASan/UBSan/libFuzzer、x86_64、API 25 映射、API 27+ SDK/设备）不变。
