@@ -18,6 +18,14 @@
 #include "rule_engine.h"
 
 namespace aquascope::runtime {
+// Decides whether TLS for `host` may be intercepted. The persisted proxy
+// whitelist/blacklist stay authoritative: the blacklist always wins, an enabled
+// whitelist restricts decryption to its entries, and a Surge module's `[MITM]`
+// host names act as an additional per-host opt-in (never as a bypass of the
+// blacklist). A module entry with a leading '-' removes that module's opt-in.
+bool DecryptHostAllowed(const json::Value& config,
+                        const std::vector<std::string>& module_hostnames,
+                        const std::string& host);
 // One production owner, shared unchanged by N-API and host integration tests.
 class NativeBackend {
  public:

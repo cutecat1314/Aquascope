@@ -217,7 +217,7 @@ void TestPluginModule() {
     "id":"plg_0123456789abcdef0123456789abcdef",
     "name":"Demo",
     "description":"demo module",
-    "module":"#!name=Demo Module\n#!desc=Example\n[Rule]\nDOMAIN-SUFFIX,module.test,REJECT\n[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://script\\.test/ script-path=main.js, requires-body=false\nhttp-response ^https?://script\\.test/ script-path=resp.js\n[MITM]\nhostname = *.test, api.test\n[General]\nignored = true\n",
+    "module":"#!name=Demo Module\n#!desc=Example\n[Rule]\nDOMAIN-SUFFIX,module.test,REJECT\n[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://script\\.test/ script-path=main.js, requires-body=false\nhttp-response ^https?://script\\.test/ script-path=resp.js\n[MITM]\nhostname = %APPEND% *.test, api.test, -skip.test, *.test\n[General]\nignored = true\n",
     "files": {
       "main.js": "console.log('request');",
       "resp.js": "console.log('response');"
@@ -239,7 +239,14 @@ void TestPluginModule() {
   Check(plugin.scripts.size() == 2 && plugin.scripts[0].source == "console.log('request');" &&
             plugin.scripts[1].source == "console.log('response');",
         "plugin embedded files resolve script sources");
-  Check(plugin.mitm_hostnames.size() == 2, "plugin [MITM] hostnames are recorded");
+  Check(plugin.mitm_hostnames.size() == 4 &&
+            plugin.mitm_hostnames[0] == "*.test" &&
+            plugin.mitm_hostnames[2] == "-skip.test",
+        "plugin [MITM] hostnames are recorded, %APPEND% stripped, exclusions kept");
+  const auto module_mitm = table.MitmHostnames();
+  Check(module_mitm.size() == 3 && module_mitm[0] == "*.test" &&
+            module_mitm[1] == "api.test" && module_mitm[2] == "-skip.test",
+        "MitmHostnames deduplicates across entries and keeps module order");
   Check(table.Find("https://module.test/", {}).rule != nullptr,
         "plugin [Rule] participates in first-match-wins evaluation");
 
@@ -260,14 +267,16 @@ void TestPluginRuntime() {
   auto plugins = ParseJson(R"({"enabled":true,"list":[{
     "id":"plg_0123456789abcdef0123456789abcdef",
     "name":"Runtime",
-    "module":"[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n^https?://missing\\.test/ absent.json\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://req\\.test/ script-path=req.js\nhttp-request ^https?://mock\\.test/ script-path=mock.js\nhttp-response ^https?://resp\\.test/ script-path=resp.js\nhttp-request ^https?://fetch\\.test/ script-path=fetch.js\nhttp-request ^https?://store\\.test/ script-path=store.js\nhttp-request ^https?://load\\.test/ script-path=load.js\n",
+    "module":"[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n^https?://missing\\.test/ absent.json\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://req\\.test/ script-path=req.js\nhttp-request ^https?://mock\\.test/ script-path=mock.js\nhttp-response ^https?://resp\\.test/ script-path=resp.js\nhttp-request ^https?://fetch\\.test/ script-path=fetch.js\nhttp-request ^https?://store\\.test/ script-path=store.js\nhttp-request ^https?://load\\.test/ script-path=load.js\nhttp-request ^https?://needsbody\\.test/ script-path=body.js, requires-body=true\nhttp-response ^https?://needsbody\\.test/ script-path=respbody.js, requires-body=true\n",
     "files": {
       "req.js": "$done({headers: {'X-From-Script': 'yes'}, body: 'rewritten', url: 'https://req.test/changed'});",
       "mock.js": "$done({response: {status: 403, headers: {'Content-Type': 'text/plain'}, body: 'denied'}});",
       "resp.js": "$done({response: {status: 201, headers: {'Content-Type': 'text/plain'}, body: 'from-response-script'}});",
       "fetch.js": "$httpClient.get('https://api.test/value', function(err, resp, body) { $done({headers: {'X-Fetched': err ? 'err' : body}}); });",
       "store.js": "$persistentStore.write('stored-value', 'token'); $done({});",
-      "load.js": "$done({headers: {'X-Stored': String($persistentStore.read('token'))}});"
+      "load.js": "$done({headers: {'X-Stored': String($persistentStore.read('token'))}});",
+      "body.js": "$done({headers: {'X-Body-Script': 'ran'}});",
+      "respbody.js": "$done({body: 'response-body-ran'});"
     }
   }]})");
   SurgeTable table;
@@ -402,6 +411,56 @@ void TestPluginRuntime() {
     }
   }
   Check(stored_header, "$persistentStore keeps values across plugin scripts");
+
+  // requires-body: the flag is an availability guard. A body-declaring request
+  // whose bytes are missing must skip the script (and say so in the trace)
+  // instead of running it against an empty body; a buffered body runs normally.
+  auto has_header = [](const Exchange& exchange, const std::string& name,
+                       const std::string& value) {
+    for (const auto& header : exchange.request_headers) {
+      if (header.name == name && header.value == value) return true;
+    }
+    return false;
+  };
+  auto traced = [](const Exchange& exchange, const std::string& needle) {
+    for (const auto& entry : exchange.trace) {
+      if (entry.find(needle) != std::string::npos) return true;
+    }
+    return false;
+  };
+  Exchange missing_body;
+  missing_body.url = "https://needsbody.test/x";
+  missing_body.method = "POST";
+  missing_body.request_headers.push_back({"Content-Length", "5"});
+  chain.Run(Hook::kOnRequest, &missing_body);
+  Check(!has_header(missing_body, "X-Body-Script", "ran") &&
+            traced(missing_body, "requires-body-skip"),
+        "requires-body script is skipped when a declared body is unavailable");
+  Exchange buffered_body;
+  buffered_body.url = "https://needsbody.test/x";
+  buffered_body.method = "POST";
+  buffered_body.request_body = "hello";
+  buffered_body.request_headers.push_back({"Content-Length", "5"});
+  chain.Run(Hook::kOnRequest, &buffered_body);
+  Check(has_header(buffered_body, "X-Body-Script", "ran"),
+        "requires-body script runs when the buffered body is present");
+  Exchange missing_response;
+  missing_response.url = "https://needsbody.test/x";
+  missing_response.status = 200;
+  missing_response.response_headers.push_back({"Content-Length", "10"});
+  missing_response.response_body.clear();
+  chain.Run(Hook::kOnResponse, &missing_response);
+  Check(missing_response.response_body.empty() &&
+            traced(missing_response, "requires-body-skip"),
+        "response requires-body script is skipped when the body is unavailable");
+  Exchange buffered_response;
+  buffered_response.url = "https://needsbody.test/x";
+  buffered_response.status = 200;
+  buffered_response.response_headers.push_back({"Content-Length", "10"});
+  buffered_response.response_body = "0123456789";
+  chain.Run(Hook::kOnResponse, &buffered_response);
+  Check(buffered_response.response_body == "response-body-ran",
+        "response requires-body script rewrites a buffered body");
 }
 
 void TestRuleIds() {

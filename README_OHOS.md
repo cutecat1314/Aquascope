@@ -77,7 +77,7 @@ python tool/storage_inventory.py
 
 ## Surge 兼容层（R12）
 
-规则页新增 `surge` 与 `plugin` 两个类别，对应 `SupportRoot/request_surge.json` 与 `SupportRoot/request_plugin.json`（稳定 id 前缀 `srg`/`plg`），并以 6 个 MCP 工具（`create/update/remove_surge_rule`、`create/update/remove_plugin`）对外提供。支持的是 **Surge 语法子集**：9 种规则类型、`RULE-SET` 命名集合，以及模块的 `[Rule]`、`[URL Rewrite]`、`[Map Local]`、`[Header Rewrite]`、`[Script]` 章节与 `$done`/`$persistentStore`/`$httpClient` 脚本 API。`PROXY` 只放行不选节点，`[MITM]` 只记录主机名，`requires-body` 只记录，其余章节忽略；一条格式错误即整份文档校验失败。完整语义、上限、安全边界与验证记录见 [Surge 规则与插件模块兼容层](docs/ohos-surge-compat.md)。
+规则页新增 `surge` 与 `plugin` 两个类别，对应 `SupportRoot/request_surge.json` 与 `SupportRoot/request_plugin.json`（稳定 id 前缀 `srg`/`plg`），并以 6 个 MCP 工具（`create/update/remove_surge_rule`、`create/update/remove_plugin`）对外提供。支持的是 **Surge 语法子集**：9 种规则类型、`RULE-SET` 命名集合，以及模块的 `[Rule]`、`[URL Rewrite]`、`[Map Local]`、`[Header Rewrite]`、`[Script]` 章节与 `$done`/`$persistentStore`/`$httpClient` 脚本 API。`PROXY` 只放行不选节点；`[MITM]` 主机名会把对应目标加入 TLS 解密范围（用户黑名单与 `enableSsl` 总开关优先，名单为派生状态、不写回配置）；`requires-body=true` 在"声明了正文但正文缺失"时跳过脚本；其余章节忽略。一条格式错误即整份文档校验失败。完整语义、上限、安全边界与验证记录见 [Surge 规则与插件模块兼容层](docs/ohos-surge-compat.md)。
 
 ## 当前边界
 

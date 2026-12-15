@@ -105,6 +105,11 @@ class SurgeTable {
   bool enabled() const { return enabled_; }
   std::size_t Size() const { return rules_.size(); }
   const std::vector<SurgePlugin>& plugins() const { return plugins_; }
+  // Union of every enabled plugin's `[MITM]` hostname entries, in plugin order.
+  // Entries keep a leading '-' when the module excludes a host. The runtime
+  // uses this list to extend TLS decryption to hosts a module explicitly asks
+  // for; it is derived state and is never written into the proxy config.
+  std::vector<std::string> MitmHostnames() const;
   const std::string& support_root() const { return root_; }
 
  private:

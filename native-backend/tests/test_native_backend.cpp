@@ -255,6 +255,56 @@ void TestRuleIdBackfill() {
   std::filesystem::remove_all(root, code);
 }
 
+// Module `[MITM]` host names are derived, per-host opt-ins for TLS decryption:
+// they extend the persisted whitelist but never bypass the blacklist, and they
+// are reported (not persisted) by get_ssl_proxying_list.
+void TestModuleMitmPolicy() {
+  auto config = Parse(R"({"whitelist":{"enabled":true,"list":["*.ok.test"]},
+      "blacklist":{"enabled":true,"list":["blocked.ok.test"]}})");
+  const std::vector<std::string> module = {"*.module.test",
+                                           "-skip.module.test",
+                                           "api.module.test"};
+  Check(runtime::DecryptHostAllowed(config, module, "a.ok.test"),
+        "whitelisted host is decrypted");
+  Check(!runtime::DecryptHostAllowed(config, module, "blocked.ok.test"),
+        "blacklisted host is never decrypted");
+  Check(runtime::DecryptHostAllowed(config, module, "x.module.test"),
+        "module [MITM] host is decrypted despite the whitelist");
+  Check(!runtime::DecryptHostAllowed(config, module, "skip.module.test"),
+        "module exclusion removes the module opt-in");
+  Check(!runtime::DecryptHostAllowed(config, module, "other.test"),
+        "unknown host stays excluded by the whitelist");
+  auto open = Parse(R"({"whitelist":{"enabled":false,"list":[]}})");
+  Check(runtime::DecryptHostAllowed(open, {}, "any.test"),
+        "a disabled whitelist keeps decrypting every host");
+
+  const std::string root =
+      (std::filesystem::temp_directory_path() /
+       ("aquascope-surge-mitm-" + std::to_string(runtime::NowMs()))).string();
+  std::filesystem::create_directories(root + "/.aquascope");
+  storage::AtomicWriteFile(
+      root + "/request_plugin.json",
+      R"({"enabled":true,"list":[{"id":"plg_0123456789abcdef0123456789abcdef","name":"Mitm","module":"[MITM]\nhostname = %APPEND% *.module.test, api.module.test, -skip.module.test\n[General]\nignored = yes\n"}]})",
+      false);
+  {
+    runtime::NativeBackend app(root);
+    auto result = app.CallMcp("get_ssl_proxying_list", "{}");
+    auto listed = Parse(result.result_json);
+    const auto* hosts = listed.Find("moduleMitmHostnames");
+    Check(hosts != nullptr && hosts->array.size() == 3 &&
+              hosts->array[0].AsString("") == "*.module.test" &&
+              hosts->array[2].AsString("") == "-skip.module.test" &&
+              Number(listed, "moduleMitmCount") == 3,
+          "get_ssl_proxying_list reports the derived module MITM hostnames");
+    std::string text;
+    storage::ReadFileBytes(root + "/.aquascope/config.cnf", &text);
+    Check(text.find("module.test") == std::string::npos,
+          "module MITM hosts are never written into config.cnf");
+  }
+  std::error_code code;
+  std::filesystem::remove_all(root, code);
+}
+
 }  // namespace
 int main(int argc, char** argv) {
   if (argc >= 2 && std::string(argv[1]) == "--snapshot-bench") {
@@ -999,6 +1049,7 @@ int main(int argc, char** argv) {
   }
   TestPlatformListenerLifecycle(&failures);
   TestRuleIdBackfill();
+  TestModuleMitmPolicy();
   const auto crash_root = root + "-crash";
 #ifdef _WIN32
   const char* child_args[] = {argv[0], "--crash-root", crash_root.c_str(),

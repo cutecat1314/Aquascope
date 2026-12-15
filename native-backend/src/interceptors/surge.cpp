@@ -493,6 +493,36 @@ std::string ReasonForStatus(int status) {
   }
 }
 
+// A script with `requires-body=true` must not run on a request/response whose
+// body was declared but is not actually buffered. Aquascope always buffers the
+// whole message before the hook runs, so this guard only fires on the degraded
+// path (for example a body that was dropped before interception); the flag is
+// therefore an availability check, not a streaming delay.
+bool DeclaresBody(const std::vector<aquascope::http1::Header>& headers) {
+  for (const auto& header : headers) {
+    const std::string name = Lower(header.name);
+    if (name == "transfer-encoding") {
+      if (Lower(Trim(header.value)) != "identity") return true;
+    } else if (name == "content-length") {
+      try {
+        std::size_t used = 0;
+        const long long length = std::stoll(Trim(header.value), &used);
+        if (used == Trim(header.value).size() && length > 0) return true;
+      } catch (...) {
+        // A malformed length is not proof of a body; let the script run.
+      }
+    }
+  }
+  return false;
+}
+
+bool DeclaresResponseBody(const Exchange& exchange) {
+  if (exchange.status == 204 || exchange.status == 304 ||
+      (exchange.status >= 100 && exchange.status < 200))
+    return false;
+  return DeclaresBody(exchange.response_headers);
+}
+
 const char* kSurgePrelude = R"JS(
 var $request = __request.request || __request;
 var $response = __request.response;
@@ -961,10 +991,14 @@ bool ParseSurgeModule(const std::string& text, const std::string& plugin_name,
         if (key == "hostname") {
           for (const std::string& host :
                Split(line.substr(equals + 1), ',')) {
-            const std::string cleaned_host = Trim(host);
-            if (!cleaned_host.empty()) {
-              plugin.mitm_hostnames.push_back(Lower(cleaned_host));
+            std::string cleaned_host = Lower(Trim(host));
+            // Community modules frequently write `%APPEND%`; it is a directive,
+            // not part of the pattern. A leading '-' marks a module exclusion.
+            if (cleaned_host.rfind("%append%", 0) == 0) {
+              cleaned_host = Trim(cleaned_host.substr(8));
             }
+            if (cleaned_host.empty() || cleaned_host == "-") continue;
+            plugin.mitm_hostnames.push_back(cleaned_host);
           }
         }
       }
@@ -1196,6 +1230,18 @@ bool SurgeTable::Load(const json::Value& surge_document,
   return true;
 }
 
+std::vector<std::string> SurgeTable::MitmHostnames() const {
+  std::vector<std::string> out;
+  for (const SurgePlugin& plugin : plugins_) {
+    for (const std::string& host : plugin.mitm_hostnames) {
+      if (host.empty()) continue;
+      if (std::find(out.begin(), out.end(), host) == out.end())
+        out.push_back(host);
+    }
+  }
+  return out;
+}
+
 SurgeMatch SurgeTable::Find(
     const std::string& url,
     const std::vector<aquascope::http1::Header>& headers) const {
@@ -1316,6 +1362,12 @@ bool SurgeInterceptor::RunPluginRequest(Exchange* exchange,
           script.source.empty()) {
         continue;
       }
+      if (script.requires_body && exchange->request_body.empty() &&
+          DeclaresBody(exchange->request_headers)) {
+        exchange->trace.push_back("surge-plugin:requires-body-skip:" +
+                                  plugin.name);
+        continue;
+      }
       std::string output;
       if (!RunSurgeScript(table_, script, *exchange, false, fetch_,
                           request_fetch_, &output)) {
@@ -1416,6 +1468,12 @@ bool SurgeInterceptor::RunPluginResponse(Exchange* exchange,
       if (!script.response || !script.pattern ||
           !std::regex_search(exchange->url, *script.pattern) ||
           script.source.empty()) {
+        continue;
+      }
+      if (script.requires_body && exchange->response_body.empty() &&
+          DeclaresResponseBody(*exchange)) {
+        exchange->trace.push_back("surge-plugin:requires-body-skip:" +
+                                  plugin.name);
         continue;
       }
       std::string output;

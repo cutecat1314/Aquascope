@@ -65,6 +65,10 @@ bool Matches(const json::Value& rule, const std::string& url) {
 
 RuleEngine::RuleEngine(std::string root, InterceptorChain* chain)
     : root_(std::move(root)), chain_(chain) {}
+std::vector<std::string> RuleEngine::SurgeMitmHostnames() const {
+  std::lock_guard<std::mutex> guard(mitm_mutex_);
+  return surge_mitm_hostnames_;
+}
 bool RuleEngine::Apply(const json::Value& docs, uint64_t version,
                        std::string* error) {
   if (!docs.IsObject() || !chain_) {
@@ -108,6 +112,12 @@ bool RuleEngine::Apply(const json::Value& docs, uint64_t version,
       !SurgeTable::Load(Document(docs, "surge"), Document(docs, "plugin"),
                         root_, &surge, error))
     return false;
+  {
+    // The table is about to be moved into the interceptor; keep the derived
+    // MITM host list so the TLS layer can honour module `[MITM]` sections.
+    std::lock_guard<std::mutex> guard(mitm_mutex_);
+    surge_mitm_hostnames_ = surge.MitmHostnames();
+  }
   auto env = environment::ParseConfig(Document(docs, "environment"));
   auto map_script = [root = root_, fetch = fetch_](
                         const std::string& source, const std::string& request,

@@ -60,7 +60,7 @@
 | `[Map Local]` | 支持 | `<regex> <relative-path> [status=…]`；路径必须是 SupportRoot 内的相对路径（拒绝绝对路径、盘符、`..`、反斜杠）；文件缺失返回 404 + `map_local_file_missing`；Content-Type 由扩展名推断 |
 | `[Header Rewrite]` | 支持 | `<regex> http-request\|http-response (set-header\|add-header\|del-header) <name> [value...]`；请求侧在 `kOnRequest`、响应侧在 `kOnResponse` 应用 |
 | `[Script]` | 支持 | `http-request\|http-response <regex> script-path=…[, argument=…][, requires-body=true]`；脚本源码先取插件 `files` 内嵌的同名文件，再取 SupportRoot 下的相对路径 |
-| `[MITM]` | 仅记录 | `hostname = a,b` 被解析进 `SurgePlugin::mitm_hostnames`，**不会**据此发起或放行 MITM 解密 |
+| `[MITM]` | 支持（接入解密白名单） | `hostname = a,b` 解析进 `SurgePlugin::mitm_hostnames`（去掉 `%APPEND%`，保留 `-host` 排除项），并在 `RuleEngine::Apply` 后按启用插件取并集交给 TLS 层：见 §4.1 |
 | `[General]`、`[Host]`、`[Body Rewrite]`、`[Panel]` 等 | 忽略 | 明确不执行，不猜测语义；加载不会因为出现这些章节而失败 |
 
 上限：规则 4096 条、插件 64 个、单模块 512 KiB、插件内嵌文件合计 1 MiB、正则 4096 字符。任一条目格式非法会让**整份文档**校验失败（与既有规则一致），因此一次坏导入会阻止引擎应用新配置。
@@ -83,7 +83,15 @@
 - 请求侧脚本：`{method, url, headers, body}` 就地改写；若返回 `{response:{status,headers,body}}` 则生成合成响应并短路。
 - 响应侧脚本：`{status|statusCode, headers, body}` 改写响应。
 - 脚本超时/异常/输出非 JSON 时该脚本被跳过（trace 不写），请求继续走其余拦截器。
-- `requires-body` 会被解析保存，但**当前不改变执行时机**：请求脚本总是拿到当前已缓冲的 body（可能为空）。
+- `requires-body=true` 是**可用性守卫**：当请求/响应声明了正文（`Content-Length > 0` 或非 identity 的 `Transfer-Encoding`，且响应状态不是 1xx/204/304）但实际缓冲为空时，脚本被跳过并向 trace 写 `surge-plugin:requires-body-skip:<plugin>`，避免脚本基于空正文做错误决策。Aquascope 在 hook 之前总是先读完整个正文，所以正常流量下该标记不会延迟执行，也不会改变脚本拿到的 body。
+
+### 4.1 `[MITM]` 与 TLS 解密
+
+- 启用插件的 `[MITM] hostname` 取并集（`SurgeTable::MitmHostnames()`，去重、保持插件与条目顺序），由 `RuleEngine` 保存最近一次成功 Apply 的快照，`NativeBackend::ConfigureProtocol` 把它交给 `DecryptHostAllowed()`。
+- 决策顺序：**黑名单始终优先**（命中即不解密）；未启用白名单时全部解密；启用白名单时只解密白名单命中项；白名单未命中时，模块的正向主机名可把该主机加入解密（每插件显式声明），模块的 `-host` 排除项只撤销模块自己的加入，不撤销用户白名单。
+- 主机名匹配复用应用通配符语义（`*.example.com` 等）。SSL 总开关 `enableSsl` 仍然是前置条件：关闭时不会因为模块声明而解密。
+- 该列表是**派生状态**：不写入 `config.cnf`、不进入规则事务、不改变 `expected_revision`；插件禁用/删除后，下一次规则提交或重启即失效。
+- 可见性：MCP `get_ssl_proxying_list` 在原有持久化配置上追加 `moduleMitmHostnames`（并集）与 `moduleMitmCount`，客户端可据此核对模块实际生效的解密主机。
 
 脚本沙箱：`File` 只允许 SupportRoot 下的相对路径，并拒绝 `ca.key`、`ca.pem`、`ui_config.json`、`mcp-audit.jsonl`、`client_certificates/`、`.aquascope/`、`.native-transactions/`、`.native-ownership`，本轮新增拒绝 `bodies/` 与 `history/`——社区模块不能枚举用户抓包正文与归档。`surge_store.json` 本身不在拒绝列表内（`$persistentStore` 需要它）。
 
@@ -114,8 +122,8 @@
 ## 7. 已知边界（不得当成已实现）
 
 1. `PROXY` 与命名代理组只放行，不选择上游/节点，也不参与分流统计。
-2. `[MITM]` 主机名只记录，不启用解密；需要解密的模块不会自动工作。
-3. `requires-body` 只记录，不控制脚本执行时机。
+2. `[MITM]` 只扩展**解密主机范围**；模块脚本不会因此获得新的运行时能力，客户端仍必须信任本机 CA 才能完成解密。模块不能借 `[MITM]` 绕过用户黑名单或 `enableSsl` 总开关。
+3. `requires-body` 只是"正文缺失则跳过"的守卫；Aquascope 没有流式/按需正文通道，无法实现 Surge 的"头部先到、正文后到"时序。
 4. `[Map Local]` 只能读取磁盘上已存在的文件；插件 `files` 内嵌文件不会落盘，因此模块自带的本地映射文件不会自动可用。
 5. `[URL Rewrite]` 使用 `std::regex` 的捕获展开，命名捕获组、`%` 解码等 Surge 扩展未实现。
 6. 任何一条规则/模块格式错误都会使整份文档校验失败，进而阻止 `RuleEngine::Apply`——与既有规则一致，但对"导入社区模块"是硬失败而非跳过坏条目。
@@ -128,7 +136,8 @@
 
 - `python tool/contract_extract.py --check`、`python tool/storage_inventory.py --check`：退出 0，计数 23/44/13/51，存储路径 24。
 - `tool/ci_native.ps1 -HostOnly`：退出 0；阶段 contracts / native-host / arkts-node / material-policy / api26-config / shadow-and-entry / audit 全部通过；`CI_TOTAL 44.28 s`。
-- CTest：**66/66 通过**，其中新增 `SURGE.rules`（规则解析、匹配、拒绝短路、插件模块解析、插件运行时的 URL Rewrite/Map Local/Header Rewrite/脚本/`$httpClient`/`$persistentStore`、`srg`/`plg` id、6 个 MCP 工具）。
+- CTest：**66/66 通过**，其中 `SURGE.rules` 覆盖规则解析、匹配、拒绝短路、插件模块解析、插件运行时的 URL Rewrite/Map Local/Header Rewrite/脚本/`$httpClient`/`$persistentStore`、`requires-body` 守卫（有/无正文两态）、`[MITM]` 并集与 `%APPEND%`/`-host` 归一化、`srg`/`plg` id、6 个 MCP 工具；`PRODUCTION.integration` 覆盖 `DecryptHostAllowed()` 的白名单/黑名单/模块加入/模块排除四种组合，以及 `get_ssl_proxying_list` 的 `moduleMitmHostnames`/`moduleMitmCount` 与"不写入 config.cnf"。
+- 变异验证：把 `requires-body` 守卫改成恒假后 `SURGE.rules` 失败；把 `[MITM]` 排除循环清空后 `PRODUCTION.integration` 失败；均已还原。
 - Node ArkTS 替代测试：**216/216 通过**，含新增 `surge rules and plugins expose structured native forms`；`NativeUiCatalog` 44 项断言同步。
 - 功能审计：`blocking: 0`、`contract_mismatch: 0`、`stale: 0`、`integration_errors: 0`、`unverified: 11`（设备项，未手改）。
 - Debug 与 Release HAP 均构建成功并通过包内容检查（`build/native-delivery/Debug|Release/entry-default-signed.hap`）。

@@ -1533,3 +1533,49 @@ Surge 模块脚本与既有脚本规则共用 SupportRoot 沙箱，`File` 只拒
 4. **`[MITM]` 未接线**：主机名只记录，不触发解密；`PROXY`/命名组只放行不选节点。
 5. **`$persistentStore` 的 `surge_store.json`** 是脚本数据，不在 24 条存储路径与事务内；外部改写不被感知（已写入边界）。
 6. **多实例/跨进程**：仍受既有写租约限制，未做双进程实验。
+
+---
+
+# R13 接线记录：`requires-body` 与 `[MITM]`（2026-12-15）
+
+R12 把两项标为"只记录、不生效"。本轮把两者接进真实链路，仍然**不新增契约计数**（23/44/13/51、24 路径、118 错误码不变），不新增存储文件，不改写入配置。
+
+## 1. `[MITM]` → TLS 解密
+
+- **解析**：`ParseSurgeModule` 现在去掉 `%APPEND%` 前缀、保留 `-host` 排除项、丢弃空项；`SurgeTable::MitmHostnames()` 对启用插件取并集并去重（保持顺序）。
+- **快照**：`RuleEngine::Apply` 成功后保存该并集（带互斥量），`SurgeMitmHostnames()` 按值返回；插件增删、禁用或改模块后，下一次规则提交/重启即重算。
+- **决策**：新增 `runtime::DecryptHostAllowed(config, module_hostnames, host)`，`ConfigureProtocol` 用它替代原来的白名单/黑名单内联逻辑。顺序是：黑名单命中 → 否；未启用白名单 → 是；白名单命中 → 是；否则模块正向项命中 → 是（模块 `-项` 命中 → 否，只撤销模块自己的加入）。`enableSsl` 仍是总开关。
+- **可见性**：`get_ssl_proxying_list` 在持久化配置上追加 `moduleMitmHostnames` 与 `moduleMitmCount`，说明哪些主机因模块而进入解密范围。
+- **不落盘**：模块主机名不写 `config.cnf`、不进规则事务、不推进 `expected_revision`；测试直接断言配置文件中不含这些主机名。
+
+安全取舍：模块声明会扩大解密范围，这是 Surge 模块的预期语义，但**不能**覆盖用户显式黑名单或关闭 SSL 总开关；要让用户可核对，列表通过 MCP 暴露。UI 不在本轮改动范围，`hosts` 页面仍只显示用户自己的白/黑名单。
+
+## 2. `requires-body` → 可用性守卫
+
+Aquascope 在 `kOnRequest`/`kOnResponse` 之前总是读完整个正文（`protocol.cpp` 先 `Body(...)` 再 `chain->Run`），所以无法复刻 Surge 的"头部先到、正文后到"时序。本轮把它接成**语义守卫**：当消息声明了正文（`Content-Length > 0` 或非 identity `Transfer-Encoding`；响应排除 1xx/204/304）而交换体为空时，跳过该脚本并写 trace `surge-plugin:requires-body-skip:<plugin>`；正文存在时行为不变。这样标记不再是无效果字段，也不会对正常流量制造伪延迟。
+
+已知不对称（已写入文档）：没有正文的 GET 请求即使 `requires-body=true` 也照常运行脚本——守卫只防"声明了却没有正文"。
+
+## 3. 测试与变异
+
+- `native-backend/tests/test_surge.cpp`
+  - `[MITM]`：`%APPEND%` 归一化、`-skip.test` 保留、跨条目去重与顺序。
+  - `requires-body`：请求有声明无正文 → 跳过 + trace；有正文 → 执行；响应侧同样两态。
+- `native-backend/tests/test_native_backend.cpp`
+  - `TestModuleMitmPolicy()`：白名单命中、黑名单优先、模块加入、模块排除、白名单关闭时全解；并用真实 `NativeBackend` + `request_plugin.json` 断言 `get_ssl_proxying_list` 的并集/计数，以及 `config.cnf` 未写入模块主机。
+- 变异（逐个注入后运行、再还原）：
+  - `requires-body` 守卫改恒假 → `SURGE.rules` 失败（`requires-body script is skipped...`）。
+  - 清空 `[MITM]` 排除循环 → `PRODUCTION.integration` 失败（`module exclusion removes the module opt-in`）。
+
+## 4. 验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| 契约/存储 | `contract_extract.py --check`、`storage_inventory.py --check` 退出 0；仅 `contracts/writers.md` 因 `native_backend.cpp` 行号变化重新生成（2 行） |
+| CTest | **66/66**（含新增断言与 `TestModuleMitmPolicy`） |
+| `ci_native.ps1 -HostOnly` | **退出 0**，`CI_TOTAL 44.92s`；Node **216/216**；审计 `blocking:0`、`contract_mismatch:0`、`stale:0`、`integration_errors:0`、`unverified:11` |
+| Debug/Release HAP | 均退出 0，包内容检查通过（`build/native-delivery/Debug|Release/entry-default-signed.hap`） |
+
+## 5. 边界
+
+未新增 MCP 工具/存储路径/错误码；未改 `[MITM]` 之外的拦截器语义；未做设备侧 MITM 验证（无设备），因此"设备上确实能解密模块声明的主机"仍属未验证。UI 不展示派生主机名，客户端需通过 `get_ssl_proxying_list` 查看。

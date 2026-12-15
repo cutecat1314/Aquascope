@@ -1,6 +1,9 @@
 #ifndef AQUASCOPE_RUNTIME_RULE_ENGINE_H
 #define AQUASCOPE_RUNTIME_RULE_ENGINE_H
 #include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
 
 #include "../interceptors/breakpoint.h"
 #include "../interceptors/chain.h"
@@ -20,6 +23,10 @@ class RuleEngine {
   void SetReport(std::function<void(const std::string&)> report) {
     report_ = std::move(report);
   }
+  // Union of the enabled Surge plugins' `[MITM]` hostnames for the last applied
+  // snapshot. Returned by value: the rule writer can replace it while an MCP
+  // reader asks for the effective list.
+  std::vector<std::string> SurgeMitmHostnames() const;
 
  private:
   script::FetchHandler fetch_;
@@ -28,6 +35,8 @@ class RuleEngine {
   interceptors::InterceptorChain* chain_;
   interceptors::BreakpointQueue pauses_{200, 64u * 1024u * 1024u, 60000};
   std::function<void(const std::string&)> report_;
+  mutable std::mutex mitm_mutex_;
+  std::vector<std::string> surge_mitm_hostnames_;
 };
 }  // namespace aquascope::runtime
 #endif

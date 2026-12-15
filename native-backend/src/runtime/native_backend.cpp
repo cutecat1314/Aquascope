@@ -353,7 +353,18 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
       result.result_json = json::Serialize(status);
       return result;
     } else if (name == "get_ssl_proxying_list") {
-      result.result_json = json::Serialize(config_);
+      // Report the persisted host filter plus the derived Surge `[MITM]`
+      // hostnames, so a client can see hosts that modules opt into decryption
+      // without those names being written into config.cnf.
+      auto list = config_;
+      const auto module_hosts = engine_.SurgeMitmHostnames();
+      auto hostnames = json::Value::Array();
+      for (const auto& host : module_hosts)
+        hostnames.Push(json::Value::String(host));
+      list.Set("moduleMitmHostnames", std::move(hostnames));
+      list.Set("moduleMitmCount",
+               json::Value::Integer(static_cast<int64_t>(module_hosts.size())));
+      result.result_json = json::Serialize(list);
       return result;
     } else {
       result.ok = false;
@@ -403,6 +414,43 @@ bool NativeBackend::EnsureRuleIds() {
   }
   return changed;
 }
+bool DecryptHostAllowed(const json::Value& config,
+                        const std::vector<std::string>& module_hostnames,
+                        const std::string& host) {
+  const json::Value* whitelist = config.Find("whitelist");
+  const bool whitelist_on =
+      whitelist != nullptr && Boolean(*whitelist, "enabled");
+  bool whitelisted = false;
+  if (whitelist != nullptr) {
+    for (const auto& item : Items(*whitelist)) {
+      whitelisted =
+          whitelisted || common::MatchHost(item.AsString(""), host).matched;
+    }
+  }
+  const json::Value* blacklist = config.Find("blacklist");
+  if (blacklist != nullptr && Boolean(*blacklist, "enabled")) {
+    for (const auto& item : Items(*blacklist)) {
+      if (common::MatchHost(item.AsString(""), host).matched) return false;
+    }
+  }
+  if (!whitelist_on || whitelisted) return true;
+  // An enabled whitelist would exclude this host. A module can opt it in, but
+  // its own '-' entries still remove that opt-in.
+  for (const auto& pattern : module_hostnames) {
+    if (pattern.size() > 1 && pattern.front() == '-' &&
+        common::MatchHost(pattern.substr(1), host).matched) {
+      return false;
+    }
+  }
+  for (const auto& pattern : module_hostnames) {
+    if (!pattern.empty() && pattern.front() != '-' &&
+        common::MatchHost(pattern, host).matched) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void NativeBackend::ConfigureProtocol() {
   ProtocolOptions options;
   options.authority = &authority_;
@@ -441,19 +489,11 @@ void NativeBackend::ConfigureProtocol() {
       else if (!Text(item, "host").empty())
         options.client_certificates->Add(Text(item, "host"),
                                          imported.certificate);
-    }
+  }
   auto config = config_;
-  options.decrypt_host = [config](const std::string& host) {
-    for (const auto& name : {"whitelist", "blacklist"}) {
-      const auto* list = config.Find(name);
-      if (!list || !Boolean(*list, "enabled")) continue;
-      bool match = false;
-      for (const auto& item : Items(*list))
-        match = match || common::MatchHost(item.AsString(""), host).matched;
-      if (std::string(name) == "whitelist" && !match) return false;
-      if (std::string(name) == "blacklist" && match) return false;
-    }
-    return true;
+  auto module_hostnames = engine_.SurgeMitmHostnames();
+  options.decrypt_host = [config, module_hostnames](const std::string& host) {
+    return DecryptHostAllowed(config, module_hostnames, host);
   };
   options.tls_fallback = [this](const std::string& host,
                                 const std::string& reason) {
