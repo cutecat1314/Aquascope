@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace aquascope::script {
@@ -21,6 +22,17 @@ struct FetchResponse {
 
 using FetchHandler = std::function<FetchResponse(
     const std::string& url, const CancelCheck& cancelled,
+    uint32_t remaining_ms, std::string* error)>;
+
+struct FetchRequest {
+  std::string method = "GET";
+  std::string url;
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::string body;
+};
+
+using RequestFetchHandler = std::function<FetchResponse(
+    const FetchRequest& request, const CancelCheck& cancelled,
     uint32_t remaining_ms, std::string* error)>;
 
 struct ScriptLimits {
@@ -47,12 +59,16 @@ class ScriptHost {
                    const CancelCheck& cancelled = {});
 
   void SetFetchHandler(FetchHandler fetch) { fetch_ = std::move(fetch); }
+  void SetRequestFetchHandler(RequestFetchHandler fetch) {
+    request_fetch_ = std::move(fetch);
+  }
   const std::string& sandbox_root() const { return sandbox_root_; }
 
  private:
   std::string sandbox_root_;
   ScriptLimits limits_;
   FetchHandler fetch_;
+  RequestFetchHandler request_fetch_;
 };
 
 }  // namespace aquascope::script

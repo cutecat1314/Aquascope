@@ -2687,6 +2687,38 @@
     {
       "name": "native_error_runtime_closed",
       "value": "The capture service is shutting down. Reopen the app and try again"
+    },
+    {
+      "name": "native_feature_surge",
+      "value": "Surge rules"
+    },
+    {
+      "name": "native_feature_surge_hint",
+      "value": "Match traffic by domain, IP, regex or port with Surge-style policies"
+    },
+    {
+      "name": "native_feature_plugin",
+      "value": "Plugins"
+    },
+    {
+      "name": "native_feature_plugin_hint",
+      "value": "Import Surge modules for rules, rewrites, map local, headers and scripts"
+    },
+    {
+      "name": "native_fields_policy",
+      "value": "策略"
+    },
+    {
+      "name": "native_fields_module",
+      "value": "模块"
+    },
+    {
+      "name": "native_fields_description",
+      "value": "描述"
+    },
+    {
+      "name": "native_fields_files",
+      "value": "文件"
     }
   ]
 }

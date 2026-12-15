@@ -192,6 +192,42 @@
       }
     },
     {
+      "logical": "request_surge",
+      "root": "SupportRoot",
+      "relative": "request_surge.json",
+      "format": "json",
+      "readers": [
+        "SurgeTable"
+      ],
+      "writers": [
+        "NativeBackend.CommitDocuments"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 27
+      }
+    },
+    {
+      "logical": "request_plugin",
+      "root": "SupportRoot",
+      "relative": "request_plugin.json",
+      "format": "json",
+      "readers": [
+        "SurgeTable"
+      ],
+      "writers": [
+        "NativeBackend.CommitDocuments"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 28
+      }
+    },
+    {
       "logical": "network_condition",
       "root": "SupportRoot",
       "relative": "network_condition.json",
@@ -206,7 +242,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 27
+        "line": 29
       }
     },
     {
@@ -224,7 +260,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 28
+        "line": 30
       }
     },
     {
@@ -242,7 +278,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 29
+        "line": 31
       }
     },
     {
@@ -260,7 +296,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 30
+        "line": 32
       }
     },
     {
@@ -279,7 +315,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 31
+        "line": 33
       }
     },
     {
@@ -297,7 +333,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 32
+        "line": 34
       }
     },
     {
@@ -317,7 +353,7 @@
       "basename_fallback": true,
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 33
+        "line": 35
       }
     },
     {
@@ -337,7 +373,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 34
+        "line": 36
       }
     },
     {
@@ -355,7 +391,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 35
+        "line": 37
       }
     },
     {
@@ -374,7 +410,7 @@
       "desktop_root": "ProxyConfigRoot",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 36
+        "line": 38
       }
     },
     {
@@ -393,7 +429,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 37
+        "line": 39
       }
     },
     {
@@ -412,7 +448,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 38
+        "line": 40
       }
     }
   ]

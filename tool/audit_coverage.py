@@ -15,15 +15,16 @@ SPEC = REPO / ".codeartsdoer/specs/ohos_native_backend"
 
 CONTRACT_COUNTS = {
     "ui_methods": (REPO / "contracts/ui-methods.json", "methods", 23),
-    "features": (REPO / "contracts/feature-actions.json", "features", 42),
+    "features": (REPO / "contracts/feature-actions.json", "features", 44),
     "operations": (REPO / "contracts/tool-operations.json", "operations", 13),
-    "mcp_tools": (REPO / "contracts/mcp-surface.json", "tools", 45),
-    "storage": (REPO / "contracts/storage-paths.json", "entries", 22),
-    "rule_kinds": (REPO / "contracts/rule-schema.json", "documents", 8),
+    "mcp_tools": (REPO / "contracts/mcp-surface.json", "tools", 51),
+    "storage": (REPO / "contracts/storage-paths.json", "entries", 24),
+    "rule_kinds": (REPO / "contracts/rule-schema.json", "documents", 10),
 }
 RULE_FILES = {"request_rewrite.json", "request_map.json", "script.json",
               "request_block.json", "request_breakpoint.json", "request_crypto.json",
-              "hosts.json", "environments.json"}
+              "hosts.json", "environments.json", "request_surge.json",
+              "request_plugin.json"}
 
 PORT_TOKENS = ()
 

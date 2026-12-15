@@ -21,6 +21,7 @@ namespace {
 struct HostState {
   std::string root;
   FetchHandler fetch;
+  RequestFetchHandler request_fetch;
   std::vector<std::string> logs;
   std::chrono::steady_clock::time_point deadline;
   CancelCheck cancelled;
@@ -55,10 +56,13 @@ bool ResolvePath(HostState* state, const std::string& path, std::string* out) {
   // Rules may execute on captured traffic. Never let a script read or modify
   // the runtime's own credentials/configuration through the convenience File
   // API, even though those files are under the support root.
+  // Captured bodies and history archives are user traffic, not rule inputs:
+  // a community Surge module must not be able to enumerate them behind the
+  // user's back, so both stores are denied as well.
   static const char* kDeniedPrefixes[] = {
       "ca.key", "ca.pem", "ui_config.json", "mcp-audit.jsonl",
       "client_certificates/", ".aquascope/", ".native-transactions/",
-      ".native-ownership"};
+      ".native-ownership", "bodies/", "history/"};
   for (const char* denied : kDeniedPrefixes) {
     const std::string prefix(denied);
     if (lowered == prefix ||
@@ -202,10 +206,53 @@ JSValue Fetch(JSContext* context, JSValueConst this_val, int argc,
     return JS_ThrowTypeError(context, "fetch requires a url");
   }
   HostState* state = State(context);
-  if (!state->fetch) {
+  FetchRequest request;
+  request.url = ToString(context, argv[0]);
+  if (argc > 1 && JS_IsObject(argv[1])) {
+    JSValue method = JS_GetPropertyStr(context, argv[1], "method");
+    if (JS_IsString(method)) {
+      const std::string text = ToString(context, method);
+      if (!text.empty()) {
+        request.method = text;
+        for (char& ch : request.method) {
+          ch = static_cast<char>(
+              std::toupper(static_cast<unsigned char>(ch)));
+        }
+      }
+    }
+    JS_FreeValue(context, method);
+    JSValue headers = JS_GetPropertyStr(context, argv[1], "headers");
+    if (JS_IsObject(headers)) {
+      JSPropertyEnum* properties = nullptr;
+      uint32_t count = 0;
+      if (JS_GetOwnPropertyNames(context, &properties, &count, headers,
+                                 JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+        for (uint32_t index = 0; index < count; ++index) {
+          JSValue value = JS_GetProperty(context, headers,
+                                         properties[index].atom);
+          if (JS_IsString(value)) {
+            const char* name = JS_AtomToCString(context, properties[index].atom);
+            if (name != nullptr) {
+              request.headers.emplace_back(name, ToString(context, value));
+              JS_FreeCString(context, name);
+            }
+          }
+          JS_FreeValue(context, value);
+        }
+        for (uint32_t index = 0; index < count; ++index) {
+          JS_FreeAtom(context, properties[index].atom);
+        }
+        js_free(context, properties);
+      }
+    }
+    JS_FreeValue(context, headers);
+    JSValue body = JS_GetPropertyStr(context, argv[1], "body");
+    if (JS_IsString(body)) request.body = ToString(context, body);
+    JS_FreeValue(context, body);
+  }
+  if (!state->request_fetch && !state->fetch) {
     return JS_ThrowInternalError(context, "fetch_unavailable");
   }
-  const std::string url = ToString(context, argv[0]);
   if (state->cancelled && state->cancelled()) {
     return JS_ThrowInternalError(context, "cancelled");
   }
@@ -219,8 +266,14 @@ JSValue Fetch(JSContext* context, JSValueConst this_val, int argc,
     return JS_ThrowInternalError(context, "script_timeout");
   }
   try {
-    response = state->fetch(url, state->cancelled,
-                            static_cast<uint32_t>(remaining), &fetch_error);
+    if (state->request_fetch) {
+      response = state->request_fetch(request, state->cancelled,
+                                      static_cast<uint32_t>(remaining),
+                                      &fetch_error);
+    } else {
+      response = state->fetch(request.url, state->cancelled,
+                              static_cast<uint32_t>(remaining), &fetch_error);
+    }
   } catch (const std::exception& error) {
     // QuickJS is C. An exception must not propagate through JS_Call back into
     // the rule engine; convert it into a script-visible stable message.
@@ -314,7 +367,6 @@ ScriptHost::ScriptHost(std::string sandbox_root, ScriptLimits limits,
     : sandbox_root_(std::move(sandbox_root)),
       limits_(limits),
       fetch_(std::move(fetch)) {}
-
 ScriptResult ScriptHost::Run(const std::string& source,
                              const std::string& request_json,
                              const CancelCheck& cancelled) {
@@ -336,6 +388,7 @@ ScriptResult ScriptHost::Run(const std::string& source,
   HostState state;
   state.root = sandbox_root_;
   state.fetch = fetch_;
+  state.request_fetch = request_fetch_;
   state.deadline = std::chrono::steady_clock::now() +
                    std::chrono::milliseconds(limits_.timeout_ms);
   state.cancelled = cancelled;
@@ -396,6 +449,20 @@ ScriptResult ScriptHost::Run(const std::string& source,
       break;
     }
     ++jobs;
+  }
+
+  // Surge-style scripts report their result through $done(), which stores the
+  // JSON payload in __scriptResult. It must win over the legacy completion
+  // value, and is read after pending jobs so async callbacks can call $done.
+  if (!eval_exception) {
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue script_result = JS_GetPropertyStr(context, global, "__scriptResult");
+    if (JS_IsString(script_result)) {
+      const std::string text = ToString(context, script_result);
+      if (!text.empty()) result.output = text;
+    }
+    JS_FreeValue(context, script_result);
+    JS_FreeValue(context, global);
   }
 
   result.logs = state.logs;

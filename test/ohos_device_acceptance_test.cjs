@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 // Exercises the device acceptance entry point without a phone: a stub hdc and a
 // local fake MCP/proxy server model the authorized-device contract. This proves
 // selection, redaction, exit codes and that cleanup runs even when a check
@@ -64,8 +64,8 @@ function mcpServer(state) {
           .end(rpc(body.id, result));
       };
       if (body.method === 'tools/list') {
-        const tools = Array.from({ length: 45 }, (_, index) => ({
-          name: 'tool_' + index, confirmationRequired: index < 12,
+        const tools = Array.from({ length: 51 }, (_, index) => ({
+          name: 'tool_' + index, confirmationRequired: index < 14,
         }));
         reply({ tools });
         return;
@@ -207,8 +207,8 @@ test('automated MCP boundary checks pass against the documented contract', () =>
     assert.ok(checks.includes('raw_body_default_denied'));
     assert.ok(checks.includes('audit_contains_no_token'));
     const tools = row.observations.find((item) => item.check === 'tools_list');
-    assert.equal(tools.tools, 45);
-    assert.equal(tools.confirmationRequired, 12);
+    assert.equal(tools.tools, 51);
+    assert.equal(tools.confirmationRequired, 14);
     assert.equal(row.cleanup.ok, true);
   }));
 
@@ -227,4 +227,3 @@ test('map-local rule is removed even when the response assertion fails', () => w
     assert.equal(cleanup.enabledRestored, true);
     assert.equal(row.cleanup.forwards.ok, true);
   }));
-

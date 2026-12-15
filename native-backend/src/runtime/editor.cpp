@@ -122,7 +122,8 @@ constexpr std::size_t kMediaMaxBytes = 64u * 1024u * 1024u;
 // forms keep their own stable keys (host pattern, environment id).
 bool HasRuleIdentity(const std::string& kind) {
   return kind == "block" || kind == "breakpoint" || kind == "map" ||
-         kind == "rewrite" || kind == "script";
+         kind == "rewrite" || kind == "script" || kind == "surge" ||
+         kind == "plugin";
 }
 // The editor is a rule writer too: a save keeps the id the editor opened, and
 // create/import mint a fresh one when the value is missing or duplicated.
@@ -286,6 +287,9 @@ std::string NativeBackend::Editor(const std::string& payload) {
           : kind == "environment" ? std::vector<std::string>{"id", "name"}
           : kind == "crypto" ? std::vector<std::string>{"name", "urlPattern"}
           : kind == "script" ? std::vector<std::string>{}
+          : kind == "surge"
+              ? std::vector<std::string>{"type", "value", "policy"}
+          : kind == "plugin" ? std::vector<std::string>{"name", "module"}
                              : std::vector<std::string>{"url"};
       interceptors::RuleCrud crud(doc, "list", required,
                                   [&](const Value& changed) {
@@ -401,9 +405,15 @@ std::string NativeBackend::Editor(const std::string& payload) {
       // keep the positional key the UI already uses.
       const std::string stable = HasRuleIdentity(kind) ? Text(list[i], "id")
                                                        : std::string();
-      Item(&state, stable.empty() ? std::to_string(i) : stable,
-           Text(list[i], "name",
-                Text(list[i], "url", Text(list[i], "host", std::to_string(i)))),
+      std::string title = Text(list[i], "name");
+      if (title.empty()) title = Text(list[i], "url");
+      if (title.empty()) title = Text(list[i], "host");
+      if (title.empty() && kind == "surge") {
+        title = Text(list[i], "type") + "," + Text(list[i], "value");
+      }
+      if (title.empty() && kind == "plugin") title = Text(list[i], "id");
+      if (title.empty()) title = std::to_string(i);
+      Item(&state, stable.empty() ? std::to_string(i) : stable, title,
            Text(list[i], "type"), Boolean(list[i], "enabled", true));
     }
     state.Set("offset", Value::Integer(offset));
@@ -424,6 +434,16 @@ std::string NativeBackend::Editor(const std::string& payload) {
       } else if (kind == "script") {
         edited.Set("urls", Value::Array());
         edited.Set("script", Value::String(mcp_rules_.ScriptTemplate()));
+      } else if (kind == "surge") {
+        edited.Set("name", Value::String(""));
+        edited.Set("type", Value::String("DOMAIN-SUFFIX"));
+        edited.Set("value", Value::String(""));
+        edited.Set("policy", Value::String("DIRECT"));
+      } else if (kind == "plugin") {
+        edited.Set("name", Value::String(""));
+        edited.Set("description", Value::String(""));
+        edited.Set("module", Value::String(""));
+        edited.Set("files", Value::Object());
       } else {
         edited.Set("url", Value::String("*"));
         if (kind == "block") edited.Set("type", Value::String("blockRequest"));

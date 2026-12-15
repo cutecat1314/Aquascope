@@ -48,10 +48,10 @@ class ContractExtractTest(unittest.TestCase):
 
     def test_feature_count_and_routing(self):
         contract = load("feature-actions.json")
-        self.assertEqual(contract["count"], 42)
-        self.assertEqual(len(contract["features"]), 42)
+        self.assertEqual(contract["count"], 44)
+        self.assertEqual(len(contract["features"]), 44)
         names = {item["feature"] for item in contract["features"]}
-        self.assertEqual(len(names), 42)
+        self.assertEqual(len(names), 44)
         json_tree = [item for item in contract["features"] if item["feature"] == "jsonTree"]
         self.assertEqual(len(json_tree), 1)
         self.assertEqual(json_tree[0]["route"], "structure")

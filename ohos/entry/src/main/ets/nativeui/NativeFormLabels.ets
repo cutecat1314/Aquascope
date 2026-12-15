@@ -25,6 +25,10 @@ export class NativeFormLabels {
       case 'path': return $r('app.string.native_fields_path');
       case 'queryParam': return $r('app.string.native_fields_queryParam');
       case 'urlPattern': return $r('app.string.native_fields_urlPattern');
+      case 'policy': return $r('app.string.native_fields_policy');
+      case 'module': return $r('app.string.native_fields_module');
+      case 'description': return $r('app.string.native_fields_description');
+      case 'files': return $r('app.string.native_fields_files');
       case 'field': return $r('app.string.native_fields_field');
       case 'config': return $r('app.string.native_fields_config');
       case 'iv': return $r('app.string.native_fields_iv');

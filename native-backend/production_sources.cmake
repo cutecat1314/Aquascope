@@ -7,6 +7,7 @@ function(aquascope_production_sources output)
     common/environment.cpp common/match.cpp
     interceptors/hosts.cpp interceptors/map.cpp interceptors/rewrite.cpp
     interceptors/block.cpp interceptors/breakpoint.cpp
+    interceptors/surge.cpp
     interceptors/network_condition.cpp interceptors/report.cpp
     runtime/rule_engine.cpp runtime/protocol.cpp runtime/native_backend.cpp runtime/editor.cpp runtime/certificate_editor.cpp runtime/history_editor.cpp
     runtime/app_services.cpp runtime/router.cpp runtime/capture_session.cpp

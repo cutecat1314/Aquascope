@@ -22,6 +22,8 @@ export class NativeUiCatalog {
     new NativeFeatureLink('map', 'rules', $r('app.string.native_feature_map'), $r('app.string.native_feature_map_hint'), 'map 请求映射 Map'),
     new NativeFeatureLink('crypto', 'rules', $r('app.string.native_feature_crypto'), $r('app.string.native_feature_crypto_hint'), 'crypto 加解密规则 Crypto rules'),
     new NativeFeatureLink('scripts', 'rules', $r('app.string.native_feature_scripts'), $r('app.string.native_feature_scripts_hint'), 'scripts 脚本规则 Script rules'),
+    new NativeFeatureLink('surge', 'rules', $r('app.string.native_feature_surge'), $r('app.string.native_feature_surge_hint'), 'surge Surge 规则 Traffic rules'),
+    new NativeFeatureLink('plugin', 'rules', $r('app.string.native_feature_plugin'), $r('app.string.native_feature_plugin_hint'), 'plugin 插件 Plugins'),
     new NativeFeatureLink('hosts', 'rules', $r('app.string.native_feature_hosts'), $r('app.string.native_feature_hosts_hint'), 'hosts Hosts Hosts'),
     new NativeFeatureLink('environment', 'rules', $r('app.string.native_feature_environment'), $r('app.string.native_feature_environment_hint'), 'environment 环境变量 Environment'),
     new NativeFeatureLink('http', 'tools', $r('app.string.native_feature_http'), $r('app.string.native_feature_http_hint'), 'http HTTP 调试 HTTP client'),

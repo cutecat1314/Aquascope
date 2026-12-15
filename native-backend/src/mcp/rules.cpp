@@ -32,7 +32,8 @@ constexpr std::size_t kMaxBatchTargets = 200;
 
 bool IsRuleKind(const std::string& kind) {
   return kind == "block" || kind == "breakpoint" || kind == "map" ||
-         kind == "rewrite" || kind == "script";
+         kind == "rewrite" || kind == "script" || kind == "surge" ||
+         kind == "plugin";
 }
 
 json::Value BatchDetails(std::size_t limit, std::size_t requested) {
@@ -170,12 +171,13 @@ bool ValidateRuleArguments(const std::string& operation,
   if (create || update) {
     for (const char* key : {"url", "name", "method", "body", "type",
                             "target_url", "script", "remote_url",
-                            "remoteUrl"}) {
+                            "remoteUrl", "value", "policy", "description",
+                            "module"}) {
       CheckString(args, key, &valid);
     }
     for (const char* key : {"enabled", "intercept_request",
                             "intercept_response", "interceptRequest",
-                            "interceptResponse"}) {
+                            "interceptResponse", "noResolve", "no_resolve"}) {
       CheckBool(args, key, &valid);
     }
     if (const auto* a = Get(args, "intercept_request")) {
@@ -251,6 +253,17 @@ bool ValidateRuleArguments(const std::string& operation,
           type->string_value != "responseUpdate" &&
           type->string_value != "redirect"))) {
       valid = false;
+    }
+  }
+  if (kind == "plugin" && (create || update)) {
+    if (const auto* files = Get(args, "files")) {
+      if (!files->IsObject()) {
+        valid = false;
+      } else {
+        for (const auto& entry : files->object) {
+          if (!entry.second.IsString()) valid = false;
+        }
+      }
     }
   }
   return valid;
@@ -471,6 +484,34 @@ json::Value MakeItem(const std::string& kind, const json::Value& args) {
     item.Set("remoteUrl", json::Value::String(RemoteUrl(args)));
     item.Set("enabled", json::Value::Bool(Boolean(args, "enabled", true)));
   }
+  if (kind == "surge") {
+    if (Has(args, "name")) {
+      item.Set("name", json::Value::String(Text(args, "name")));
+    }
+    item.Set("type", json::Value::String(Text(args, "type")));
+    item.Set("value", json::Value::String(Text(args, "value")));
+    item.Set("policy", json::Value::String(Text(args, "policy")));
+    item.Set("enabled", json::Value::Bool(Boolean(args, "enabled", true)));
+    if (Has(args, "noResolve")) {
+      item.Set("noResolve", json::Value::Bool(Boolean(args, "noResolve")));
+    } else if (Has(args, "no_resolve")) {
+      item.Set("noResolve", json::Value::Bool(Boolean(args, "no_resolve")));
+    }
+  }
+  if (kind == "plugin") {
+    item.Set("name", json::Value::String(Text(args, "name")));
+    if (Has(args, "description")) {
+      item.Set("description", json::Value::String(Text(args, "description")));
+    }
+    item.Set("module", json::Value::String(Text(args, "module")));
+    if (const auto* files = Get(args, "files");
+        files != nullptr && files->IsObject()) {
+      item.Set("files", *files);
+    } else {
+      item.Set("files", json::Value::Object());
+    }
+    item.Set("enabled", json::Value::Bool(Boolean(args, "enabled", true)));
+  }
   return item;
 }
 
@@ -590,6 +631,47 @@ void MergeFields(const std::string& kind, const json::Value& args,
       item->Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
     }
   }
+  if (kind == "surge") {
+    if (Has(args, "name")) {
+      item->Set("name", json::Value::String(Text(args, "name")));
+    }
+    if (Has(args, "type")) {
+      item->Set("type", json::Value::String(Text(args, "type")));
+    }
+    if (Has(args, "value")) {
+      item->Set("value", json::Value::String(Text(args, "value")));
+    }
+    if (Has(args, "policy")) {
+      item->Set("policy", json::Value::String(Text(args, "policy")));
+    }
+    if (Has(args, "noResolve") || Has(args, "no_resolve")) {
+      const bool value = Has(args, "noResolve")
+          ? Boolean(args, "noResolve")
+          : Boolean(args, "no_resolve");
+      item->Set("noResolve", json::Value::Bool(value));
+    }
+    if (Has(args, "enabled")) {
+      item->Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
+    }
+  }
+  if (kind == "plugin") {
+    if (Has(args, "name")) {
+      item->Set("name", json::Value::String(Text(args, "name")));
+    }
+    if (Has(args, "description")) {
+      item->Set("description", json::Value::String(Text(args, "description")));
+    }
+    if (Has(args, "module")) {
+      item->Set("module", json::Value::String(Text(args, "module")));
+    }
+    if (const auto* files = Get(args, "files");
+        files != nullptr && files->IsObject()) {
+      item->Set("files", *files);
+    }
+    if (Has(args, "enabled")) {
+      item->Set("enabled", json::Value::Bool(Boolean(args, "enabled")));
+    }
+  }
 }
 
 json::Value RuleSummary(const json::Value& item, const std::string& kind) {
@@ -631,6 +713,28 @@ json::Value RuleSummary(const json::Value& item, const std::string& kind) {
     if (Has(item, "method")) {
       summary.Set("method", json::Value::String(Text(item, "method")));
     }
+  }
+  if (kind == "surge") {
+    summary.Set("type", json::Value::String(Text(item, "type")));
+    summary.Set("value", json::Value::String(Text(item, "value")));
+    summary.Set("policy", json::Value::String(Text(item, "policy")));
+    if (Has(item, "noResolve")) {
+      summary.Set("noResolve", json::Value::Bool(Boolean(item, "noResolve")));
+    }
+  }
+  if (kind == "plugin") {
+    summary.Set("description", json::Value::String(Text(item, "description")));
+    const auto* module = item.Find("module");
+    summary.Set("moduleBytes",
+                json::Value::Integer(module != nullptr && module->IsString()
+                                         ? static_cast<int64_t>(
+                                               module->string_value.size())
+                                         : 0));
+    const auto* files = item.Find("files");
+    summary.Set("files", json::Value::Integer(
+                             files != nullptr && files->IsObject()
+                                 ? static_cast<int64_t>(files->object.size())
+                                 : 0));
   }
   return summary;
 }
@@ -699,7 +803,8 @@ void RuleService::SyncRemoteScript(json::Value* item, const json::Value& args,
 }
 
 RuleService::RuleService() {
-  for (const auto* kind : {"block", "breakpoint", "map", "rewrite", "script"}) {
+  for (const auto* kind : {"block", "breakpoint", "map", "rewrite", "script",
+                           "surge", "plugin"}) {
     json::Value document = json::Value::Object();
     document.Set("enabled", json::Value::Bool(true));
     document.Set("rules", json::Value::Array());
@@ -787,7 +892,7 @@ bool RuleService::FindRule(const std::string& kind, const std::string& id,
 bool RuleService::FindRuleAcrossKinds(const std::string& id, std::string* kind,
                                       int64_t* index) const {
   for (const auto* candidate : {"block", "breakpoint", "map", "rewrite",
-                                "script"}) {
+                                "script", "surge", "plugin"}) {
     if (FindRule(candidate, id, index)) {
       if (kind != nullptr) *kind = candidate;
       return true;
@@ -1068,7 +1173,9 @@ RuleResult RuleService::ListRules() const {
                  {"block", "blocks"},
                  {"map", "mapLocal"},
                  {"rewrite", "rewrites"},
-                 {"script", "scripts"}};
+                 {"script", "scripts"},
+                 {"surge", "surgeRules"},
+                 {"plugin", "plugins"}};
   for (const auto& entry : mapping) {
     const json::Value& document = this->document(entry.kind);
     const json::Value* rules = document.Find("rules");
@@ -1110,6 +1217,15 @@ RuleResult RuleService::Create(const std::string& kind,
   }
   if (kind == "script" && !RemoteUrlValid(args)) {
     return Failure("invalid_remote_url");
+  }
+  if (kind == "surge" &&
+      (Text(args, "type").empty() || Text(args, "value").empty() ||
+       Text(args, "policy").empty())) {
+    return Failure("invalid_argument");
+  }
+  if (kind == "plugin" &&
+      (Text(args, "name").empty() || Text(args, "module").empty())) {
+    return Failure("invalid_argument");
   }
   json::Value* rules = found->second.Find("rules");
   const int64_t index = static_cast<int64_t>(rules->array.size());
@@ -1211,6 +1327,20 @@ RuleResult RuleService::Update(const std::string& kind,
   if (kind == "rewrite" && Has(args, "target_url") &&
       Text(args, "target_url").empty()) {
     return Failure("invalid_argument");
+  }
+  if (kind == "surge") {
+    for (const char* field : {"type", "value", "policy"}) {
+      if (Has(args, field) && Text(args, field).empty()) {
+        return Failure("invalid_argument");
+      }
+    }
+  }
+  if (kind == "plugin") {
+    for (const char* field : {"name", "module"}) {
+      if (Has(args, field) && Text(args, field).empty()) {
+        return Failure("invalid_argument");
+      }
+    }
   }
   int64_t final_index = index;
   int64_t target_index = index;

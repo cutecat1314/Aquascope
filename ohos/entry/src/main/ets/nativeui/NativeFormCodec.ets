@@ -3,7 +3,7 @@ import { NativeFormSchemas } from './NativeFormSchemas';
 export { NativeFormSpec } from './NativeFormTypes';
 
 export class NativeFormCodec {
-  static readonly rules: string[] = ['block','breakpoint','rewrite','map','crypto','scripts','hosts','environment','weakNetwork'];
+  static readonly rules: string[] = ['block','breakpoint','rewrite','map','crypto','scripts','hosts','environment','weakNetwork','surge','plugin'];
   static isRule(feature: string): boolean { return NativeFormCodec.rules.includes(feature); }
   static fileFeature(feature: string): boolean {
     return NativeFormCodec.isRule(feature) || ['settings','network','preferences','domains','apps','clientCertificates','reports','remote','highlight','favorites'].includes(feature);

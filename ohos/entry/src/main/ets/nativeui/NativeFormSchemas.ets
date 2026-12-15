@@ -48,6 +48,18 @@ export class NativeFormSchemas {
         return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'), new NativeFormSpec('name', $r('app.string.native_form_name'), 'text'), NativeFormSchemas.list('variables', 'variable')];
       case 'scripts':
         return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'), new NativeFormSpec('name', $r('app.string.native_form_name'), 'text'), NativeFormSchemas.field('urls', 'lines'), new NativeFormSpec('script', $r('app.string.native_form_script'), 'code')];
+      case 'surge':
+        return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'),
+          new NativeFormSpec('name', $r('app.string.native_form_name'), 'text'),
+          new NativeFormSpec('type', $r('app.string.native_fields_type'), 'choice', ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6', 'URL-REGEX', 'USER-AGENT', 'DEST-PORT', 'FINAL']),
+          new NativeFormSpec('value', $r('app.string.native_fields_value'), 'text'),
+          new NativeFormSpec('policy', $r('app.string.native_fields_policy'), 'choice', ['DIRECT', 'PROXY', 'REJECT', 'REJECT-DROP'])];
+      case 'plugin':
+        return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'),
+          new NativeFormSpec('name', $r('app.string.native_form_name'), 'text'),
+          new NativeFormSpec('description', $r('app.string.native_fields_description'), 'multiline'),
+          new NativeFormSpec('module', $r('app.string.native_fields_module'), 'multiline'),
+          NativeFormSchemas.list('files', 'pluginFile', 'pairs')];
       case 'domains':
         return [new NativeFormSpec('proxyPassDomains', $r('app.string.native_form_proxyPassDomains'), 'multiline')];
       default: return [];

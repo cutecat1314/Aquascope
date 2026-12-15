@@ -1456,3 +1456,80 @@ Release sha256=bf23e1f69d89240dca26246ff69ed98350c5754138f5d05ed30e73eeeb1c1f3b
 ## 5. 边界
 
 未推送、未打 tag、未改版本号、未改发布 workflow；未读 `.sign/**`、根 `ohos/build-profile.json5`、`local.properties`。本轮新增 `docs/ohos-rule-identity-b3.md` 与 `docs/README.md` 索引一行，`review.md` 仅追加本节，其余文件未改动。
+
+---
+
+# R12 续写与验证记录：Surge 规则/插件兼容层（2026-12-15）
+
+本轮起点：`HEAD=a455329`，工作区有上一轮未提交的 Surge 兼容层改动（55 个修改文件 + 3 个新文件），契约已重新生成。本轮**重新读取源码、复跑门禁、补齐文档、修掉验证中暴露的问题**，不新增功能面。
+
+## 1. 功能面（已在工作区，本轮未扩展语义）
+
+| 层 | 内容 |
+| --- | --- |
+| 原生 | `native-backend/src/interceptors/surge.{h,cpp}`（1409 行）：9 种规则类型 + `RULE-SET`、`[Rule]`/`[URL Rewrite]`/`[Map Local]`/`[Header Rewrite]`/`[Script]` 模块章节、`$done`/`$persistentStore`/`$notification`/`$httpClient` 预置；`RuleEngine::Apply` 以优先级 `-100` 插入拦截器链 |
+| 脚本宿主 | `script::FetchRequest` + `RequestFetchHandler`（method/headers/body），`__scriptResult` 在待处理 job 之后读取，`$done` 可覆盖旧式返回值 |
+| 数据 | `request_surge.json` / `request_plugin.json`（SupportRoot，`set` + `list`，`request_surge` 额外顶层键 `ruleSets`），稳定 id 前缀 `srg`/`plg`，启动时单事务补齐 |
+| MCP | 6 个工具（45→51）、`set_rules_enabled`/`sort_rules` 的 `kind` 扩到 7 类、`list_rules` 增 `surgeRules`/`plugins` |
+| ArkTS | `FeatureRouter` 功能 42→44、表单 schema/labels、功能卡片/图标、三语文案 |
+
+## 2. 本轮实际发现并修复的问题
+
+### 2.1 门禁在本机会话中的 `%TEMP%` 限制（环境，非代码）
+
+直接跑 CTest 时有 25 个用例以 `filesystem error: cannot create directories: Permission denied [C:\Users\ADMINI~1\AppData\Local\Temp\...]` 失败或 `0xc0000409` 崩溃。逐项定位后确认：当前执行环境禁止**子进程**写入真实 `%TEMP%`，而 PowerShell 自身可写；把 `TEMP`/`TMP` 指向 `build/tmp` 后同一批用例全部通过。
+
+- 结论：**不是代码回归**，但该环境下必须带 TEMP 重定向复跑门禁，否则结果不可信。
+- 处置：本轮所有门禁与 CTest 复跑均显式设置 `TEMP`/`TMP`，并把该说明写入 `docs/ohos-surge-compat.md`。未修改测试代码去规避环境限制。
+
+### 2.2 `MCP.tools` 的真实失败：Windows 路径拼 JSON（测试缺陷）
+
+环境问题排除后仍剩 1 个失败：`mcp detail accepts the archive path as historyId`。`native-backend/tests/test_mcp_tools.cpp` 把 `historyId` 直接用字符串拼进 JSON，Windows 归档路径里的 `\b`（`...\build\...`）和 `\t`（`...\tmp\...`）是**合法 JSON 转义**，解析后 identifier 被改成含退格/制表符的错误值，因此 `history_not_found`。
+
+- 生产解析逻辑没有错：`ResolveHistoryTarget` 的比较、目录约束与 `SafeArchiveName` 均正常。
+- 修复：新增 `JsonQuote()` 并对该断言转义；同一文件的其余断言与生产代码未改。修复后 `MCP.tools` 通过。
+- 该失败在 Linux（正斜杠路径）上不会出现，属于 **Windows 专属测试缺陷**，不是本轮 Surge 改动引入。
+
+### 2.3 脚本 `File` 沙箱可读抓包正文/历史（安全加固）
+
+Surge 模块脚本与既有脚本规则共用 SupportRoot 沙箱，`File` 只拒绝凭据/事务/MCP 审计文件，`bodies/` 与 `history/` 未被拒绝：导入的社区模块可以枚举用户抓包正文与归档。本轮把两者加入 `kDeniedPrefixes`，并在 `test_script.cpp` 增加两条否定断言（`history/...`、`bodies/...` 均返回 sandbox 错误）。`$persistentStore` 使用的 `surge_store.json` 不受影响。
+
+### 2.4 设备验收工具的契约计数未同步（门禁真实失败）
+
+`tool/device_acceptance.py` 仍写死 `EXPECTED_MCP_TOOLS = 45`、`EXPECTED_CONFIRMATION_TOOLS = 12`，设备用例 fixture（`test/ohos_device_acceptance_test.cjs`）也按 45/12 造数据。Surge 加入后工具数为 51、需确认工具为 14，HostOnly 的 node 阶段因此先红了一次。已同步两处常量与 fixture（`45/12 → 51/14`）及用例断言，`ohos_device_acceptance_test.cjs` 5/5 通过。这条属于"契约计数变更后必须全仓搜索"的遗漏，不是 Surge 逻辑错误。
+
+### 2.5 合成响应的 reason phrase（小修）
+
+`ApplySyntheticResponse` 把任意状态码的原因短语都写成 `"OK"`（`code == 200 ? "OK" : "OK"`），Map Local 缺失文件也固定写死 200/404 两种。改为 `ReasonForStatus()` 映射（200/201/204/301/302/303/304/307/308/400/401/403/404/405/429/500/502/503，未知码留空），并补 `Map Local` 404 与脚本合成 403 的 reason 断言；同时删除一段 `set-header` 空值处理的空 `if`。
+
+## 3. 验证结果（本机，2026-12-15）
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| 契约/存储清单 | 通过 | `contract_extract.py --check`、`storage_inventory.py --check` 退出 0；计数 **23 方法 / 44 功能 / 13 操作 / 51 MCP 工具 / 24 存储路径 / 118 错误码** |
+| `ci_native.ps1 -HostOnly` | **退出 0** | `build/ci-hostonly-surge-final3.log`，`CI_TOTAL 44.28s`；contracts/native-host/arkts-node/material-policy/api26-config/shadow-and-entry/audit 全过 |
+| CTest | **66/66** | 含 `SURGE.rules`（规则解析/匹配/拒绝短路/模块解析/运行时改写/脚本/`$httpClient`/`$persistentStore`/id/6 工具） |
+| Node ArkTS 替代测试 | **216/216** | `ℹ tests 216 / pass 216 / fail 0`；新增 surge/plugin 表单用例 |
+| 功能审计 | 通过 | `blocking:0`、`contract_mismatch:0`、`stale:0`、`integration_errors:0`、`unverified:11`（设备项未动） |
+| Debug HAP | 成功 | `build/native-delivery/Debug/entry-default-signed.hap`，包内容检查通过 |
+| Release HAP | 成功 | `build/native-delivery/Release/entry-default-signed.hap`，包内容检查通过 |
+
+说明：上述门禁与两个 HAP 均在**最终源码**（含 `host.cpp` 沙箱加固、`surge.cpp` reason phrase 与测试补充、设备验收计数同步）之后重跑/重出，Debug/Release 包内容检查均通过。
+
+## 4. 文档与契约同步
+
+- 新增 [docs/ohos-surge-compat.md](docs/ohos-surge-compat.md)：数据契约、匹配语义、策略表、章节矩阵、脚本 API、UI/MCP、边界、验证记录。
+- `docs/README.md` 增加索引行；`README_OHOS.md` 增加 R12 段落并把 `expected_revision` 工具数改为 32。
+- `SKILL.md`：工具数 45→51、新增 surge/plugin 工具与章节语义、`expected_revision` 26→32、`sort_rules` 优先级顺序、`File` 沙箱新增拒绝 `bodies/`、`history/`。
+- `AGENTS.md`：契约计数改为 23/44/13/51，存储路径 22→24 并注明两个 Surge 文档。
+- `tool/device_acceptance.py` 与 `test/ohos_device_acceptance_test.cjs`：MCP 工具/需确认数 45/12→51/14。
+- 未改版本号、未改发布 workflow、未推送、未打 tag。历史文档（如 R7 设备矩阵中的 43 工具）按"历史计数不被后续文档覆盖"的约定保持原样。
+
+## 5. 未完成/仍需证据
+
+1. **设备侧 11 项**仍为 `unverified`：无设备，未安装、未跑 VPN/转发/MITM，也未在设备上验证 QuickJS 插件行为。本文件不给出设备结论。
+2. **HAP 与最终源码一致性**：本轮已在最终源码后重出 Debug/Release HAP；此后任何源码改动都需要重新出包，本记录不对后续改动背书。
+3. **`requires-body` 未生效**：只解析保存，不改变请求脚本拿到的 body 时机（文档已标注为边界，未实现）。
+4. **`[MITM]` 未接线**：主机名只记录，不触发解密；`PROXY`/命名组只放行不选节点。
+5. **`$persistentStore` 的 `surge_store.json`** 是脚本数据，不在 24 条存储路径与事务内；外部改写不被感知（已写入边界）。
+6. **多实例/跨进程**：仍受既有写租约限制，未做双进程实验。

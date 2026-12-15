@@ -551,7 +551,7 @@ test('presentation catalog covers the frozen features and resolves every localiz
   const f = setup();
   const { NativeUiCatalog } = f.load('../nativeui/NativeUiCatalog');
   const { NativeAdvancedCodec } = f.load('../nativeui/NativeAdvancedModels');
-  assert.equal(new Set(NativeUiCatalog.features.map(item => item.id)).size, 42);
+  assert.equal(new Set(NativeUiCatalog.features.map(item => item.id)).size, 44);
   assert.deepEqual(NativeUiCatalog.features.map(item => item.id).sort(), [...NativeAdvancedCodec.features].sort());
   for (const locale of ['base', 'en_US', 'zh_CN']) {
     const strings = JSON.parse(fs.readFileSync(path.join(__dirname,
@@ -574,7 +574,7 @@ test('feature discovery accepts Chinese, English, IDs and whitespace', () => {
     assert.ok(search(query).some(id => id === 'breakpoint' || id === 'paused'));
   }
   assert.deepEqual(search('clientCertificates'), ['clientCertificates']);
-  assert.equal(search('  ').length, 42);
+  assert.equal(search('  ').length, 44);
   assert.deepEqual(search('no-such-feature'), []);
 });
 

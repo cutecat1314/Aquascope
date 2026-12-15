@@ -70,7 +70,7 @@ export class NativeEditorQuery {
 export class NativeAdvancedCodec {
   static readonly features: string[] = ['http', 'websocket', 'javascript', 'replay', 'xml', 'compare', 'text',
     'unicode', 'aes', 'qr', 'regexp', 'certificateHash', 'block', 'rewrite', 'map', 'crypto', 'scripts',
-    'breakpoint', 'hosts', 'environment', 'settings', 'network', 'preferences', 'domains', 'apps', 'certificates',
+    'breakpoint', 'hosts', 'environment', 'surge', 'plugin', 'settings', 'network', 'preferences', 'domains', 'apps', 'certificates',
     'clientCertificates', 'weakNetwork', 'reports', 'mcp', 'about', 'features', 'history', 'favorites', 'records',
     'capture', 'requestActions', 'paused', 'remote', 'highlight', 'jsonTree', 'media'];
   private static text(value: string, max: number): boolean { return typeof value === 'string' && value.length <= max; }

@@ -45,7 +45,8 @@ std::string Token() {
 }
 const std::vector<std::string> names = {
     "hosts", "map",         "rewrite",           "breakpoint", "script",
-    "block", "environment", "network_condition", "crypto"};
+    "block", "environment", "network_condition", "crypto",
+    "surge", "plugin"};
 }  // namespace
 struct NativeBackend::LeaseSet {
   WriteCoordinator owner;
@@ -240,6 +241,35 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
       out.headers[header.name] = header.value;
     return out;
   });
+  engine_.SetRequestFetch(
+      [this](const script::FetchRequest& request,
+             const script::CancelCheck& cancelled, uint32_t remaining_ms,
+             std::string* fetch_error) {
+        tools::HttpSpec spec;
+        spec.method = request.method.empty() ? "GET" : request.method;
+        spec.url = request.url;
+        spec.timeout_ms = std::min<uint32_t>(1500, remaining_ms);
+        spec.cancelled = cancelled;
+        spec.ca_directory = ca_directory_;
+        spec.ca_pem = upstream_ca_pem_;
+        spec.scope = tools::OutboundScope::kPublicOnly;
+        spec.max_body_bytes = 8u * 1024u * 1024u;
+        spec.body = request.body;
+        for (const auto& header : request.headers) {
+          spec.headers.push_back({header.first, header.second});
+        }
+        auto result = tools::ExecuteHttp(spec);
+        if (!result.ok) {
+          *fetch_error = result.error.empty() ? "fetch_failed" : result.error;
+          return script::FetchResponse{};
+        }
+        script::FetchResponse out;
+        out.status_code = result.status;
+        out.body = std::move(result.body);
+        for (const auto& header : result.headers)
+          out.headers[header.name] = header.value;
+        return out;
+      });
   if (!engine_.Apply(documents_, version_, &error))
     throw std::runtime_error(error);
   ConfigureProtocol();
@@ -348,7 +378,8 @@ void NativeBackend::LoadRules() {
 // a document without changes is never rewritten.
 bool NativeBackend::EnsureRuleIds() {
   bool changed = false;
-  for (const auto& kind : {"block", "breakpoint", "map", "rewrite", "script"}) {
+  for (const auto& kind : {"block", "breakpoint", "map", "rewrite", "script",
+                           "surge", "plugin"}) {
     auto* document = documents_.Find(kind);
     if (document == nullptr) continue;
     auto* list = document->Find("list");
@@ -977,7 +1008,8 @@ bool NativeBackend::CommitDocuments(const json::Value& source,
 }
 void NativeBackend::SyncMcpRules() {
   auto state = mcp_rules_.State();
-  for (const auto& name : {"block", "breakpoint", "map", "rewrite", "script"}) {
+  for (const auto& name : {"block", "breakpoint", "map", "rewrite", "script",
+                           "surge", "plugin"}) {
     auto doc = *documents_.Find(name);
     auto list = json::Value::Array();
     for (auto item : Items(doc)) {

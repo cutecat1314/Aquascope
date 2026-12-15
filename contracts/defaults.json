@@ -115,7 +115,7 @@
       "value": true,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 398
+        "line": 426
       }
     },
     {
@@ -124,7 +124,7 @@
       "value": false,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 403
+        "line": 431
       }
     },
     {
@@ -133,7 +133,7 @@
       "value": false,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 408
+        "line": 436
       }
     },
     {
@@ -142,7 +142,7 @@
       "value": "table",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 413
+        "line": 441
       }
     },
     {
@@ -151,7 +151,7 @@
       "value": true,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 418
+        "line": 446
       }
     },
     {
@@ -160,7 +160,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 423
+        "line": 451
       }
     },
     {
@@ -169,7 +169,7 @@
       "value": true,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 428
+        "line": 456
       }
     },
     {
@@ -178,7 +178,7 @@
       "value": false,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 433
+        "line": 461
       }
     },
     {
@@ -187,7 +187,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 438
+        "line": 466
       }
     },
     {
@@ -196,7 +196,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 443
+        "line": 471
       }
     },
     {
@@ -205,7 +205,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 448
+        "line": 476
       }
     },
     {
@@ -214,7 +214,7 @@
       "value": 0.3,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 453
+        "line": 481
       }
     },
     {
@@ -223,7 +223,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 458
+        "line": 486
       }
     },
     {
@@ -232,7 +232,7 @@
       "value": false,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 463
+        "line": 491
       }
     },
     {
@@ -241,7 +241,7 @@
       "value": true,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 468
+        "line": 496
       }
     },
     {
@@ -250,7 +250,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 473
+        "line": 501
       }
     },
     {
@@ -259,7 +259,7 @@
       "value": "McpListenOptions.anyAddress",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 478
+        "line": 506
       }
     },
     {
@@ -268,7 +268,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 483
+        "line": 511
       }
     },
     {
@@ -281,7 +281,7 @@
       ],
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 488
+        "line": 516
       }
     },
     {
@@ -290,7 +290,7 @@
       "value": "ThemeMode.system",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 497
+        "line": 525
       }
     },
     {
@@ -299,7 +299,7 @@
       "value": true,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 502
+        "line": 530
       }
     },
     {
@@ -308,7 +308,7 @@
       "value": "Blue",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 507
+        "line": 535
       }
     },
     {
@@ -317,7 +317,7 @@
       "value": null,
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 512
+        "line": 540
       }
     }
   ],
@@ -329,7 +329,7 @@
       "physical_key": "flutter.cert_install_skip",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 518
+        "line": 546
       },
       "writer": [
         "LegacyPreferenceAdapter",
@@ -344,7 +344,7 @@
       "physical_key": "flutter.remoteDeviceList",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 524
+        "line": 552
       },
       "writer": [
         "LegacyPreferenceAdapter",
@@ -358,7 +358,7 @@
       "physical_key": "flutter.highlightEnabled",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 531
+        "line": 559
       },
       "writer": [
         "LegacyPreferenceAdapter",
@@ -373,7 +373,7 @@
       "physical_key": "flutter.highlightKeywords",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 537
+        "line": 565
       },
       "writer": [
         "LegacyPreferenceAdapter",
@@ -387,7 +387,7 @@
       "physical_key": "flutter.ohos.installationId",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 544
+        "line": 572
       },
       "writer": [
         "LegacyPreferenceAdapter",
@@ -402,7 +402,7 @@
       "physical_key": "flutter.customerRepeat",
       "source": {
         "path": "contracts/baseline/storage.json",
-        "line": 550
+        "line": 578
       },
       "writer": [
         "LegacyPreferenceAdapter",

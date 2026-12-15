@@ -86,6 +86,14 @@ void TestFileSandbox() {
       nullptr);
   Check(!ca.ok && ca.error.find("sandbox") != std::string::npos,
         "script cannot read client certificate keys through File");
+  const auto history = host.Run(
+      "File('history/1710000000000.txt').readAsStringSync();", "{}", nullptr);
+  Check(!history.ok && history.error.find("sandbox") != std::string::npos,
+        "script cannot read captured history archives through File");
+  const auto bodies = host.Run(
+      "File('bodies/1').readAsStringSync();", "{}", nullptr);
+  Check(!bodies.ok && bodies.error.find("sandbox") != std::string::npos,
+        "script cannot read captured body files through File");
 }
 
 void TestMd5() {

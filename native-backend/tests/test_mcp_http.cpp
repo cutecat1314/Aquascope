@@ -617,7 +617,9 @@ void TestServer() {
         "update_redirect", "remove_rewrite_rule",
         "create_script", "update_script", "remove_script",
         "add_host", "remove_host", "set_hosts_enabled",
-        "set_rules_enabled", "sort_rules"};
+        "set_rules_enabled", "sort_rules",
+        "create_surge_rule", "update_surge_rule", "remove_surge_rule",
+        "create_plugin", "update_plugin", "remove_plugin"};
     for (const auto& name : rule_schema_names) {
       const auto* revision = property(find_tool(name), "expected_revision");
       Check(revision != nullptr &&

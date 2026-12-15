@@ -1452,6 +1452,24 @@ McpCallResult DispatchToolInternal(const std::string& name,
   if (name == "update_script") {
     return RuleUpdate(context, "script", arguments);
   }
+  if (name == "create_surge_rule") {
+    return RuleCreate(context, "surge", arguments);
+  }
+  if (name == "remove_surge_rule") {
+    return RuleRemove(context, "surge", arguments);
+  }
+  if (name == "update_surge_rule") {
+    return RuleUpdate(context, "surge", arguments);
+  }
+  if (name == "create_plugin") {
+    return RuleCreate(context, "plugin", arguments);
+  }
+  if (name == "remove_plugin") {
+    return RuleRemove(context, "plugin", arguments);
+  }
+  if (name == "update_plugin") {
+    return RuleUpdate(context, "plugin", arguments);
+  }
   if (name == "add_host") {
     if (context.rules == nullptr) {
       return ErrorResult("rule_service_unavailable");

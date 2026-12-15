@@ -53,13 +53,16 @@ const std::vector<FeatureInfo> kFeatures = {
     {"mcp", "settings", "P5-FEATURE-40"},
     {"about", "settings", "P5-FEATURE-41"},
     {"jsonTree", "structure", "P5-FEATURE-42"},
+    {"surge", "editor", "P5-FEATURE-43"},
+    {"plugin", "editor", "P5-FEATURE-44"},
 };
 
 bool IsRule(const std::string& feature) {
   return feature == "block" || feature == "breakpoint" ||
          feature == "crypto" || feature == "rewrite" || feature == "map" ||
          feature == "scripts" || feature == "hosts" ||
-         feature == "environment";
+         feature == "environment" || feature == "surge" ||
+         feature == "plugin";
 }
 
 std::string EscapeXml(const std::string& text) {

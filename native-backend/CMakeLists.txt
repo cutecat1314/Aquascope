@@ -233,6 +233,17 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
   target_include_directories(aquascope_test_transaction PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
   add_test(NAME TX.store COMMAND aquascope_test_transaction)
 
+  add_executable(aquascope_test_surge tests/test_surge.cpp)
+  target_link_libraries(aquascope_test_surge PRIVATE aquascope_core)
+  target_include_directories(aquascope_test_surge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/interceptors
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/script
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/storage
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/mcp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime)
+  add_test(NAME SURGE.rules COMMAND aquascope_test_surge)
+
   add_executable(aquascope_test_history tests/test_history.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/capture/materialize.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/json_value.cpp)

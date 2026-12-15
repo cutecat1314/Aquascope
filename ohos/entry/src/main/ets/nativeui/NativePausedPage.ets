@@ -1,6 +1,5 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorItem, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
-import { NativeEditorState } from './NativeEditorState';
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeFormCodec } from './NativeFormCodec';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
@@ -43,7 +42,7 @@ export struct NativePausedPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorState.copy(this.data);
+    return NativeEditorResult.snapshot(this.data);
   }
   private async run(action: string, item: string = ''): Promise<void> {
     if (this.busy) return;

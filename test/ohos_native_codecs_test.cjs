@@ -188,9 +188,9 @@ test('HTTP response presentation retains repeated headers and body text without 
   }
 });
 
-test('all 42 ArkTS features agree with the native C++ contract', () => {
+test('all 44 ArkTS features agree with the native C++ contract', () => {
   const contract = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/feature-actions.json')));
-  assert.equal(contract.features.length, 42);
+  assert.equal(contract.features.length, 44);
   assert.deepEqual([...codec.features].sort(), contract.features.map(f => f.feature).sort());
   for (const feature of codec.features) assert.equal(parse(state(feature)).feature, feature);
 });
@@ -225,4 +225,17 @@ test('pagination rejects inconsistent offsets and selected rows', () => {
 test('native routing accepts detail identity and rejects unknown destinations', () => {
   assert.equal(parse({ ...state(), route: 'detail', routeTarget: 'stable-id' }).routeTarget, 'stable-id');
   assert.throws(() => parse({ ...state(), route: 'unknown-route' }));
+});
+
+test('surge rules and plugins expose structured native forms', () => {
+  const { NativeFormCodec } = fixture().load('../nativeui/NativeFormCodec');
+  const rule = JSON.parse(NativeFormCodec.write(
+    '{"type":"DOMAIN-SUFFIX","value":"example.com","policy":"DIRECT","enabled":true}',
+    'surge', 'policy', 'REJECT'));
+  assert.equal(rule.policy, 'REJECT');
+  assert.equal(rule.value, 'example.com');
+  const rows = NativeFormCodec.rows(
+    '{"enabled":true,"name":"Demo","module":"[Rule]","files":{"main.js":"$done({})"}}', 'plugin');
+  assert.ok(rows.some((row) => row.id === 'module'));
+  assert.ok(rows.some((row) => row.id === 'files'));
 });

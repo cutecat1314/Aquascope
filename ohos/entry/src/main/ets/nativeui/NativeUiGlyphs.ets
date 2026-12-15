@@ -16,6 +16,8 @@ export class NativeUiGlyphs {
       case 'map': return $r('sys.symbol.arrow_left_arrow_right');
       case 'crypto': return $r('sys.symbol.lock');
       case 'scripts': return $r('sys.symbol.character');
+      case 'surge': return $r('sys.symbol.wave');
+      case 'plugin': return $r('sys.symbol.externaldrive');
       case 'hosts': return $r('sys.symbol.externaldrive');
       case 'environment': return $r('sys.symbol.folder');
       case 'http': return $r('sys.symbol.link');

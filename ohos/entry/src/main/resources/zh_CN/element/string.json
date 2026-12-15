@@ -2687,6 +2687,38 @@
     {
       "name": "native_error_runtime_closed",
       "value": "抓包服务正在关闭，请重新打开应用后再试"
+    },
+    {
+      "name": "native_feature_surge",
+      "value": "Surge 规则"
+    },
+    {
+      "name": "native_feature_surge_hint",
+      "value": "使用 Surge 风格规则按域名、IP、正则或端口匹配流量"
+    },
+    {
+      "name": "native_feature_plugin",
+      "value": "插件"
+    },
+    {
+      "name": "native_feature_plugin_hint",
+      "value": "导入 Surge 模块（规则、重写、本地映射、请求头与脚本）"
+    },
+    {
+      "name": "native_fields_policy",
+      "value": "策略"
+    },
+    {
+      "name": "native_fields_module",
+      "value": "模块"
+    },
+    {
+      "name": "native_fields_description",
+      "value": "描述"
+    },
+    {
+      "name": "native_fields_files",
+      "value": "文件"
     }
   ]
 }

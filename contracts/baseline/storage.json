@@ -153,6 +153,34 @@
         "corrupt_behavior": "report_and_keep"
       },
       {
+        "logical": "request_surge",
+        "root": "SupportRoot",
+        "relative": "request_surge.json",
+        "format": "json",
+        "readers": [
+          "SurgeTable"
+        ],
+        "writers": [
+          "NativeBackend.CommitDocuments"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
+        "logical": "request_plugin",
+        "root": "SupportRoot",
+        "relative": "request_plugin.json",
+        "format": "json",
+        "readers": [
+          "SurgeTable"
+        ],
+        "writers": [
+          "NativeBackend.CommitDocuments"
+        ],
+        "unknown_field_policy": "preserve",
+        "corrupt_behavior": "report_and_keep"
+      },
+      {
         "logical": "network_condition",
         "root": "SupportRoot",
         "relative": "network_condition.json",
@@ -688,13 +716,15 @@
     "identity": {
       "field": "id",
       "optional": true,
-      "pattern": "^(blk|bkp|map|rwt|scr)_[0-9a-f]{32}$",
+      "pattern": "^(blk|bkp|map|rwt|scr|srg|plg)_[0-9a-f]{32}$",
       "prefixes": {
         "block": "blk",
         "breakpoint": "bkp",
         "map": "map",
         "rewrite": "rwt",
-        "script": "scr"
+        "script": "scr",
+        "surge": "srg",
+        "plugin": "plg"
       },
       "generated_by": "native rule store; assigned once and backfilled at startup in a single transaction",
       "scope": "unique within one rule document",
@@ -777,6 +807,47 @@
         "extra_keys": [],
         "optional": [
           "id"
+        ]
+      },
+      {
+        "file": "request_surge.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "type",
+          "value",
+          "policy"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": [
+          "ruleSets"
+        ],
+        "optional": [
+          "id",
+          "name",
+          "enabled",
+          "noResolve"
+        ]
+      },
+      {
+        "file": "request_plugin.json",
+        "root": "SupportRoot",
+        "layout": "set",
+        "items_key": "list",
+        "required": [
+          "name",
+          "module"
+        ],
+        "sidecar_dir": null,
+        "reference_field": null,
+        "extra_keys": [],
+        "optional": [
+          "id",
+          "description",
+          "enabled",
+          "files"
         ]
       },
       {

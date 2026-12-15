@@ -18,6 +18,8 @@ export const PATH_RULES: PathRule[] = [
   { logical: 'hosts', root: 'support', relative: 'hosts.json' },
   { logical: 'request_breakpoint', root: 'support', relative: 'request_breakpoint.json' },
   { logical: 'request_block', root: 'support', relative: 'request_block.json' },
+  { logical: 'request_surge', root: 'support', relative: 'request_surge.json' },
+  { logical: 'request_plugin', root: 'support', relative: 'request_plugin.json' },
   { logical: 'network_condition', root: 'support', relative: 'network_condition.json' },
   { logical: 'environments', root: 'support', relative: 'environments.json' },
   { logical: 'client_certificates_index', root: 'support', relative: 'client_certificates.json' },

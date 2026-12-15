@@ -18,9 +18,11 @@ const std::vector<McpToolInfo> kTools = {
     {"create_block", false},
     {"create_breakpoint", false},
     {"create_map_local", false},
+    {"create_plugin", false},
     {"create_redirect", false},
     {"create_rewrite", false},
     {"create_script", false},
+    {"create_surge_rule", false},
     {"enable_ssl_proxying", true},
     {"export_flow_curl", false},
     {"generate_code", false},
@@ -41,8 +43,10 @@ const std::vector<McpToolInfo> kTools = {
     {"remove_breakpoint", true},
     {"remove_host", true},
     {"remove_map_rule", true},
+    {"remove_plugin", true},
     {"remove_rewrite_rule", true},
     {"remove_script", true},
+    {"remove_surge_rule", true},
     {"replay_flow", false},
     {"search_flows", false},
     {"send_request", false},
@@ -54,9 +58,11 @@ const std::vector<McpToolInfo> kTools = {
     {"update_block", false},
     {"update_breakpoint", false},
     {"update_map_local", false},
+    {"update_plugin", false},
     {"update_redirect", false},
     {"update_rewrite", false},
     {"update_script", false},
+    {"update_surge_rule", false},
 };
 
 const char* kSetupShell = "/mcp/setup.sh";
@@ -166,6 +172,8 @@ bool IsRuleToolName(const std::string& name) {
       "create_rewrite", "update_rewrite", "create_redirect",
       "update_redirect", "remove_rewrite_rule",
       "create_script", "update_script", "remove_script",
+      "create_surge_rule", "update_surge_rule", "remove_surge_rule",
+      "create_plugin", "update_plugin", "remove_plugin",
       "add_host", "remove_host", "set_hosts_enabled",
       "set_rules_enabled", "sort_rules"};
   return std::find(rule_tools.begin(), rule_tools.end(), name) !=
@@ -188,7 +196,8 @@ bool RuleToolSchema(const std::string& name, json::Value* properties,
     properties->Set("enabled", SchemaBool());
     required->push_back("enabled");
     properties->Set("kind", SchemaEnum(
-                                {"block", "breakpoint", "map", "rewrite", "script"}));
+                                {"block", "breakpoint", "map", "rewrite",
+                                 "script", "surge", "plugin"}));
     properties->Set("ids", SchemaTargetArray(SchemaRuleId()));
     properties->Set("indices", SchemaTargetArray(SchemaIndex()));
     properties->Set("all", SchemaBool());
@@ -199,11 +208,79 @@ bool RuleToolSchema(const std::string& name, json::Value* properties,
   }
   if (name == "sort_rules") {
     properties->Set("kind", SchemaEnum(
-                                {"block", "breakpoint", "map", "rewrite", "script"}));
+                                {"block", "breakpoint", "map", "rewrite",
+                                 "script", "surge", "plugin"}));
     required->push_back("kind");
     properties->Set("by", SchemaEnum({"name", "url", "enabled"}));
     required->push_back("by");
     properties->Set("order", SchemaEnum({"asc", "desc"}));
+    return true;
+  }
+  if (name == "create_surge_rule" || name == "update_surge_rule" ||
+      name == "remove_surge_rule") {
+    const bool create = name == "create_surge_rule";
+    const bool update = name == "update_surge_rule";
+    if (update || name == "remove_surge_rule") {
+      properties->Set("id", SchemaRuleId());
+      properties->Set("index", SchemaIndex());
+      any_of->Push(SchemaRequired("id"));
+      any_of->Push(SchemaRequired("index"));
+    }
+    if (name == "remove_surge_rule") {
+      properties->Set("enabled", SchemaBool());
+      any_of->Push(SchemaRequired("enabled"));
+    }
+    if (update) properties->Set("target_index", SchemaIndex());
+    if (create || update) {
+      properties->Set("type", SchemaEnum(
+                                  {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD",
+                                   "IP-CIDR", "IP-CIDR6", "URL-REGEX",
+                                   "USER-AGENT", "DEST-PORT", "FINAL"}));
+      properties->Set("value", SchemaString());
+      properties->Set("policy", SchemaEnum(
+                                    {"DIRECT", "PROXY", "REJECT", "REJECT-DROP"}));
+      properties->Set("name", SchemaString());
+      properties->Set("enabled", SchemaBool());
+      properties->Set("noResolve", SchemaBool());
+      if (create) {
+        required->push_back("type");
+        required->push_back("value");
+        required->push_back("policy");
+      }
+    }
+    return true;
+  }
+  if (name == "create_plugin" || name == "update_plugin" ||
+      name == "remove_plugin") {
+    const bool create = name == "create_plugin";
+    const bool update = name == "update_plugin";
+    if (update || name == "remove_plugin") {
+      properties->Set("id", SchemaRuleId());
+      properties->Set("index", SchemaIndex());
+      any_of->Push(SchemaRequired("id"));
+      any_of->Push(SchemaRequired("index"));
+    }
+    if (name == "remove_plugin") {
+      properties->Set("enabled", SchemaBool());
+      any_of->Push(SchemaRequired("enabled"));
+    }
+    if (update) properties->Set("target_index", SchemaIndex());
+    if (create || update) {
+      properties->Set("name", SchemaString());
+      properties->Set("description", SchemaString());
+      properties->Set("module", SchemaString());
+      auto files = json::Value::Object();
+      files.Set("type", json::Value::String("object"));
+      auto file_value = json::Value::Object();
+      file_value.Set("type", json::Value::String("string"));
+      files.Set("additionalProperties", std::move(file_value));
+      properties->Set("files", std::move(files));
+      properties->Set("enabled", SchemaBool());
+      if (create) {
+        required->push_back("name");
+        required->push_back("module");
+      }
+    }
     return true;
   }
 
@@ -548,7 +625,8 @@ bool ToolRequiresConfirmation(const std::string& name) {
   static const std::vector<std::string> confirmed = {
       "clear_session", "enable_ssl_proxying", "remove_block",
       "remove_breakpoint", "remove_host", "remove_map_rule",
-      "remove_rewrite_rule", "remove_script", "replay_flow",
+      "remove_plugin", "remove_rewrite_rule", "remove_script",
+      "remove_surge_rule", "replay_flow",
       "send_request", "set_system_proxy", "toggle_recording"};
   return std::find(confirmed.begin(), confirmed.end(), name) != confirmed.end();
 }

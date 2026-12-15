@@ -67,11 +67,13 @@ const FEATURES: FeatureInfo[] = [
   { name: 'mcp', route: 'settings', testId: 'P5-FEATURE-40' },
   { name: 'about', route: 'settings', testId: 'P5-FEATURE-41' },
   { name: 'jsonTree', route: 'structure', testId: 'P5-FEATURE-42' },
+  { name: 'surge', route: 'editor', testId: 'P5-FEATURE-43' },
+  { name: 'plugin', route: 'editor', testId: 'P5-FEATURE-44' },
 ];
 
 const RULE_FEATURES: Set<string> = new Set<string>([
   'block', 'breakpoint', 'crypto', 'rewrite', 'map', 'scripts', 'hosts',
-  'environment',
+  'environment', 'surge', 'plugin',
 ]);
 
 export class FeatureRouter {

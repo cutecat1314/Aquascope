@@ -16,7 +16,7 @@ void Check(bool cond, const char* what) {
 }
 
 void TestCatalog() {
-  Check(aquascope::tools::Features().size() == 42, "feature catalog count");
+  Check(aquascope::tools::Features().size() == 44, "feature catalog count");
   for (const auto& feature : aquascope::tools::Features()) {
     Check(aquascope::tools::FindFeature(feature.name) != nullptr,
           "feature lookup finds every entry");

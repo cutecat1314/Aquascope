@@ -28,10 +28,10 @@ Timer and delayed commits must drain through the write coordinator; this invento
 - `native-backend/src/runtime/capture_session.cpp:240` bodies_->Flush(request_body);
 - `native-backend/src/runtime/capture_session.cpp:247` bodies_->Flush(response_body);
 - `native-backend/src/runtime/certificate_editor.cpp:124` if (material.cert_pem.empty() || !storage::AtomicWriteFile(path, material.cert_pem, false).ok()) throw std::runtime_error("ca_export_write_f
-- `native-backend/src/runtime/editor.cpp:1031` if (!storage::AtomicWriteFile(root_ + "/" + file,
-- `native-backend/src/runtime/native_backend.cpp:267` return storage::AtomicWriteFile(root_ + "/exports/" + name, data, false)
-- `native-backend/src/runtime/native_backend.cpp:879` if (!storage::AtomicWriteFile(root_ + "/.aquascope/config.cnf",
-- `native-backend/src/runtime/native_backend.cpp:1155` if (!storage::AtomicWriteFile(root_ + "/ui_config.json", serialized, false)
+- `native-backend/src/runtime/editor.cpp:1051` if (!storage::AtomicWriteFile(root_ + "/" + file,
+- `native-backend/src/runtime/native_backend.cpp:297` return storage::AtomicWriteFile(root_ + "/exports/" + name, data, false)
+- `native-backend/src/runtime/native_backend.cpp:910` if (!storage::AtomicWriteFile(root_ + "/.aquascope/config.cnf",
+- `native-backend/src/runtime/native_backend.cpp:1187` if (!storage::AtomicWriteFile(root_ + "/ui_config.json", serialized, false)
 - `native-backend/src/runtime/write_coordinator.cpp:87` return WriteFile(file, content.data(), static_cast<DWORD>(content.size()),
 - `native-backend/src/runtime/write_coordinator.cpp:160` storage::AtomicWriteFile(EpochPath(group), std::to_string(epoch), false);
 - `native-backend/src/runtime/write_coordinator.cpp:315` return storage::AtomicWriteFile(OwnerPath(), json::Serialize(marker), false)

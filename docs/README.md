@@ -22,6 +22,7 @@
 - [MCP 工具契约与客户端语义（expected_revision / target_index / platform_state_unconfirmed）](../SKILL.md)
 - [规则语义判定（R10 P2：redirect no-op / revision 粒度 / 索引与并发）](ohos-rule-semantics-p2.md)
 - [稳定 rule id 评估与迁移方案（R11 B3：id 生成 / 迁移回滚 / schema 与 expected_revision 影响 / 分期）](ohos-rule-identity-b3.md)
+- [Surge 规则与插件模块兼容层（R12：数据契约 / 匹配语义 / 章节矩阵 / 脚本 API / MCP 与边界）](ohos-surge-compat.md)
 - [抓包链路代码验证](ohos-capture-chain-test.md)
 - [出站访问策略与 SSRF 防护](ohos-outbound-egress-policy.md)
 - [上游 h2 协商与 h2c CONNECT 边界](ohos-upstream-h2.md)

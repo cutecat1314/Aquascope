@@ -14,12 +14,16 @@ class RuleEngine {
              std::string* error);
   interceptors::BreakpointQueue& pauses() { return pauses_; }
   void SetFetch(script::FetchHandler fetch) { fetch_ = std::move(fetch); }
+  void SetRequestFetch(script::RequestFetchHandler fetch) {
+    request_fetch_ = std::move(fetch);
+  }
   void SetReport(std::function<void(const std::string&)> report) {
     report_ = std::move(report);
   }
 
  private:
   script::FetchHandler fetch_;
+  script::RequestFetchHandler request_fetch_;
   std::string root_;
   interceptors::InterceptorChain* chain_;
   interceptors::BreakpointQueue pauses_{200, 64u * 1024u * 1024u, 60000};

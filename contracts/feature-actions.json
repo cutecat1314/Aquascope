@@ -7,7 +7,7 @@
     },
     {
       "path": "native-backend/src/tools/features.cpp",
-      "sha256": "3cee5ca72184b83a9a4572a83b09f15253a00a92a22225c8358eb75e02f2b82f"
+      "sha256": "d777578c7c08dd5d2046627d2bff9bb6a314487f5c8fb0029ace307b07071515"
     },
     {
       "path": "native-backend/src/tools/tools.cpp",
@@ -15,7 +15,7 @@
     },
     {
       "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "892503245cd41df0c29e86130b753cd901628e9112b432a809525d4456600e47"
+      "sha256": "ff8c389885ed171029f925bd512ec5aad1cbd8d6d4ed9e647fd99b78a91fe88e"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -23,14 +23,14 @@
     },
     {
       "path": "ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets",
-      "sha256": "14cae54cd0cf3e9378d8f0fb31de2ee87f989967c5d405a7765592fead123fea"
+      "sha256": "5d6d0066e70ab44daa172eed90010c5c00bb7391ace96f05cbb644cdc9a8a3e7"
     },
     {
       "path": "contracts/baseline/ui-errors.json",
       "sha256": "71d93e13d5577e0684b3ce0f356d3db83e1f4ad22bc9607daebabca6a1151bf3"
     }
   ],
-  "count": 42,
+  "count": 44,
   "features": [
     {
       "feature": "http",
@@ -427,6 +427,28 @@
       "test_id": "P5-FEATURE-42",
       "input_limit_bytes": null,
       "pagination": null
+    },
+    {
+      "feature": "surge",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-43",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
+    },
+    {
+      "feature": "plugin",
+      "owner": "aquascope::tools",
+      "route": "editor",
+      "test_id": "P5-FEATURE-44",
+      "input_limit_bytes": 4194304,
+      "pagination": {
+        "body_page_bytes": 4096,
+        "frames_per_page": 50
+      }
     }
   ]
 }

@@ -51,6 +51,8 @@ const Expected kExpected[] = {
     {"hosts", 0, "hosts.json", false},
     {"request_breakpoint", 0, "request_breakpoint.json", false},
     {"request_block", 0, "request_block.json", false},
+    {"request_surge", 0, "request_surge.json", false},
+    {"request_plugin", 0, "request_plugin.json", false},
     {"network_condition", 0, "network_condition.json", false},
     {"environments", 0, "environments.json", false},
     {"client_certificates_index", 0, "client_certificates.json", false},

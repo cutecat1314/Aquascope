@@ -84,6 +84,8 @@ std::string RuleIdPrefix(const std::string& kind) {
   if (kind == "map") return "map";
   if (kind == "rewrite") return "rwt";
   if (kind == "script") return "scr";
+  if (kind == "surge") return "srg";
+  if (kind == "plugin") return "plg";
   return std::string();
 }
 

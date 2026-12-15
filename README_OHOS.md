@@ -69,11 +69,15 @@ python tool/storage_inventory.py
 
 接入 MCP 的客户端按以下三条语义调用规则工具，完整字段与错误码见 [SKILL.md](SKILL.md)，设备侧状态见[设备验收矩阵](docs/ohos-device-acceptance-matrix.md)：
 
-- `expected_revision`：24 个规则查询/写入工具接受该可选参数，成功结果返回全局配置文档 `revision`（`.native-state.json` 的版本，不是按类别独立的规则版本；代理/HTTPS 等其他配置提交也会推进它）。不匹配时在写入前失败并返回可重试的 `rules_changed`，HTTP 传输把它放在 `structuredContent.current_revision`；客户端应重新 `list_rules`、核对数组下标后带新 revision 重试。省略参数保持旧客户端行为。该机制是跨调用的乐观保护，不提供稳定规则 id，也不解决跨进程/多实例并发写。
+- `expected_revision`：32 个规则查询/写入工具接受该可选参数，成功结果返回全局配置文档 `revision`（`.native-state.json` 的版本，不是按类别独立的规则版本；代理/HTTPS 等其他配置提交也会推进它）。不匹配时在写入前失败并返回可重试的 `rules_changed`，HTTP 传输把它放在 `structuredContent.current_revision`；客户端应重新 `list_rules`、核对数组下标后带新 revision 重试。省略参数保持旧客户端行为。该机制是跨调用的乐观保护，不提供稳定规则 id，也不解决跨进程/多实例并发写。
 - `target_index`：六个 `update_block` / `update_breakpoint` / `update_map_local` / `update_rewrite` / `update_redirect` / `update_script` 接受该可选参数，含义是本次更新完成后的最终零基数组位置。`invalid_index` 表示格式合法但负数/越界，`invalid_argument` 表示类型或整数格式错误；`target_index == index` 为 no-op，越界在字段合并前拒绝。每次请求最多一次字段更新加一次移动，成功移动返回 `index` 与 `from_index`。
 - `platform_state_unconfirmed`：平台操作 30 秒内未收到回执时返回该状态，操作可能仍在后台完成。此时不得盲目重试：先 `get_proxy_status` 比对真实录制/VPN 状态，再下发目标状态。迟到回执仍被接受，挂起期间第二条命令返回 `platform_operation_busy`。
 
 旧偏好数据的键前缀和 StringList 编码继续兼容，避免升级丢失设置；这不引入旧引擎或其插件。P0 core ABI 已显式退役，实际调用走 N-API；不要重新建立第二个 core runtime。
+
+## Surge 兼容层（R12）
+
+规则页新增 `surge` 与 `plugin` 两个类别，对应 `SupportRoot/request_surge.json` 与 `SupportRoot/request_plugin.json`（稳定 id 前缀 `srg`/`plg`），并以 6 个 MCP 工具（`create/update/remove_surge_rule`、`create/update/remove_plugin`）对外提供。支持的是 **Surge 语法子集**：9 种规则类型、`RULE-SET` 命名集合，以及模块的 `[Rule]`、`[URL Rewrite]`、`[Map Local]`、`[Header Rewrite]`、`[Script]` 章节与 `$done`/`$persistentStore`/`$httpClient` 脚本 API。`PROXY` 只放行不选节点，`[MITM]` 只记录主机名，`requires-body` 只记录，其余章节忽略；一条格式错误即整份文档校验失败。完整语义、上限、安全边界与验证记录见 [Surge 规则与插件模块兼容层](docs/ohos-surge-compat.md)。
 
 ## 当前边界
 

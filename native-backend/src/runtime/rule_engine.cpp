@@ -11,6 +11,7 @@
 #include "../interceptors/map.h"
 #include "../interceptors/network_condition.h"
 #include "../interceptors/rewrite.h"
+#include "../interceptors/surge.h"
 #include "../script/host.h"
 #include "../storage/atomic_file.h"
 #include "json_helpers.h"
@@ -99,10 +100,13 @@ bool RuleEngine::Apply(const json::Value& docs, uint64_t version,
   MapTable map;
   RewriteTable rewrite;
   BlockTable block;
+  SurgeTable surge;
   if (!HostsTable::Load(Document(docs, "hosts"), &hosts, error) ||
       !map.Load(Document(docs, "map"), loader, error) ||
       !rewrite.Load(Document(docs, "rewrite"), loader, error) ||
-      !BlockTable::Load(Document(docs, "block"), &block, error))
+      !BlockTable::Load(Document(docs, "block"), &block, error) ||
+      !SurgeTable::Load(Document(docs, "surge"), Document(docs, "plugin"),
+                        root_, &surge, error))
     return false;
   auto env = environment::ParseConfig(Document(docs, "environment"));
   auto map_script = [root = root_, fetch = fetch_](
@@ -116,6 +120,8 @@ bool RuleEngine::Apply(const json::Value& docs, uint64_t version,
     return result.ok;
   };
   std::vector<std::shared_ptr<Interceptor>> hooks;
+  hooks.push_back(std::make_shared<SurgeInterceptor>(
+      std::move(surge), fetch_, request_fetch_));
   hooks.push_back(std::make_shared<HostsInterceptor>(std::move(hosts)));
   hooks.push_back(
       std::make_shared<MapInterceptor>(std::move(map), map_script, env));

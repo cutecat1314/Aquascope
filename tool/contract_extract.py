@@ -113,8 +113,8 @@ def extract_mcp_surface():
 def build():
     ui, features, tools, errors, mcp = (extract_ui_methods(), extract_features(),
                                       extract_tool_operations(), extract_errors(), extract_mcp_surface())
-    for label, rows, expected in [('methods', ui, 23), ('features', features, 42),
-                                   ('operations', tools, 13), ('mcp', mcp['tools'], 45)]:
+    for label, rows, expected in [('methods', ui, 23), ('features', features, 44),
+                                   ('operations', tools, 13), ('mcp', mcp['tools'], 51)]:
         if len(rows) != expected:
             raise ValueError(f'{label}: expected {expected}, found {len(rows)}')
     stamps = [source(path) for path in [UI_FILE, FEATURES, TOOLS, MCP, CORE, MODELS]]

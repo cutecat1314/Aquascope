@@ -24,6 +24,8 @@ inline constexpr PathRule kPathRules[] = {
     {"hosts", 0, "hosts.json", nullptr},
     {"request_breakpoint", 0, "request_breakpoint.json", nullptr},
     {"request_block", 0, "request_block.json", nullptr},
+    {"request_surge", 0, "request_surge.json", nullptr},
+    {"request_plugin", 0, "request_plugin.json", nullptr},
     {"network_condition", 0, "network_condition.json", nullptr},
     {"environments", 0, "environments.json", nullptr},
     {"client_certificates_index", 0, "client_certificates.json", nullptr},

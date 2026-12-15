@@ -66,7 +66,7 @@ class StorageInventoryTest(unittest.TestCase):
 
     def test_history_entries_and_basename_fallback(self):
         contract = load("storage-paths.json")
-        self.assertEqual(len(contract["entries"]), 22)
+        self.assertEqual(len(contract["entries"]), 24)
         by_name = {item["logical"]: item for item in contract["entries"]}
         self.assertEqual(by_name["history_dir"]["relative"], "history")
         self.assertEqual(by_name["history_dir"]["root"], "SupportRoot")
@@ -78,12 +78,13 @@ class StorageInventoryTest(unittest.TestCase):
         schema = load("rule-schema.json")
         self.assertEqual(schema["priority_model"], "(priority, registrationIndex)")
         docs = {item["file"]: item for item in schema["documents"]}
-        self.assertEqual(len(docs), 11)
+        self.assertEqual(len(docs), 13)
         for name in ("request_rewrite.json", "request_map.json", "script.json",
                      "request_block.json", "request_breakpoint.json",
                      "request_crypto.json", "hosts.json", "environments.json",
                      "network_condition.json", "client_certificates.json",
-                     "report_servers.json"):
+                     "report_servers.json", "request_surge.json",
+                     "request_plugin.json"):
             self.assertIn(name, docs)
         self.assertEqual(docs["request_rewrite.json"]["sidecar_dir"], "rewrite")
         self.assertEqual(docs["request_map.json"]["root"], "SupportRoot")
@@ -120,7 +121,7 @@ class StorageInventoryTest(unittest.TestCase):
         for logical in ("config", "hosts", "history_file", "request_rewrite_item"):
             self.assertIn(f'"{logical}"', header)
             self.assertIn(f"'{logical}'", arkts)
-        self.assertEqual(header.count('    {"'), 22)
+        self.assertEqual(header.count('    {"'), 24)
 
     def test_writers_inventory_covers_resource_groups(self):
         text = (CONTRACTS / "writers.md").read_text(encoding="utf-8")

@@ -31,6 +31,25 @@ void Check(bool cond, const char* what) {
   }
 }
 
+// Embeds a filesystem path in a JSON string literal. Windows paths contain
+// backslashes, and an unescaped `\b`/`\t` is a valid JSON escape, so building a
+// request by concatenation silently corrupts the identifier on Windows.
+std::string JsonQuote(const std::string& text) {
+  std::string out = "\"";
+  for (const char ch : text) {
+    switch (ch) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default: out.push_back(ch); break;
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
 #ifdef _WIN32
 using RawSocket = SOCKET;
 constexpr RawSocket kInvalid = INVALID_SOCKET;
@@ -859,7 +878,8 @@ void TestHistoryArchive() {
         "mcp detail accepts the archive file name as historyId");
   result = aquascope::mcp::DispatchTool(
       "get_flow_detail",
-      "{\"historyId\":\"" + entry.path + "\",\"recordIndex\":1}", context);
+      "{\"historyId\":" + JsonQuote(entry.path) + ",\"recordIndex\":1}",
+      context);
   Check(result.ok && result.result_json.find("\"status\":204") !=
                          std::string::npos,
         "mcp detail accepts the archive path as historyId");
