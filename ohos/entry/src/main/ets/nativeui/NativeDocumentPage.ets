@@ -1,5 +1,6 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
+import { NativeEditorState } from './NativeEditorState';
 import { NativeDocumentForm } from './NativeDocumentForm';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
@@ -43,7 +44,7 @@ export struct NativeDocumentPage {
   }
   /** Field objects are edited in place; only the top-level identity must change. */
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;

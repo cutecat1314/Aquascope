@@ -113,8 +113,24 @@ export class NativeUiStore {
   private static platformCommand: number = 0;
   private static platformBusy: boolean = false;
   static bindPlatform(ports: NativeUiPorts | null): void { NativeUiStore.platform = ports; }
+  // AppStorage notifies every linked component on set(), even for an equal
+  // value. A 500 ms snapshot usually repeats almost all UI state, so an
+  // unguarded set would rebuild each screen twice a second while idle.
+  private static writeBool(key: string, value: boolean): void {
+    if (AppStorage.get<boolean>(key) !== value) AppStorage.set<boolean>(key, value);
+  }
+  private static writeNumber(key: string, value: number): void {
+    if (AppStorage.get<number>(key) !== value) AppStorage.set<number>(key, value);
+  }
+  private static writeString(key: string, value: string): void {
+    if (AppStorage.get<string>(key) !== value) AppStorage.set<string>(key, value);
+  }
   private static stack: NativeRoute[] = [];
   private static rows: Map<string, NativeTrafficItem> = new Map();
+  /** Inputs of the last derived palette; contrast search is skipped when they repeat. */
+  private static paletteAccent: string = '';
+  private static paletteDark: boolean = false;
+  private static paletteApplied: boolean = false;
   private static generation: number = 0;
   private static navigating: boolean = false;
   private static uiContext: UIContext | null = null;
@@ -125,6 +141,7 @@ export class NativeUiStore {
   private static exportCancelRequested: boolean = false;
 
   static initialize(): void {
+    NativeUiStore.paletteApplied = false;
     AppStorage.setOrCreate<boolean>('nativeUiReady', false);
     AppStorage.setOrCreate<boolean>('nativeUiHome', false);
     AppStorage.setOrCreate<boolean>('nativeUiFallback', false);
@@ -306,11 +323,11 @@ export class NativeUiStore {
       if (!['system','light','dark'].includes(appearance.theme) || typeof appearance.locale !== 'string' || appearance.locale.length > 35 ||
         !/^#[0-9a-fA-F]{8}$/.test(appearance.accent) || typeof appearance.bottomNavigation !== 'boolean') throw new Error('Invalid appearance');
       if (!Number.isSafeInteger(appearance.pausedCount) || appearance.pausedCount < 0) throw new Error('Invalid breakpoint count');
-      AppStorage.set<string>('nativeUiAppearance', JSON.stringify(appearance));
-      AppStorage.set<number>('nativeUiPausedCount', appearance.pausedCount);
-      AppStorage.set<string>('nativeUiConfiguredAccent', appearance.accent);
+      NativeUiStore.writeString('nativeUiAppearance', JSON.stringify(appearance));
+      NativeUiStore.writeNumber('nativeUiPausedCount', appearance.pausedCount);
+      NativeUiStore.writeString('nativeUiConfiguredAccent', appearance.accent);
       NativeUiStore.updatePalette();
-      AppStorage.set<boolean>('nativeUiBottomNavigation', appearance.bottomNavigation);
+      NativeUiStore.writeBool('nativeUiBottomNavigation', appearance.bottomNavigation);
     }
     const items: NativeTrafficItem[] = [];
     const next: Map<string, NativeTrafficItem> = new Map();
@@ -344,15 +361,16 @@ export class NativeUiStore {
     // Unchanged rows must not trigger filtering and a full LazyForEach reload
     // on every 500 ms snapshot while a request is streaming or idle.
     if (itemsChanged) AppStorage.set<NativeTrafficItem[]>('nativeUiItems', items);
-    AppStorage.set<boolean>('nativeUiRunning', state.running);
-    AppStorage.set<boolean>('nativeUiBusy', state.busy || NativeUiStore.capturePending);
-    AppStorage.set<boolean>('nativeUiConfirmClear', state.confirmClear);
-    AppStorage.set<number>('nativeUiPort', state.port);
-    AppStorage.set<number>('nativeUiTotal', state.total);
-    AppStorage.set<string>('nativeUiError', state.error);
-    AppStorage.set<boolean>('nativeUiFallback', state.fallback);
-    AppStorage.set<boolean>('nativeUiReady', state.ready);
-    AppStorage.set<boolean>('nativeUiHome', state.ready && !state.fallback && AppStorage.get<boolean>('nativeUiManual') !== true);
+    NativeUiStore.writeBool('nativeUiRunning', state.running);
+    NativeUiStore.writeBool('nativeUiBusy', state.busy || NativeUiStore.capturePending);
+    NativeUiStore.writeBool('nativeUiConfirmClear', state.confirmClear);
+    NativeUiStore.writeNumber('nativeUiPort', state.port);
+    NativeUiStore.writeNumber('nativeUiTotal', state.total);
+    NativeUiStore.writeString('nativeUiError', state.error);
+    NativeUiStore.writeBool('nativeUiFallback', state.fallback);
+    NativeUiStore.writeBool('nativeUiReady', state.ready);
+    NativeUiStore.writeBool('nativeUiHome',
+      state.ready && !state.fallback && AppStorage.get<boolean>('nativeUiManual') !== true);
   }
 
   static showAllFeatures(): void { NativeUiStore.openFeature('features'); }
@@ -440,14 +458,18 @@ export class NativeUiStore {
   private static updatePalette(): void {
     const saved: string = AppStorage.get<string>('nativeUiConfiguredAccent') ?? '#FF4A6CF7';
     const dark: boolean = AppStorage.get<boolean>('nativeUiDarkSurface') ?? false;
+    if (NativeUiStore.paletteApplied && saved === NativeUiStore.paletteAccent && dark === NativeUiStore.paletteDark) return;
     const accent: string = NativeUiPalette.accent(saved, dark);
     // Filled actions use the same contrast-checked display accent in both
     // themes; the saved preference itself is never rewritten.
     const action: string = accent;
-    AppStorage.set<string>('nativeUiAccent', accent);
-    AppStorage.set<string>('nativeUiTint', '#1A' + accent.substring(3));
-    AppStorage.set<string>('nativeUiAction', action);
-    AppStorage.set<string>('nativeUiOnAction', NativeUiPalette.onAction(action));
+    NativeUiStore.paletteAccent = saved;
+    NativeUiStore.paletteDark = dark;
+    NativeUiStore.paletteApplied = true;
+    NativeUiStore.writeString('nativeUiAccent', accent);
+    NativeUiStore.writeString('nativeUiTint', '#1A' + accent.substring(3));
+    NativeUiStore.writeString('nativeUiAction', action);
+    NativeUiStore.writeString('nativeUiOnAction', NativeUiPalette.onAction(action));
   }
   private static push(): void {
     const route = new NativeRoute();

@@ -127,6 +127,27 @@ export class NativeDetailCodec {
     }
     return data;
   }
+  /**
+   * True when a polled page repeats exactly what the screen already shows.
+   * The detail screen rewrites @State meta every second otherwise, which
+   * rebuilds the whole page even while a completed request is being read.
+   */
+  static sameMeta(current: NativeDetailMeta, next: NativeDetailMeta): boolean {
+    if (current.id !== next.id || current.side !== next.side || current.available !== next.available ||
+      current.method !== next.method || current.url !== next.url || current.protocol !== next.protocol ||
+      current.connection !== next.connection || current.status !== next.status || current.reason !== next.reason ||
+      current.time !== next.time || current.headerOffset !== next.headerOffset ||
+      current.headerNext !== next.headerNext || current.headerTotal !== next.headerTotal ||
+      current.bodyBytes !== next.bodyBytes || current.frames !== next.frames ||
+      current.streaming !== next.streaming || current.signature !== next.signature) return false;
+    if (current.headers.length !== next.headers.length) return false;
+    for (let index: number = 0; index < current.headers.length; index++) {
+      const shown: NativeHeaderValue = current.headers[index];
+      const incoming: NativeHeaderValue = next.headers[index];
+      if (shown.name !== incoming.name || shown.value !== incoming.value || shown.clipped !== incoming.clipped) return false;
+    }
+    return true;
+  }
   static body(raw: Object | null, query: NativeDetailQuery): NativeBodyPage {
     const data = JSON.parse(NativeDetailCodec.source(raw)) as NativeBodyPage;
     if (!NativeDetailCodec.identity(data.version, data.id, data.side, query) ||

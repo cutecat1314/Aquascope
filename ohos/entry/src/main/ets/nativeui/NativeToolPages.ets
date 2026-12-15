@@ -1,5 +1,6 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
+import { NativeEditorState } from './NativeEditorState';
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeJsonTree } from './NativeJsonTree';
 import { NativeUiCatalog } from './NativeUiCatalog';
@@ -29,7 +30,7 @@ export struct NativeXmlPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -103,7 +104,7 @@ export struct NativeTextPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -165,7 +166,7 @@ export struct NativeUnicodePage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -257,7 +258,7 @@ export struct NativeCertificateHashPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;

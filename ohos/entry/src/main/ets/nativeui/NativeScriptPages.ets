@@ -1,5 +1,6 @@
 import { NativeUiStore } from './NativeUiStore';
 import { NativeAdvancedCodec, NativeEditorField, NativeEditorQuery, NativeEditorResult } from './NativeAdvancedModels';
+import { NativeEditorState } from './NativeEditorState';
 import { NativeCodeEditor } from './NativeCodeEditor';
 import { NativeUiCatalog } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
@@ -31,7 +32,7 @@ export struct NativeRegexpPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -122,7 +123,7 @@ export struct NativeComparePage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -200,7 +201,7 @@ export struct NativeAesPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private options(values: string[], current: string): SelectOption[] {
     const list = values.includes(current) ? values : [current, ...values];
@@ -318,7 +319,7 @@ export struct NativeJavascriptPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   private async run(action: string): Promise<void> {
     if (this.busy) return;
@@ -403,7 +404,7 @@ export struct NativeWebSocketPage {
     this.data = this.copy();
   }
   private copy(): NativeEditorResult {
-    return NativeEditorResult.snapshot(this.data);
+    return NativeEditorState.copy(this.data);
   }
   /**
    * Parse the session frames once per native output and remember the absolute

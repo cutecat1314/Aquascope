@@ -72,7 +72,9 @@ export struct NativeRequestDetail {
       if (!this.active || epoch !== this.epoch) return;
       if (meta.protocol === 'MQTT' && this.side === 'response') { this.choose('request','messages'); return; }
       const changed: boolean = meta.signature !== this.meta.signature;
-      this.meta = meta;
+      // A one-second poll usually repeats the same page; only a real change
+      // needs to invalidate the bound metadata.
+      if (!NativeDetailCodec.sameMeta(this.meta, meta)) this.meta = meta;
       if (force || changed) {
         if (tab === 'body') {
           const bodyQuery = this.query(this.bodyOffset);
