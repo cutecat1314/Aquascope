@@ -639,10 +639,13 @@ bool ApplyScriptResult(const json::Value& changed, bool response,
         exchange->request_headers = std::move(parsed);
       }
     }
-    // A header-phase script runs before the request body exists; a body it
-    // returns cannot be honoured and is ignored rather than silently dropped.
-    if (body_available && content != nullptr && content->IsString()) {
+    if (content != nullptr && content->IsString()) {
+      // A header-phase script runs before the client body is read. Its body is
+      // recorded as a replacement: the transport still drains the client bytes
+      // to keep the connection usable, then forwards only this body and
+      // rewrites Content-Length to match.
       exchange->request_body = content->string_value;
+      if (!body_available) exchange->request_body_replaced = true;
     }
     return false;
   }

@@ -83,11 +83,12 @@
 - 请求侧脚本：`{method, url, headers, body}` 就地改写；若返回 `{response:{status,headers,body}}` 则生成合成响应并短路。
 - 响应侧脚本：`{status|statusCode, headers, body}` 改写响应。
 - 脚本超时/异常/输出非 JSON 时该脚本被跳过（trace 不写），请求继续走其余拦截器。
-- **请求脚本分两阶段**（`Hook::kOnRequestHead` / `kOnRequest`）：
-  - `requires-body=false`：在**头部阶段**执行，早于请求正文读取。此时 `$request.body` 为空；脚本返回的 `body` 字段会被忽略（正文还不存在，静默丢弃会误导），但 `method`/`url`/`headers` 与合成响应都生效——这正是"上传未发完就能本地拒绝"的时序。
+- **请求脚本分两阶段**（`Hook::kOnRequestHead` / `kOnRequest`），**HTTP/1.1 与 HTTP/2 都覆盖**：
+  - `requires-body=false`：在**头部阶段**执行，早于请求正文读取（H2 是在 HEADERS 帧到达、DATA 之前）。此时 `$request.body` 为空；脚本返回的 `method`/`url`/`headers`/`body` 与合成响应都生效。
+  - 头部阶段返回的 `body` 记为**替换正文**（`request_body_replaced`）：客户端自己的字节仍会被读完（保持连接可用），但只有替换正文被转发，`Content-Length` 按替换正文重算。
   - `requires-body=true`：在正文缓冲完成后执行，能看到完整 body。若消息声明了正文（`Content-Length > 0` 或非 identity `Transfer-Encoding`；响应排除 1xx/204/304）而正文为空，则跳过并写 trace `surge-plugin:requires-body-skip:<plugin>`。
   - 两阶段互斥：`kOnRequestHead` 跑过的交换体会置 `request_head_intercepted`，`kOnRequest` 不会再跑同一脚本。HTTP/2 目前只有缓冲阶段，`requires-body=false` 脚本在那里退化为正文就绪后执行（行为正确，时序不提前）。
-  - 头部阶段返回合成响应或 REJECT 时，客户端正文**不会被读取**，连接在响应后关闭；`Content-Length` 之后的字节不会进入上游。
+  - 头部阶段返回合成响应或 REJECT 时，客户端正文**不会被读取**：HTTP/1.1 在响应后关闭连接；HTTP/2 丢弃该流的 DATA 但仍归还流控窗口，连接与其他流继续可用。
 
 ### 4.1 `[MITM]` 与 TLS 解密
 
@@ -127,7 +128,7 @@
 
 1. `PROXY` 与命名代理组只放行，不选择上游/节点，也不参与分流统计。
 2. `[MITM]` 只扩展**解密主机范围**；模块脚本不会因此获得新的运行时能力，客户端仍必须信任本机 CA 才能完成解密。模块不能借 `[MITM]` 绕过用户黑名单或 `enableSsl` 总开关。
-3. 头部阶段只覆盖 **HTTP/1.1**；HTTP/2 的 `requires-body=false` 脚本仍在正文就绪后执行，时序不提前。头部阶段也不能改写正文（返回的 `body` 被忽略），且不能改变客户端已声明的正文长度。
+3. 头部阶段的正文替换需要客户端把已声明的正文发完（HTTP/1.1 会读完再转发，HTTP/2 会丢弃后续 DATA）；它改变的是**上游收到的正文与 `Content-Length`**，不是客户端要发的字节数。若客户端中途断开，HTTP/1.1 连接不可复用。
 4. `[Map Local]` 支持模块内嵌文件（内存直出）；未内嵌的路径仍只能读 SupportRoot 上已存在的文件。
 5. `[URL Rewrite]` 使用 `std::regex` 的捕获展开，命名捕获组、`%` 解码等 Surge 扩展未实现。
 6. 任何一条规则/模块格式错误都会使整份文档校验失败，进而阻止 `RuleEngine::Apply`——与既有规则一致，但对"导入社区模块"是硬失败而非跳过坏条目。

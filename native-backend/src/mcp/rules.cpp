@@ -1245,6 +1245,15 @@ RuleResult RuleService::Create(const std::string& kind,
   root.Set("created", json::Value::Bool(true));
   root.Set("id", json::Value::String(id));
   root.Set("index", json::Value::Integer(index));
+  // A fresh rule document starts disabled, exactly like a new category in the
+  // UI. Report that state instead of letting a caller assume the new rule is
+  // live: `applied:false` means it is stored but the engine will not match it
+  // until the category switch (`setConfig` with this kind) is on.
+  const json::Value* category_enabled = found->second.Find("enabled");
+  const bool live = category_enabled == nullptr ||
+                    category_enabled->AsBool(false);
+  root.Set("categoryEnabled", json::Value::Bool(live));
+  root.Set("applied", json::Value::Bool(live));
   root.Set("url", json::Value::String(Text(args, "url")));
   if (kind == "script") AddRemoteReport(&root, stored);
   if (kind == "block") {

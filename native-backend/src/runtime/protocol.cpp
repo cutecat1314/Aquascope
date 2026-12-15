@@ -1061,16 +1061,24 @@ bool ProtocolSession::Http(net::Stream& client, const std::string& scheme,
       request.headers.push_back({"Host", original_host});
     const std::string url_override =
         head_exchange.url == base_url ? std::string() : head_exchange.url;
+    // A header-phase script may replace the request body. The client's bytes
+    // still have to be drained (otherwise the next request on a kept-alive
+    // connection would be parsed out of them), but only the replacement is
+    // forwarded, and Content-Length is derived from it downstream.
+    const bool body_replaced = head_exchange.request_body_replaced;
+    const std::string replacement_body = head_exchange.request_body;
     if (Lower(HeaderOf(request.headers, "Expect")) == "100-continue" &&
         !client.Write("HTTP/1.1 100 Continue\r\n\r\n"))
       return false;
     if (!Body(client, framing,
               [&](const std::string& bytes) {
+                if (body_replaced) return true;
                 return AppendBoundedBody(&body, bytes, error, true);
               })) {
       if (error->empty()) *error = "request_body_incomplete";
       return false;
     }
+    if (body_replaced) body = replacement_body;
     interceptors::Exchange exchange;
     bool ok =
         Exchange(&client, request, std::move(body), scheme, &exchange, error,
@@ -1574,6 +1582,12 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
     std::future<void> work;
     std::shared_ptr<Pipe> pipe = std::make_shared<Pipe>();
     bool started = false, headers = false;
+    bool head_intercepted = false, body_replaced = false;
+    std::string head_url;
+    // Set when the header phase answered the stream before its body arrived.
+    // Remaining DATA is discarded but still credited, so the client is never
+    // wedged on flow control.
+    bool head_answered = false;
     std::string output;
     std::size_t sent = 0;
   };
@@ -1598,11 +1612,14 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
     auto request = p.request;
     auto body = std::move(p.body);
     auto pipe = p.pipe;
+    const bool head_intercepted = p.head_intercepted;
+    const std::string head_url = p.head_url;
     const std::string exchange_scheme = scheme;
     p.work =
         std::async(std::launch::async,
                    [this, request, body = std::move(body), pipe,
-                    exchange_scheme]() mutable {
+                    exchange_scheme, head_intercepted,
+                    head_url]() mutable {
                      interceptors::Exchange e;
                      std::string why;
                      auto head = [pipe](const interceptors::Exchange& e) {
@@ -1625,7 +1642,7 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
                      };
                      bool ok = Exchange(nullptr, request, std::move(body),
                                         exchange_scheme, &e, &why, head,
-                                        bytes);
+                                        bytes, head_url, head_intercepted);
                      std::lock_guard<std::mutex> lock(pipe->mutex);
                      if (!pipe->headers) {
                        if (!ok) {
@@ -1730,10 +1747,89 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
           return false;
         }
         if (!FromH2Request(event.headers, &p.request, error)) return false;
+        // Header phase for HTTP/2: Surge rejection and requires-body=false
+        // request scripts decide from the HEADERS frame alone, so an upload can
+        // be refused before any DATA is accepted. The response is queued in the
+        // pipe and written by the normal response pump below.
+        {
+          interceptors::Exchange head_exchange;
+          head_exchange.protocol = "HTTP/2";
+          head_exchange.epoch = options_.epoch;
+          head_exchange.method = p.request.method;
+          head_exchange.url = scheme + "://" + HeaderOf(p.request.headers, "Host") +
+                              p.request.target;
+          head_exchange.connect_url = head_exchange.url;
+          head_exchange.request_headers = p.request.headers;
+          if (running_ != nullptr) {
+            head_exchange.cancelled = [running = running_] {
+              return !running->load();
+            };
+          }
+          const auto head_chain = chain_->Freeze();
+          const bool head_short =
+              head_chain->Run(interceptors::Hook::kOnRequestHead,
+                              &head_exchange) ==
+                  interceptors::ChainResult::kShortCircuit ||
+              head_exchange.blocked_request || head_exchange.synthetic_response;
+          if (head_short) {
+            if (head_exchange.status == 0) {
+              head_exchange.status =
+                  head_exchange.blocked_request &&
+                          !head_exchange.synthetic_response
+                      ? 403
+                      : 200;
+            }
+            if (head_exchange.blocked_request &&
+                !head_exchange.synthetic_response)
+              head_exchange.response_reason = "Blocked";
+            if (head_exchange.synthetic_response)
+              head_chain->Run(interceptors::Hook::kOnResponse, &head_exchange);
+            head_exchange.request_id =
+                capture_.next_id ? capture_.next_id() : 1;
+            if (capture_.begin) capture_.begin(head_exchange);
+            if (capture_.complete) capture_.complete(head_exchange);
+            std::lock_guard<std::mutex> lock(p.pipe->mutex);
+            p.pipe->head = head_exchange;
+            p.pipe->headers = true;
+            p.pipe->bytes = head_exchange.response_body.size();
+            if (!head_exchange.response_body.empty())
+              p.pipe->chunks.push_back(head_exchange.response_body);
+            p.pipe->done = true;
+            p.head_answered = true;
+            p.started = true;
+            continue;
+          }
+          // Header-only changes (method/url/headers/body replacement) flow into
+          // the buffered exchange exactly like the HTTP/1.1 path.
+          p.request.method = head_exchange.method;
+          p.request.headers = head_exchange.request_headers;
+          if (!head_exchange.url.empty()) p.head_url = head_exchange.url;
+          if (head_exchange.request_body_replaced) {
+            p.body = head_exchange.request_body;
+            p.body_replaced = true;
+          }
+          p.head_intercepted = true;
+        }
         if (event.end_stream) start(event.stream_id);
       } else if (event.kind == H2EventKind::kData) {
         auto it = pending.find(event.stream_id);
-        if (it == pending.end() || it->second.started) {
+        if (it == pending.end()) {
+          client.Write(connection.SendRst(event.stream_id, 5));
+          continue;
+        }
+        if (it->second.head_answered) {
+          // The stream was already answered from its headers: discard the
+          // payload but return flow-control credit so the client can finish
+          // sending and the connection stays usable for other streams.
+          if (!event.data.empty()) {
+            client.Write(
+                connection.SendWindowUpdate(0, event.flow_control_bytes));
+            client.Write(connection.SendWindowUpdate(event.stream_id,
+                                                     event.flow_control_bytes));
+          }
+          continue;
+        }
+        if (it->second.started) {
           client.Write(connection.SendRst(event.stream_id, 5));
           continue;
         }

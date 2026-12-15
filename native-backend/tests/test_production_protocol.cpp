@@ -360,6 +360,50 @@ int main() {
         Check(ResponseHeadOnly(*rejected).find(" 403 ") != std::string::npos,
               "surge REJECT blocks an upload from the header phase");
       }
+
+      // The origin echoes the request body it actually received, so the test
+      // can prove the replacement reached the wire and Content-Length followed.
+      Check(app.CallMcp("create_plugin",
+                        R"({"name":"rewritebody","module":"[Script]\nhttp-request ^https?://127\\.0\\.0\\.1:[0-9]+/rewrite-body script-path=rw.js\n","files":{"rw.js":"$done({body:'replaced-by-header'});"}})")
+                .ok,
+            "body-replacement plugin is committed");
+      Check(app.Handle("setConfig", R"({"id":"plugin","enabled":true})").ok,
+            "plugin category is enabled for body replacement");
+      Origin echo_body([&](net::Stream& stream) {
+        std::string head;
+        if (!stream.Head(&head)) return;
+        auto lengths = aquascope::http1::HeaderValues(
+            [&head] {
+              aquascope::http1::RequestHead parsed;
+              std::size_t used;
+              std::string why;
+              aquascope::http1::ParseRequestHead(head, &used, &parsed, &why);
+              return parsed.headers;
+            }(),
+            "Content-Length");
+        std::string body;
+        if (!lengths.empty() && !stream.Exact(std::stoull(lengths.front()), &body))
+          return;
+        stream.Write("HTTP/1.1 200 OK\r\nContent-Length: " +
+                     std::to_string(body.size()) +
+                     "\r\nConnection: close\r\n\r\n" + body);
+      });
+      auto rewrite = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      if (!rewrite) {
+        Check(false, "body-replacement client connects");
+      } else {
+        const std::string authority =
+            "127.0.0.1:" + std::to_string(echo_body.port());
+        rewrite->Write("POST http://" + authority +
+                       "/rewrite-body HTTP/1.1\r\nHost: " +
+                       authority +
+                       "\r\nContent-Length: 5\r\nConnection: close\r\n\r\n"
+                       "xxxxx");
+        const std::string replaced = Response(*rewrite);
+        Check(replaced == "200:replaced-by-header",
+              "header-phase body replacement replaces the client body and its "
+              "Content-Length");
+      }
     }
 
     {
@@ -809,6 +853,67 @@ int main() {
             "second h2 request reaches the origin as stream 3");
       Check(accepts.load() == 1,
             "sequential h2 requests reuse one negotiated origin connection");
+    }
+
+    {
+      // HTTP/2 header phase: the client sends only HEADERS (declaring a 1 MB
+      // body) and never any DATA. A body-buffering implementation would wait
+      // for END_STREAM forever; the header phase must answer immediately.
+      Check(app.CallMcp("create_plugin",
+                        R"({"name":"earlyh2","module":"[Script]\nhttp-request ^https?://earlyh2\\.test/ script-path=h2.js\n","files":{"h2.js":"$done({response:{status:418, headers:{'Content-Type':'text/plain'}, body:'h2-early'}});"}})")
+                .ok,
+            "h2 early-response plugin is committed");
+      Check(app.Handle("setConfig", R"({"id":"plugin","enabled":true})").ok,
+            "plugin category stays enabled for the h2 case");
+      // The header phase answers locally, so the tunnel target is never
+      // contacted; it only has to accept a CONNECT and MITM handshake.
+      Origin h2_unused([](net::Stream&) {});
+      auto client = ConnectProxy(app.port(), h2_unused.port(), pem, true);
+      http2::H2Connection connection(false);
+      client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                    http2::SerializeSettings({}, false));
+      // HEADERS without END_STREAM: the body is announced but never sent.
+      client->Write(connection.SendHeaders(
+          1, {{":method", "POST"},
+              {":scheme", "https"},
+              {":authority", "earlyh2.test"},
+              {":path", "/upload"},
+              {"content-length", "1000000"}},
+          false));
+      std::string body;
+      std::string error_h2;
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (!client->Ready(200)) continue;
+        char bytes[16384];
+        const int n = client->Read(bytes, sizeof(bytes));
+        if (n <= 0) break;
+        std::vector<http2::H2Event> events;
+        if (!connection.Receive(std::string(bytes, n), &events, &error_h2))
+          break;
+        bool finished = false;
+        for (const auto& event : events) {
+          if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+            client->Write(connection.SendSettingsAck());
+          if (event.kind == http2::H2EventKind::kData && event.stream_id == 1) {
+            body += event.data;
+            if (!event.data.empty())
+              client->Write(
+                  connection.SendWindowUpdate(0, event.flow_control_bytes));
+          }
+          if (event.kind == http2::H2EventKind::kHeaders &&
+              event.stream_id == 1) {
+            for (const auto& header : event.headers)
+              if (header.name == ":status") Check(header.value == "418",
+                                                  "h2 header phase returns 418");
+          }
+          if (event.end_stream && event.stream_id == 1) finished = true;
+        }
+        if (finished) break;
+      }
+      Check(body == "h2-early",
+            "h2 header phase answers before the announced body arrives");
     }
 
     {

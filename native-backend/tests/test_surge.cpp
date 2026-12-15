@@ -480,9 +480,11 @@ void TestPluginRuntime() {
   head_phase.request_headers.push_back({"Content-Length", "9"});
   chain.Run(Hook::kOnRequestHead, &head_phase);
   Check(has_header(head_phase, "X-From-Script", "yes") &&
-            head_phase.request_body.empty() &&
             head_phase.url == "https://req.test/changed",
-        "header-phase script runs on headers, sees no body, rewrites the URL");
+        "header-phase script runs on headers and rewrites the URL");
+  Check(head_phase.request_body == "rewritten" &&
+            head_phase.request_body_replaced,
+        "header-phase body is recorded as a replacement, not a live body");
   head_phase.request_head_intercepted = true;
   chain.Run(Hook::kOnRequest, &head_phase);
   int script_traces = 0;
@@ -536,6 +538,23 @@ void TestMcpTools() {
   auto created = call("create_surge_rule",
                       R"({"name":"ads","type":"DOMAIN-SUFFIX","value":"ads.test","policy":"REJECT"})");
   Check(created.ok, "create_surge_rule succeeds");
+  Check(created.result_json.find("\"applied\":true") != std::string::npos,
+        "create reports applied:true when the category is enabled");
+  // A fresh document in production starts disabled; a rule created there must
+  // say so instead of looking live.
+  Check(call("remove_surge_rule", R"({"enabled":false})").ok,
+        "surge category can be switched off");
+  auto disabled_create = call(
+      "create_surge_rule",
+      R"({"type":"DOMAIN","value":"off.test","policy":"REJECT"})");
+  Check(disabled_create.ok &&
+            disabled_create.result_json.find("\"applied\":false") !=
+                std::string::npos &&
+            disabled_create.result_json.find("\"categoryEnabled\":false") !=
+                std::string::npos,
+        "create reports applied:false for a disabled category");
+  Check(call("remove_surge_rule", R"({"enabled":true})").ok,
+        "surge category is switched back on");
   auto listed = call("list_rules", "{}");
   Check(listed.ok && listed.result_json.find("surgeRules") != std::string::npos &&
             listed.result_json.find("ads.test") != std::string::npos &&

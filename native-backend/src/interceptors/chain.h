@@ -40,6 +40,10 @@ struct Exchange {
   std::string connect_url;
   std::vector<aquascope::http1::Header> request_headers;
   std::string request_body;
+  // Set when a header-phase script supplied a replacement request body. The
+  // client's own bytes are still consumed (the connection stays usable) but
+  // only this body is forwarded, and Content-Length follows it.
+  bool request_body_replaced = false;
   // Set by the transport when kOnRequestHead already ran for this exchange, so
   // header-only interceptors do not apply twice.
   bool request_head_intercepted = false;

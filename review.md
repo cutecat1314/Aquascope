@@ -1635,3 +1635,55 @@ MCP 状态用 `rules`，持久化文档用 `list`，而 `SurgeTable::Load` 只�
 - 头部阶段只覆盖 HTTP/1.1；HTTP/2 的 `requires-body=false` 脚本仍在正文就绪后执行（时序不提前），这是已知不对称。
 - 头部阶段不能改写正文，也不能改变已声明的正文长度；短路时连接在响应后关闭。
 - 设备侧仍未验证（无设备）：真机上的上传中断、VPN 链路与 QuickJS 行为都没有结论。
+
+---
+
+# R15 收口：HTTP/2 头部阶段、正文替换、类别开关可见性（2026-12-15）
+
+R14 遗留四条，本轮解决其中三条工程项，第四条（设备）复核后仍不可做。
+
+## 1. HTTP/2 头部阶段
+
+`ProtocolSession::H2` 在 `kHeaders` 事件（`FromH2Request` 之后、任何 DATA 之前）构造头部交换体并跑 `kOnRequestHead`：
+
+- 短路（合成响应/REJECT）时直接把响应写入该流的 `Pipe`，`head_answered=true`，并立即 `capture.begin/complete`；
+- 后续到达的 DATA 被丢弃，但**照常归还连接级与流级流控窗口**，避免客户端因窗口耗尽而卡死、也避免影响同连接上的其他流；
+- 未短路时把 `method`/`headers`/`url`/正文替换带入 `Exchange()`，并传 `request_head_intercepted=true`，缓冲阶段不再重复执行同一脚本。
+
+## 2. 头部阶段改写正文与 Content-Length
+
+`Exchange::request_body_replaced` 表示"头部阶段提供了替换正文"。HTTP/1.1 的实现是：客户端字节**仍然读完**（否则 keep-alive 连接上的下一个请求会从残留字节里解析），但 `body` 被替换，`Content-Length` 在 `Exchange` 里按替换后的长度重算。HTTP/2 侧替换正文直接作为流正文发送，`content-length` 同样按实际正文写出。
+
+这解决了"头部阶段不能改写正文"的限制，但没有也不可能改变**客户端要发多少字节**——那是客户端已声明的，代理只能选择读完或丢弃。
+
+## 3. 类别开关不再静默
+
+新建规则文档默认 `enabled:false`（既有设计，与 UI 一致），此前 MCP `create_*` 只返回 `created:true`，调用方会以为规则已生效。现在结果额外带 `categoryEnabled` 与 `applied`：`applied:false` 明确表示"已存储但引擎不会匹配，需用 `setConfig` 打开类别开关"。
+
+## 4. 测试
+
+- `SURGE.rules`：头部阶段 `requires-body=false` 脚本记录替换正文并置 `request_body_replaced`；`create_*` 在类别启用时 `applied:true`、关闭时 `applied:false` + `categoryEnabled:false`。
+- `PRODUCTION.protocol` 新增三条端到端用例：
+  - **H2 头部阶段**：客户端只发 HEADERS（声明 1 MB）从不发 DATA，仍收到 418 与 `h2-early` 正文；
+  - **HTTP/1.1 正文替换**：脚本把 5 字节上传换成 `replaced-by-header`，上游 echo 回来的正是替换正文（证明 `Content-Length` 已按替换长度重算）；
+  - 既有的 H1 提前响应/提前 REJECT 用例继续覆盖时序。
+
+## 5. 验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| CTest | **66/66** |
+| Node ArkTS | **216/216** |
+| `ci_native.ps1 -HostOnly` | 退出 0，`CI_TOTAL 48.41s`，审计 `blocking:0`、`stale:0`、`contract_mismatch:0` |
+| 契约/存储 `--check` | 退出 0 |
+| Debug / Release HAP | 均退出 0，包内容检查通过 |
+
+## 6. 设备侧：仍然无结论
+
+本轮再次执行 `hdc list targets`，输出仍为 `[Empty]`。因此以下三项**没有**结论，也不写成通过：
+
+1. 真机上传中断（客户端中途断开时 HTTP/1.1 连接不可复用、HTTP/2 流被重置的行为）；
+2. VPN 链路下的头部阶段（TUN 前向、CONNECT 复用）；
+3. 设备上 QuickJS 执行 Surge 脚本的时序与资源限制。
+
+`tool/device_acceptance.py` 的 11 项仍为 `unverified`，未手改。要推进需要接入设备并单独授权。
