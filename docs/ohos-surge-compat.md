@@ -57,9 +57,9 @@
 | --- | --- | --- |
 | `[Rule]` | 支持 | 复用规则行解析；参与首匹配扫描 |
 | `[URL Rewrite]` | 支持 | `<regex> <target> [status]`；target 必须是 `http(s)://`；status 仅允许 301/302/303/307/308（默认 302）；`$1` 等捕获展开只取首个匹配；在 `kExecute` 阶段生成 302/3xx 合成响应 |
-| `[Map Local]` | 支持 | `<regex> <relative-path> [status=…]`；路径必须是 SupportRoot 内的相对路径（拒绝绝对路径、盘符、`..`、反斜杠）；文件缺失返回 404 + `map_local_file_missing`；Content-Type 由扩展名推断 |
+| `[Map Local]` | 支持（含模块内嵌文件） | `<regex> <relative-path> [status=…]`；路径必须是 SupportRoot 内的相对路径（拒绝绝对路径、盘符、`..`、反斜杠）；**优先取插件 `files` 内嵌的同名文件（内存直出，不落盘）**，否则读 SupportRoot 磁盘文件；两者都没有返回 404 + `map_local_file_missing`；Content-Type 由扩展名推断 |
 | `[Header Rewrite]` | 支持 | `<regex> http-request\|http-response (set-header\|add-header\|del-header) <name> [value...]`；请求侧在 `kOnRequest`、响应侧在 `kOnResponse` 应用 |
-| `[Script]` | 支持 | `http-request\|http-response <regex> script-path=…[, argument=…][, requires-body=true]`；脚本源码先取插件 `files` 内嵌的同名文件，再取 SupportRoot 下的相对路径 |
+| `[Script]` | 支持（含头部阶段） | `http-request\|http-response <regex> script-path=…[, argument=…][, requires-body=true]`；脚本源码先取插件 `files` 内嵌的同名文件，再取 SupportRoot 下的相对路径；`requires-body=false` 的**请求**脚本在 `kOnRequestHead`（正文读取前）执行 |
 | `[MITM]` | 支持（接入解密白名单） | `hostname = a,b` 解析进 `SurgePlugin::mitm_hostnames`（去掉 `%APPEND%`，保留 `-host` 排除项），并在 `RuleEngine::Apply` 后按启用插件取并集交给 TLS 层：见 §4.1 |
 | `[General]`、`[Host]`、`[Body Rewrite]`、`[Panel]` 等 | 忽略 | 明确不执行，不猜测语义；加载不会因为出现这些章节而失败 |
 
@@ -83,7 +83,11 @@
 - 请求侧脚本：`{method, url, headers, body}` 就地改写；若返回 `{response:{status,headers,body}}` 则生成合成响应并短路。
 - 响应侧脚本：`{status|statusCode, headers, body}` 改写响应。
 - 脚本超时/异常/输出非 JSON 时该脚本被跳过（trace 不写），请求继续走其余拦截器。
-- `requires-body=true` 是**可用性守卫**：当请求/响应声明了正文（`Content-Length > 0` 或非 identity 的 `Transfer-Encoding`，且响应状态不是 1xx/204/304）但实际缓冲为空时，脚本被跳过并向 trace 写 `surge-plugin:requires-body-skip:<plugin>`，避免脚本基于空正文做错误决策。Aquascope 在 hook 之前总是先读完整个正文，所以正常流量下该标记不会延迟执行，也不会改变脚本拿到的 body。
+- **请求脚本分两阶段**（`Hook::kOnRequestHead` / `kOnRequest`）：
+  - `requires-body=false`：在**头部阶段**执行，早于请求正文读取。此时 `$request.body` 为空；脚本返回的 `body` 字段会被忽略（正文还不存在，静默丢弃会误导），但 `method`/`url`/`headers` 与合成响应都生效——这正是"上传未发完就能本地拒绝"的时序。
+  - `requires-body=true`：在正文缓冲完成后执行，能看到完整 body。若消息声明了正文（`Content-Length > 0` 或非 identity `Transfer-Encoding`；响应排除 1xx/204/304）而正文为空，则跳过并写 trace `surge-plugin:requires-body-skip:<plugin>`。
+  - 两阶段互斥：`kOnRequestHead` 跑过的交换体会置 `request_head_intercepted`，`kOnRequest` 不会再跑同一脚本。HTTP/2 目前只有缓冲阶段，`requires-body=false` 脚本在那里退化为正文就绪后执行（行为正确，时序不提前）。
+  - 头部阶段返回合成响应或 REJECT 时，客户端正文**不会被读取**，连接在响应后关闭；`Content-Length` 之后的字节不会进入上游。
 
 ### 4.1 `[MITM]` 与 TLS 解密
 
@@ -123,8 +127,8 @@
 
 1. `PROXY` 与命名代理组只放行，不选择上游/节点，也不参与分流统计。
 2. `[MITM]` 只扩展**解密主机范围**；模块脚本不会因此获得新的运行时能力，客户端仍必须信任本机 CA 才能完成解密。模块不能借 `[MITM]` 绕过用户黑名单或 `enableSsl` 总开关。
-3. `requires-body` 只是"正文缺失则跳过"的守卫；Aquascope 没有流式/按需正文通道，无法实现 Surge 的"头部先到、正文后到"时序。
-4. `[Map Local]` 只能读取磁盘上已存在的文件；插件 `files` 内嵌文件不会落盘，因此模块自带的本地映射文件不会自动可用。
+3. 头部阶段只覆盖 **HTTP/1.1**；HTTP/2 的 `requires-body=false` 脚本仍在正文就绪后执行，时序不提前。头部阶段也不能改写正文（返回的 `body` 被忽略），且不能改变客户端已声明的正文长度。
+4. `[Map Local]` 支持模块内嵌文件（内存直出）；未内嵌的路径仍只能读 SupportRoot 上已存在的文件。
 5. `[URL Rewrite]` 使用 `std::regex` 的捕获展开，命名捕获组、`%` 解码等 Surge 扩展未实现。
 6. 任何一条规则/模块格式错误都会使整份文档校验失败，进而阻止 `RuleEngine::Apply`——与既有规则一致，但对"导入社区模块"是硬失败而非跳过坏条目。
 7. `$persistentStore` 写入的 `surge_store.json` 是脚本数据，不登记在 24 条存储路径内，也不参与事务/版本管理；外部直接改写不会被感知。

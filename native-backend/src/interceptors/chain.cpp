@@ -27,6 +27,8 @@ const char* HookName(Hook hook) {
       return "onResponse";
     case Hook::kOnError:
       return "onError";
+    case Hook::kOnRequestHead:
+      return "onRequestHead";
     default:
       return "unknown";
   }

@@ -1012,6 +1012,10 @@ bool NativeBackend::CommitDocuments(const json::Value& source,
   // Validate using the candidate's inline values before publishing anything.
   interceptors::InterceptorChain validation;
   RuleEngine validator(root_, &validation);
+  // Validate `source`, not `candidate`: normalization already replaced inline
+  // map/rewrite/script payloads with sidecar references whose files are written
+  // further down, so validating the normalized form would read missing files.
+  // Loaders therefore accept both shapes (`list` and `rules`).
   if (!validator.Apply(source, version_ + 1, error)) return false;
   const auto tx =
       "rules-" + std::to_string(NowMs()) + "-" + std::to_string(version_ + 1);
@@ -1146,7 +1150,11 @@ mcp::McpCallResult NativeBackend::CallMcp(const std::string& name,
   auto after = mcp_rules_.State();
   if (result.ok && json::Serialize(before) != json::Serialize(after)) {
     auto candidate = documents_;
-    for (const auto& kind : {"block", "breakpoint", "map", "rewrite", "script"})
+    // Every rule kind the MCP surface can write must be copied back into the
+    // document snapshot, otherwise a successful tool call is reported as
+    // committed while the engine keeps the previous tables.
+    for (const auto& kind : {"block", "breakpoint", "map", "rewrite", "script",
+                             "surge", "plugin"})
       candidate.Set(kind, *after.Find(kind));
     const auto* filters = after.Find("host_filters");
     if (filters)

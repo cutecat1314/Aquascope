@@ -615,7 +615,7 @@ json::Value BuildScriptInput(const Exchange& exchange, bool response,
 }
 
 bool ApplyScriptResult(const json::Value& changed, bool response,
-                       Exchange* exchange) {
+                       bool body_available, Exchange* exchange) {
   if (!changed.IsObject()) return false;
   const json::Value* body = &changed;
   if (const json::Value* inner = changed.Find("response");
@@ -639,7 +639,9 @@ bool ApplyScriptResult(const json::Value& changed, bool response,
         exchange->request_headers = std::move(parsed);
       }
     }
-    if (content != nullptr && content->IsString()) {
+    // A header-phase script runs before the request body exists; a body it
+    // returns cannot be honoured and is ignored rather than silently dropped.
+    if (body_available && content != nullptr && content->IsString()) {
       exchange->request_body = content->string_value;
     }
     return false;
@@ -1014,6 +1016,16 @@ bool SurgeTable::Load(const json::Value& surge_document,
                       const json::Value& plugin_document,
                       const std::string& support_root, SurgeTable* out,
                       std::string* error) {
+  // Rule documents reach the engine in two shapes: the persisted form uses
+  // `list`, while the MCP rule service hands over `rules`. Both must load, or a
+  // successfully created surge rule/plugin would be reported as committed and
+  // then silently never applied.
+  auto entries = [](const json::Value& document) -> const json::Value* {
+    const json::Value* list = document.Find("list");
+    if (list != nullptr && list->IsArray()) return list;
+    const json::Value* rules = document.Find("rules");
+    return rules != nullptr && rules->IsArray() ? rules : nullptr;
+  };
   if (out == nullptr || !surge_document.IsObject() ||
       !plugin_document.IsObject()) {
     if (error) *error = "invalid_argument";
@@ -1067,7 +1079,7 @@ bool SurgeTable::Load(const json::Value& surge_document,
   };
 
   if (table.enabled_) {
-    const json::Value* list = surge_document.Find("list");
+    const json::Value* list = entries(surge_document);
     if (list != nullptr && list->IsArray()) {
       for (const json::Value& item : list->array) {
         if (!item.IsObject()) continue;
@@ -1139,7 +1151,7 @@ bool SurgeTable::Load(const json::Value& surge_document,
   const json::Value* plugins_enabled = plugin_document.Find("enabled");
   const bool plugins_on =
       plugins_enabled == nullptr || plugins_enabled->AsBool(true);
-  const json::Value* plugin_list = plugin_document.Find("list");
+  const json::Value* plugin_list = entries(plugin_document);
   if (plugins_on && plugin_list != nullptr && plugin_list->IsArray()) {
     for (const json::Value& item : plugin_list->array) {
       if (!item.IsObject()) continue;
@@ -1208,6 +1220,19 @@ bool SurgeTable::Load(const json::Value& surge_document,
           if (storage::ReadFileBytes(support_root + "/" + script.script_path,
                                      &content)) {
             script.source = std::move(content);
+          }
+        }
+      }
+      // Module-embedded Map Local payloads are served from memory. Community
+      // modules ship their mapped files in `files`, and writing them to the
+      // support root on every apply would make rule loading a storage writer.
+      if (files != nullptr) {
+        for (SurgeMapLocal& mapped : plugin.maps) {
+          if (!SafeRelativePath(mapped.path)) continue;
+          const json::Value* content = files->Find(mapped.path);
+          if (content != nullptr && content->IsString()) {
+            mapped.body = content->string_value;
+            mapped.embedded = true;
           }
         }
       }
@@ -1314,20 +1339,31 @@ SurgeInterceptor::SurgeInterceptor(SurgeTable table, script::FetchHandler fetch,
       fetch_(std::move(fetch)),
       request_fetch_(std::move(request_fetch)) {}
 
+bool SurgeInterceptor::ApplyRequestRules(Exchange* exchange) {
+  const SurgeMatch match = table_.Find(exchange->url, exchange->request_headers);
+  if (match.rule == nullptr) return false;
+  exchange->trace.push_back("surge:" + match.rule->policy_name + ":" +
+                            match.label);
+  if (match.rule->policy == SurgePolicy::kReject ||
+      match.rule->policy == SurgePolicy::kRejectDrop) {
+    exchange->blocked_request = true;
+    return true;
+  }
+  return false;
+}
+
 bool SurgeInterceptor::Run(Hook hook, Exchange* exchange, std::string* error) {
   if (exchange == nullptr) return false;
+  if (hook == Hook::kOnRequestHead) {
+    // The transport calls this before reading the body: rejection and
+    // header-only scripts can then answer an upload without buffering it.
+    if (ApplyRequestRules(exchange)) return true;
+    return RunPluginRequest(exchange, error, false);
+  }
   if (hook == Hook::kOnRequest) {
-    const SurgeMatch match = table_.Find(exchange->url, exchange->request_headers);
-    if (match.rule != nullptr) {
-      exchange->trace.push_back("surge:" + match.rule->policy_name + ":" +
-                                match.label);
-      if (match.rule->policy == SurgePolicy::kReject ||
-          match.rule->policy == SurgePolicy::kRejectDrop) {
-        exchange->blocked_request = true;
-        return true;
-      }
-    }
-    return RunPluginRequest(exchange, error);
+    if (!exchange->request_head_intercepted && ApplyRequestRules(exchange))
+      return true;
+    return RunPluginRequest(exchange, error, true);
   }
   if (hook == Hook::kExecute) {
     if (exchange->synthetic_response) return false;
@@ -1339,21 +1375,25 @@ bool SurgeInterceptor::Run(Hook hook, Exchange* exchange, std::string* error) {
   return false;
 }
 
-bool SurgeInterceptor::RunPluginRequest(Exchange* exchange,
-                                        std::string* error) {
+bool SurgeInterceptor::RunPluginRequest(Exchange* exchange, std::string* error,
+                                        bool body_available) {
   (void)error;
   for (const SurgePlugin& plugin : table_.plugins()) {
-    for (const SurgeHeaderRewrite& rewrite : plugin.header_rewrites) {
-      if (rewrite.response || !rewrite.pattern ||
-          !std::regex_search(exchange->url, *rewrite.pattern)) {
-        continue;
-      }
-      if (rewrite.action == "set-header") {
-        SetHeader(&exchange->request_headers, rewrite.name, rewrite.value);
-      } else if (rewrite.action == "add-header") {
-        AddHeader(&exchange->request_headers, rewrite.name, rewrite.value);
-      } else if (rewrite.action == "del-header") {
-        DeleteHeader(&exchange->request_headers, rewrite.name);
+    // Header rewrites do not depend on the body; keep them in the buffered
+    // phase so a script and a rewrite never apply twice.
+    if (body_available) {
+      for (const SurgeHeaderRewrite& rewrite : plugin.header_rewrites) {
+        if (rewrite.response || !rewrite.pattern ||
+            !std::regex_search(exchange->url, *rewrite.pattern)) {
+          continue;
+        }
+        if (rewrite.action == "set-header") {
+          SetHeader(&exchange->request_headers, rewrite.name, rewrite.value);
+        } else if (rewrite.action == "add-header") {
+          AddHeader(&exchange->request_headers, rewrite.name, rewrite.value);
+        } else if (rewrite.action == "del-header") {
+          DeleteHeader(&exchange->request_headers, rewrite.name);
+        }
       }
     }
     for (const SurgeScript& script : plugin.scripts) {
@@ -1362,7 +1402,16 @@ bool SurgeInterceptor::RunPluginRequest(Exchange* exchange,
           script.source.empty()) {
         continue;
       }
-      if (script.requires_body && exchange->request_body.empty() &&
+      // Header phase owns `requires-body=false` scripts; the buffered phase
+      // owns the rest, except when no header phase ran (HTTP/2, unit tests),
+      // where every script keeps running here.
+      const bool selected = body_available
+                                ? (script.requires_body ||
+                                   !exchange->request_head_intercepted)
+                                : !script.requires_body;
+      if (!selected) continue;
+      if (body_available && script.requires_body &&
+          exchange->request_body.empty() &&
           DeclaresBody(exchange->request_headers)) {
         exchange->trace.push_back("surge-plugin:requires-body-skip:" +
                                   plugin.name);
@@ -1379,7 +1428,7 @@ bool SurgeInterceptor::RunPluginRequest(Exchange* exchange,
         exchange->trace.push_back("surge-plugin:script:" + plugin.name);
         return false;
       }
-      ApplyScriptResult(changed, false, exchange);
+      ApplyScriptResult(changed, false, body_available, exchange);
       exchange->trace.push_back("surge-plugin:script:" + plugin.name);
     }
   }
@@ -1423,13 +1472,17 @@ bool SurgeInterceptor::RunPluginExecute(Exchange* exchange,
       }
       std::string body;
       int status = mapped.status;
-      if (!storage::ReadFileBytes(table_.support_root() + "/" + mapped.path,
-                                  &body)) {
+      const bool found =
+          mapped.embedded ||
+          storage::ReadFileBytes(table_.support_root() + "/" + mapped.path,
+                                 &body);
+      if (!found) {
         status = 404;
         body = "map_local_file_missing";
         exchange->response_headers.clear();
         exchange->response_headers.push_back({"Content-Type", "text/plain"});
       } else {
+        if (mapped.embedded) body = mapped.body;
         exchange->response_headers.clear();
         exchange->response_headers.push_back(
             {"Content-Type", ContentTypeFor(mapped.path)});
@@ -1483,7 +1536,7 @@ bool SurgeInterceptor::RunPluginResponse(Exchange* exchange,
       }
       json::Value changed;
       if (!json::Parse(output, &changed).ok || !changed.IsObject()) continue;
-      ApplyScriptResult(changed, true, exchange);
+      ApplyScriptResult(changed, true, true, exchange);
       exchange->trace.push_back("surge-plugin:script:" + plugin.name);
     }
   }

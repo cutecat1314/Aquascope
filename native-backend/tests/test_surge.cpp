@@ -267,7 +267,7 @@ void TestPluginRuntime() {
   auto plugins = ParseJson(R"({"enabled":true,"list":[{
     "id":"plg_0123456789abcdef0123456789abcdef",
     "name":"Runtime",
-    "module":"[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n^https?://missing\\.test/ absent.json\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://req\\.test/ script-path=req.js\nhttp-request ^https?://mock\\.test/ script-path=mock.js\nhttp-response ^https?://resp\\.test/ script-path=resp.js\nhttp-request ^https?://fetch\\.test/ script-path=fetch.js\nhttp-request ^https?://store\\.test/ script-path=store.js\nhttp-request ^https?://load\\.test/ script-path=load.js\nhttp-request ^https?://needsbody\\.test/ script-path=body.js, requires-body=true\nhttp-response ^https?://needsbody\\.test/ script-path=respbody.js, requires-body=true\n",
+    "module":"[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n^https?://missing\\.test/ absent.json\n^https?://embedded\\.test/ embedded.json\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://req\\.test/ script-path=req.js\nhttp-request ^https?://mock\\.test/ script-path=mock.js\nhttp-response ^https?://resp\\.test/ script-path=resp.js\nhttp-request ^https?://fetch\\.test/ script-path=fetch.js\nhttp-request ^https?://store\\.test/ script-path=store.js\nhttp-request ^https?://load\\.test/ script-path=load.js\nhttp-request ^https?://needsbody\\.test/ script-path=body.js, requires-body=true\nhttp-response ^https?://needsbody\\.test/ script-path=respbody.js, requires-body=true\n",
     "files": {
       "req.js": "$done({headers: {'X-From-Script': 'yes'}, body: 'rewritten', url: 'https://req.test/changed'});",
       "mock.js": "$done({response: {status: 403, headers: {'Content-Type': 'text/plain'}, body: 'denied'}});",
@@ -276,7 +276,8 @@ void TestPluginRuntime() {
       "store.js": "$persistentStore.write('stored-value', 'token'); $done({});",
       "load.js": "$done({headers: {'X-Stored': String($persistentStore.read('token'))}});",
       "body.js": "$done({headers: {'X-Body-Script': 'ran'}});",
-      "respbody.js": "$done({body: 'response-body-ran'});"
+      "respbody.js": "$done({body: 'response-body-ran'});",
+      "embedded.json": "{\"embedded\":true}"
     }
   }]})");
   SurgeTable table;
@@ -335,6 +336,15 @@ void TestPluginRuntime() {
             missing.status == 404 && missing.response_body == "map_local_file_missing" &&
             missing.response_reason == "Not Found",
         "Map Local reports a missing file as 404 Not Found");
+
+  Exchange embedded;
+  embedded.url = "https://embedded.test/anything";
+  embedded.method = "GET";
+  const auto embedded_result = chain.Run(Hook::kExecute, &embedded);
+  Check(embedded_result == aquascope::interceptors::ChainResult::kShortCircuit &&
+            embedded.status == 200 &&
+            embedded.response_body == "{\"embedded\":true}",
+        "Map Local serves a plugin-embedded file without writing it to disk");
 
   Exchange header_request;
   header_request.url = "https://hdr.test/x";
@@ -461,6 +471,39 @@ void TestPluginRuntime() {
   chain.Run(Hook::kOnResponse, &buffered_response);
   Check(buffered_response.response_body == "response-body-ran",
         "response requires-body script rewrites a buffered body");
+
+  // Header phase: a `requires-body=false` request script runs as soon as the
+  // head is parsed, sees no body, and must not run again once the body exists.
+  Exchange head_phase;
+  head_phase.url = "https://req.test/x";
+  head_phase.method = "POST";
+  head_phase.request_headers.push_back({"Content-Length", "9"});
+  chain.Run(Hook::kOnRequestHead, &head_phase);
+  Check(has_header(head_phase, "X-From-Script", "yes") &&
+            head_phase.request_body.empty() &&
+            head_phase.url == "https://req.test/changed",
+        "header-phase script runs on headers, sees no body, rewrites the URL");
+  head_phase.request_head_intercepted = true;
+  chain.Run(Hook::kOnRequest, &head_phase);
+  int script_traces = 0;
+  for (const auto& entry : head_phase.trace) {
+    if (entry == "surge-plugin:script:Runtime") ++script_traces;
+  }
+  Check(script_traces == 1,
+        "buffered phase does not re-run a header-only script");
+
+  Exchange body_head;
+  body_head.url = "https://needsbody.test/x";
+  body_head.method = "POST";
+  body_head.request_headers.push_back({"Content-Length", "5"});
+  chain.Run(Hook::kOnRequestHead, &body_head);
+  Check(!has_header(body_head, "X-Body-Script", "ran"),
+        "requires-body script does not run in the header phase");
+  body_head.request_head_intercepted = true;
+  body_head.request_body = "hello";
+  chain.Run(Hook::kOnRequest, &body_head);
+  Check(has_header(body_head, "X-Body-Script", "ran"),
+        "requires-body script runs once the buffered body exists");
 }
 
 void TestRuleIds() {

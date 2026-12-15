@@ -316,6 +316,53 @@ int main() {
     }
 
     {
+      // Header phase: a Surge request script without requires-body answers the
+      // upload from the head alone. The client advertises a 1 MB body and sends
+      // none, so a body-buffering implementation would block until the test
+      // timeout instead of producing this response.
+      Check(app.CallMcp("create_plugin",
+                        R"({"name":"early","module":"[Script]\nhttp-request ^https?://early\\.test/ script-path=early.js\n","files":{"early.js":"$done({response:{status:418, headers:{'Content-Type':'text/plain'}, body:'early-local'}});"}})")
+                .ok,
+            "early-response plugin is committed");
+      // A freshly created category is disabled by design (EmptyRules writes
+      // `enabled:false`); the category switch is setConfig, not the per-rule
+      // set_rules_enabled tool.
+      Check(app.Handle("setConfig", R"({"id":"plugin","enabled":true})").ok,
+            "plugin category is enabled");
+      auto client = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      if (!client) {
+        Check(false, "early-response client connects");
+      } else {
+        client->Write(
+            "POST http://early.test/upload HTTP/1.1\r\nHost: early.test\r\n"
+            "Content-Length: 1000000\r\nConnection: close\r\n\r\n");
+        Check(client->Ready(3000),
+              "header-phase script answers before the request body arrives");
+        Check(Response(*client) == "418:early-local",
+              "header-phase script returns a local response without the body");
+      }
+      Check(app.CallMcp("create_surge_rule",
+                        R"({"type":"DOMAIN","value":"early-reject.test","policy":"REJECT"})")
+                .ok,
+            "early-reject surge rule is committed");
+      Check(app.Handle("setConfig", R"({"id":"surge","enabled":true})").ok,
+            "surge category is enabled");
+      auto rejected = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      if (!rejected) {
+        Check(false, "early-reject client connects");
+      } else {
+        rejected->Write(
+            "POST http://early-reject.test/upload HTTP/1.1\r\nHost: "
+            "early-reject.test\r\nContent-Length: 1000000\r\nConnection: "
+            "close\r\n\r\n");
+        Check(rejected->Ready(3000),
+              "surge rejection answers before the request body arrives");
+        Check(ResponseHeadOnly(*rejected).find(" 403 ") != std::string::npos,
+              "surge REJECT blocks an upload from the header phase");
+      }
+    }
+
+    {
       // Cleartext HTTP/2 prior knowledge inside a plaintext CONNECT. The
       // tunnel marker only says "not TLS", so the proxy must not hand the
       // preface to the HTTP/1.1 parser; the bytes have to reach the origin

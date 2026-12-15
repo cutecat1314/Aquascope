@@ -66,7 +66,9 @@ class ProtocolSession {
       const std::string& scheme, interceptors::Exchange* exchange,
       std::string* error,
       std::function<bool(const interceptors::Exchange&)> stream_head = {},
-      std::function<bool(const std::string&)> stream_bytes = {});
+      std::function<bool(const std::string&)> stream_bytes = {},
+      const std::string& url_override = std::string(),
+      bool request_head_intercepted = false);
   bool Tunnel(net::Stream& client, const std::string& host, uint16_t port,
               bool tls_upstream, std::string* error,
               const std::string& prefix = std::string(),

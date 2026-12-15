@@ -1008,10 +1008,63 @@ bool ProtocolSession::Http(net::Stream& client, const std::string& scheme,
       return false;
     if (!authority.empty() && !http1::HasHeader(request.headers, "Host"))
       request.headers.push_back({"Host", authority});
+    // Header phase: Surge rule rejection and header-only request scripts run
+    // before the body is buffered, so an upload can be answered without being
+    // read. Framing is fixed from the original head; a script may not change
+    // how many bytes the client is about to send.
+    const auto framing = http1::FramingFromHeaders(request.headers, false);
+    const std::string original_host = HeaderOf(request.headers, "Host");
+    const std::string base_url =
+        request.target.find("://") != std::string::npos
+            ? request.target
+            : scheme + "://" + original_host + request.target;
+    interceptors::Exchange head_exchange;
+    head_exchange.protocol =
+        request.version == "HTTP/2" ? "HTTP/2" : "HTTP/1.1";
+    head_exchange.epoch = options_.epoch;
+    head_exchange.method = request.method;
+    head_exchange.url = base_url;
+    head_exchange.connect_url = base_url;
+    head_exchange.request_headers = request.headers;
+    if (running_ != nullptr) {
+      head_exchange.cancelled = [running = running_] {
+        return !running->load();
+      };
+    }
+    const auto head_chain = chain_->Freeze();
+    const bool head_short =
+        head_chain->Run(interceptors::Hook::kOnRequestHead, &head_exchange) ==
+            interceptors::ChainResult::kShortCircuit ||
+        head_exchange.blocked_request || head_exchange.synthetic_response;
+    if (head_short) {
+      head_exchange.request_id =
+          capture_.next_id ? capture_.next_id() : 1;
+      if (head_exchange.status == 0) {
+        head_exchange.status =
+            head_exchange.blocked_request && !head_exchange.synthetic_response
+                ? 403
+                : 200;
+      }
+      if (head_exchange.blocked_request && !head_exchange.synthetic_response)
+        head_exchange.response_reason = "Blocked";
+      if (head_exchange.synthetic_response)
+        head_chain->Run(interceptors::Hook::kOnResponse, &head_exchange);
+      if (capture_.begin) capture_.begin(head_exchange);
+      if (capture_.complete) capture_.complete(head_exchange);
+      if (!SendResponse(client, head_exchange)) return false;
+      // The client body was never read; the connection cannot be reused.
+      return true;
+    }
+    request.headers = head_exchange.request_headers;
+    if (!head_exchange.method.empty()) request.method = head_exchange.method;
+    if (!http1::HasHeader(request.headers, "Host") && !original_host.empty())
+      request.headers.push_back({"Host", original_host});
+    const std::string url_override =
+        head_exchange.url == base_url ? std::string() : head_exchange.url;
     if (Lower(HeaderOf(request.headers, "Expect")) == "100-continue" &&
         !client.Write("HTTP/1.1 100 Continue\r\n\r\n"))
       return false;
-    if (!Body(client, http1::FramingFromHeaders(request.headers, false),
+    if (!Body(client, framing,
               [&](const std::string& bytes) {
                 return AppendBoundedBody(&body, bytes, error, true);
               })) {
@@ -1034,7 +1087,8 @@ bool ProtocolSession::Http(net::Stream& client, const std::string& scheme,
                    std::ostringstream size;
                    size << std::hex << bytes.size();
                    return client.Write(size.str() + "\r\n" + bytes + "\r\n");
-                 });
+                 },
+                 url_override, true);
     if (!ok) {
       if (!exchange.response_started) {
         exchange.status = 502;
@@ -1059,7 +1113,8 @@ bool ProtocolSession::Exchange(
     net::Stream* client, http1::RequestHead request, std::string body,
     const std::string& scheme, interceptors::Exchange* e, std::string* error,
     std::function<bool(const interceptors::Exchange&)> stream_head,
-    std::function<bool(const std::string&)> stream_bytes) {
+    std::function<bool(const std::string&)> stream_bytes,
+    const std::string& url_override, bool request_head_intercepted) {
   auto chain = chain_->Freeze();
   if (running_ != nullptr) {
     e->cancelled = [running = running_] { return !running->load(); };
@@ -1072,9 +1127,11 @@ bool ProtocolSession::Exchange(
       request.target.find("://") != std::string::npos
           ? request.target
           : scheme + "://" + HeaderOf(request.headers, "Host") + request.target;
+  if (!url_override.empty()) e->url = url_override;
   e->connect_url = e->url;
   e->request_headers = request.headers;
   e->request_body = std::move(body);
+  e->request_head_intercepted = request_head_intercepted;
   chain->Run(interceptors::Hook::kPreConnect, e);
   if (capture_.begin) capture_.begin(*e);
   bool completed = false;

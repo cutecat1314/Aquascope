@@ -66,6 +66,10 @@ struct SurgeMapLocal {
   std::shared_ptr<std::regex> pattern;
   std::string path;
   int status = 200;
+  // Set when the mapped file is embedded in the plugin's `files` map. The
+  // runtime serves it directly and never writes it to disk.
+  std::string body;
+  bool embedded = false;
 };
 
 struct SurgeScript {
@@ -128,7 +132,9 @@ class SurgeInterceptor : public Interceptor {
   bool Run(Hook hook, Exchange* exchange, std::string* error) override;
 
  private:
-  bool RunPluginRequest(Exchange* exchange, std::string* error);
+  bool ApplyRequestRules(Exchange* exchange);
+  bool RunPluginRequest(Exchange* exchange, std::string* error,
+                        bool body_available);
   bool RunPluginExecute(Exchange* exchange, std::string* error);
   bool RunPluginResponse(Exchange* exchange, std::string* error);
   SurgeTable table_;

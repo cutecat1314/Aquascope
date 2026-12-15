@@ -19,6 +19,11 @@ enum class Hook {
   kExecute = 2,
   kOnResponse = 3,
   kOnError = 4,
+  // Runs after the request head is parsed but before the request body is read.
+  // Only header-only mutations belong here (Surge request scripts without
+  // `requires-body` and Surge rule rejection); everything else keeps using
+  // kOnRequest, which sees the buffered body.
+  kOnRequestHead = 5,
 };
 
 enum class ChainResult {
@@ -35,6 +40,9 @@ struct Exchange {
   std::string connect_url;
   std::vector<aquascope::http1::Header> request_headers;
   std::string request_body;
+  // Set by the transport when kOnRequestHead already ran for this exchange, so
+  // header-only interceptors do not apply twice.
+  bool request_head_intercepted = false;
   std::string response_head;
   std::string response_reason;
   std::vector<aquascope::http1::Header> response_headers;

@@ -1579,3 +1579,59 @@ Aquascope 在 `kOnRequest`/`kOnResponse` 之前总是读完整个正文（`proto
 ## 5. 边界
 
 未新增 MCP 工具/存储路径/错误码；未改 `[MITM]` 之外的拦截器语义；未做设备侧 MITM 验证（无设备），因此"设备上确实能解密模块声明的主机"仍属未验证。UI 不展示派生主机名，客户端需通过 `get_ssl_proxying_list` 查看。
+
+---
+
+# R14 接线记录：头部阶段与模块内嵌 Map Local（2026-12-15）
+
+R13 遗留两条边界，本轮一并消掉：请求脚本"正文前执行"的时序，以及 `[Map Local]` 只能读磁盘。
+
+## 1. 新增 `Hook::kOnRequestHead`
+
+- `chain.h` 增加 `Hook::kOnRequestHead`（`HookName` 返回 `onRequestHead`），`Exchange` 增加 `request_head_intercepted`。
+- `ProtocolSession::Http` 在**解析完请求头、读取正文之前**构造一次头部交换体并跑 `kOnRequestHead`：
+  - Surge 规则判定（REJECT/REJECT-DROP）与 `requires-body=false` 的请求脚本在此阶段执行；
+  - 若短路（合成响应或 blocked），**不读取客户端正文**，直接回响应并关闭连接；捕获索引仍记录这条请求（`capture.begin/complete`）；
+  - 未短路时把脚本改过的 `headers`/`method`/`url` 传回，正文框架（framing）仍按**原始头**固定，脚本不能改变客户端已声明的字节数。
+- `Exchange(...)` 增加 `url_override` 与 `request_head_intercepted` 两个可选参数，`kOnRequest` 阶段据此跳过已执行过的脚本，避免重复。
+- 分阶段选择在 `SurgeInterceptor::RunPluginRequest(..., body_available)`：头部阶段只跑 `!requires_body`，缓冲阶段只跑 `requires_body`（若头部阶段没跑过则跑全部，保证 HTTP/2 与单测路径不丢脚本）。
+- 头部阶段返回的 `body` 被**显式忽略**（`ApplyScriptResult(..., body_available=false)`），因为正文还不存在；返回 `method`/`url`/`headers`/合成响应仍生效。
+
+## 2. `[Map Local]` 内嵌文件
+
+- `SurgeMapLocal` 增加 `body`/`embedded`；`SurgeTable::Load` 在解析插件时，若 `files` 里存在与 `path` 同名的条目，直接存入内存并标记 `embedded`——**不写 SupportRoot**，因此规则加载不会变成存储写入方。
+- `RunPluginExecute` 优先用内嵌内容，其次读磁盘；两者都没有才是 404 + `map_local_file_missing`。Content-Type 仍按路径扩展名推断。
+
+## 3. 同时修掉的两个真实缺陷
+
+### 3.1 MCP 写入的 surge/plugin 从不进入引擎
+
+`NativeBackend::CallMcp` 提交时只把 5 个旧类别（block/breakpoint/map/rewrite/script）从 `RuleService` 拷回 `documents_`，`surge`/`plugin` 被漏掉：工具返回 `ok`，规则却既不入引擎也不落盘。已补全为 7 类。
+
+### 3.2 `SurgeTable::Load` 不认 MCP 的 `rules` 键
+
+MCP 状态用 `rules`，持久化文档用 `list`，而 `SurgeTable::Load` 只读 `list`，所以即使 3.1 修好，MCP 新建的规则仍不生效。现在两种键都接受。
+
+> 尝试过把 `CommitDocuments` 的校验对象从 `source` 改成归一化后的 `candidate`，但 `candidate` 已把 map/rewrite/script 正文替换成 sidecar 路径、文件尚未写入，导致 `PRODUCTION.integration` 报 `rule_item_read_failed`。已回退并保留注释说明为何必须校验 `source`——正确修法是让加载器接受两种键（即 3.2）。
+
+## 4. 测试
+
+- `SURGE.rules` 新增：模块内嵌 Map Local 直出；头部阶段跑 `requires-body=false` 脚本且不见正文、能改 URL；`kOnRequest` 不重复执行；`requires-body=true` 在头部阶段不跑、正文就绪后跑一次。
+- `PRODUCTION.protocol` 新增两条端到端用例：客户端只发头、声明 `Content-Length: 1000000` 却不发正文，代理仍能在 3 s 内返回脚本合成响应（418）与 REJECT（403）——这直接证明"正文未到就决策"的时序，而不是只测函数。
+- 端到端用例还暴露了类别开关语义：新建规则文档默认 `enabled:false`，必须用 `setConfig`（类别开关）而非 `set_rules_enabled`（逐条）才会生效，已写入 SKILL。
+
+## 5. 验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| CTest | **66/66** |
+| Node ArkTS 测试 | **216/216** |
+| `ci_native.ps1 -HostOnly` | 退出 0，`CI_TOTAL 48.53s`，审计 `blocking:0`、`stale:0`、`contract_mismatch:0`、`integration_errors:0` |
+| 契约/存储 | 重新生成后 `--check` 退出 0（`writers.md` 行号随 `native_backend.cpp`/`protocol.cpp` 变化） |
+| Debug/Release HAP | 均退出 0，包内容检查通过 |
+
+## 6. 边界
+
+- 头部阶段只覆盖 HTTP/1.1；HTTP/2 的 `requires-body=false` 脚本仍在正文就绪后执行（时序不提前），这是已知不对称。
+- 头部阶段不能改写正文，也不能改变已声明的正文长度；短路时连接在响应后关闭。
+- 设备侧仍未验证（无设备）：真机上的上传中断、VPN 链路与 QuickJS 行为都没有结论。
