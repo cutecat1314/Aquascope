@@ -18,8 +18,6 @@ export interface NativeUiPorts {
   certificateFile?(payload: string): Promise<string | null>;
   configurationFile?(payload: string): Promise<string | null>;
   openUrl?(url: string): Promise<boolean>;
-  /** MCP server lifecycle changes; used to scope background-task holds. */
-  onMcpRunningChanged?(running: boolean): void;
   historyFile?(payload: string): Promise<string | null>;
   mediaFile?(payload: string): Promise<string | null>;
 }

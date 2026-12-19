@@ -15,10 +15,15 @@ export class NativeFormSchemas {
     const f = NativeFormSchemas.field, n = NativeFormSchemas.number, l = NativeFormSchemas.list;
     const base = [f('enabled','bool',[],'true'),f('name'),f('url', 'text', [], '*')];
     switch (feature) {
-      case 'map': return [...base, f('type','choice',['local','script'],'local'), l('item','mapItem','group')];
+      // A2: only the migrated subset is offered. Local bodies reach the MITM
+      // proxy; script maps have no hook in the pinned kernel.
+      case 'map': return [...base, f('type','choice',['local'],'local'), l('item','mapItem','group')];
       case 'mapItem': return [n('statusCode',100,599,'200'),l('headers','header','pairs'),f('body','multiline'),f('bodyType','choice',['text','base64','file'],'text'),f('bodyFile'),f('script','code')];
       case 'rewrite': return [...base,f('method','choice',['','GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']),f('type','choice',['requestReplace','responseReplace','requestUpdate','responseUpdate','redirect'],'requestUpdate'),l('items','rewriteItem')];
-      case 'rewriteItem': return [f('enabled','bool',[],'true'),f('type','choice',['redirect','replaceRequestLine','replaceRequestHeader','replaceRequestBody','replaceResponseStatus','replaceResponseHeader','replaceResponseBody','updateBody','addQueryParam','removeQueryParam','updateQueryParam','addHeader','removeHeader','updateHeader'],'updateBody'),l('values','rewriteValues','group')];
+      // A2: the bridge executes URL rewrites only. Header/body/query and
+      // request-line operations stay in the legacy documents but are no longer
+      // offered as new rules; the migration report lists existing ones.
+      case 'rewriteItem': return [f('enabled','bool',[],'true'),f('type','choice',['redirect'],'redirect'),l('values','rewriteValues','group')];
       case 'rewriteValues': return [f('key'),f('value','multiline'),f('useRegex','bool',[],'true'),f('redirectUrl'),f('method','choice',['','GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']),f('path'),f('queryParam'),n('statusCode',0,599),l('headers','header','pairs'),f('body','multiline'),f('bodyType','choice',['text','base64','file'],'text'),f('bodyFile')];
       case 'crypto': return [f('enabled','bool',[],'true'),f('name'),f('urlPattern','text',[],'*'),f('field'),l('config','cryptoConfig','group')];
       case 'cryptoConfig': return [f('key','secret'),f('iv','secret'),f('mode','choice',['ECB','CBC'],'ECB'),f('padding','choice',['PKCS7','ZeroPadding','NoPadding'],'PKCS7'),f('keyLength','numericChoice',['128','192','256'],'128'),f('ivSource','choice',['manual','prefix'],'manual'),n('ivPrefixLength',0,65536,'16')];
@@ -39,7 +44,8 @@ export class NativeFormSchemas {
       case 'remote': return [l('$root','remoteDevice')];
       case 'remoteDevice': return [f('name'),f('host'),f('port','optionalPort')];
       case 'block':
-        return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'), new NativeFormSpec('url', $r('app.string.native_form_url'), 'text'), new NativeFormSpec('type', $r('app.string.native_form_type'), 'choice', ["blockRequest", "blockResponse"])];
+        // A2: the proxy blocks at request time; response blocking has no hook.
+        return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'), new NativeFormSpec('url', $r('app.string.native_form_url'), 'text'), new NativeFormSpec('type', $r('app.string.native_form_type'), 'choice', ["blockRequest"])];
       case 'breakpoint':
         return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'), new NativeFormSpec('url', $r('app.string.native_form_url'), 'text'), new NativeFormSpec('interceptRequest', $r('app.string.native_form_interceptRequest'), 'bool'), new NativeFormSpec('interceptResponse', $r('app.string.native_form_interceptResponse'), 'bool')];
       case 'hosts':
@@ -51,7 +57,9 @@ export class NativeFormSchemas {
       case 'surge':
         return [new NativeFormSpec('enabled', $r('app.string.native_form_enabled'), 'bool'),
           new NativeFormSpec('name', $r('app.string.native_form_name'), 'text'),
-          new NativeFormSpec('type', $r('app.string.native_fields_type'), 'choice', ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6', 'URL-REGEX', 'USER-AGENT', 'DEST-PORT', 'FINAL']),
+          // A2: URL-REGEX / USER-AGENT need a request-level matcher the kernel
+          // does not provide; the migration report lists existing ones.
+          new NativeFormSpec('type', $r('app.string.native_fields_type'), 'choice', ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6', 'DEST-PORT', 'FINAL']),
           new NativeFormSpec('value', $r('app.string.native_fields_value'), 'text'),
           new NativeFormSpec('policy', $r('app.string.native_fields_policy'), 'choice', ['DIRECT', 'PROXY', 'REJECT', 'REJECT-DROP'])];
       case 'plugin':

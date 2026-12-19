@@ -28,6 +28,8 @@ export const PATH_RULES: PathRule[] = [
   { logical: 'history_dir', root: 'support', relative: 'history' },
   { logical: 'history_file', root: 'support', relative: 'history/<basename>' },
   { logical: 'favorites', root: 'support', relative: 'favorites.json' },
+  { logical: 'mihomo_connection_history', root: 'support', relative: 'mihomo/connection-history.json' },
+  { logical: 'mihomo_connection_favorites', root: 'support', relative: 'mihomo/connection-favorites.json' },
   { logical: 'report_servers', root: 'support', relative: 'report_servers.json' },
   { logical: 'ui_config', root: 'support', relative: 'ui_config.json' },
   { logical: 'ca_certificate', root: 'support', relative: 'ca.crt' },

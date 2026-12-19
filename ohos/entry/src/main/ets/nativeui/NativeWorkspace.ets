@@ -2,6 +2,8 @@ import { MihomoDashboard } from '../mihomo/pages/MihomoDashboard';
 import { MihomoPolicy } from '../mihomo/pages/MihomoPolicy';
 import { MihomoRequests } from '../mihomo/pages/MihomoRequests';
 import { MihomoConfigHome } from '../mihomo/pages/MihomoConfigHome';
+import { MihomoHistoryPage } from '../mihomo/pages/MihomoHistoryPage';
+import { MihomoFavoritesPage } from '../mihomo/pages/MihomoFavoritesPage';
 import { DeepLinkTarget, takeDeepLink } from '../mihomo/data/MihomoDeepLink';
 import { NativeRequestDetail } from './NativeRequestDetail';
 import { NativeConfigPage } from './NativeConfigPage';
@@ -10,11 +12,8 @@ import { NativeAdvancedPage } from './NativeAdvancedPage';
 import { NativeFeatureHub } from './NativeFeatureHub';
 import { NativeCertificatePage } from './NativeCertificatePage';
 import { NativeAboutPage } from './NativeAboutPage';
-import { NativeHistoryPage } from './NativeHistoryPage';
 import { NativePausedPage } from './NativePausedPage';
-import { NativeMcpPage } from './NativeMcpPage';
 import { NativeReplayPage } from './NativeReplayPage';
-import { NativeFavoritesPage } from './NativeFavoritesPage';
 import { NativeDocumentPage } from './NativeDocumentPage';
 import { NativeRulePage } from './NativeRulePage';
 import { NativeXmlPage, NativeTextPage, NativeUnicodePage, NativeCertificateHashPage, NativeJsonTreePage } from './NativeToolPages';
@@ -137,15 +136,13 @@ export struct NativeWorkspace {
             } else if (this.feature === 'about') {
               NativeAboutPage().width('100%').height('100%')
             } else if (this.feature === 'history') {
-              NativeHistoryPage().width('100%').height('100%')
+              MihomoHistoryPage().width('100%').height('100%')
             } else if (this.feature === 'paused') {
               NativePausedPage().width('100%').height('100%')
-            } else if (this.feature === 'mcp') {
-              NativeMcpPage().width('100%').height('100%')
             } else if (this.feature === 'replay') {
               NativeReplayPage().width('100%').height('100%')
             } else if (this.feature === 'favorites') {
-              NativeFavoritesPage().width('100%').height('100%')
+              MihomoFavoritesPage().width('100%').height('100%')
             } else if (this.feature === 'capture' || this.feature === 'records' || this.feature === 'requestActions') {
               MihomoRequests({ secondary: true }).width('100%').height('100%')
             } else if (this.feature === 'http') {

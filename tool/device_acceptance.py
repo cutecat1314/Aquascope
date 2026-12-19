@@ -332,101 +332,27 @@ def load_manual(path: Path | None, selected: set[str]) -> dict[str, dict[str, An
     return out
 
 
-# Keep in sync with native-backend/src/mcp/surface.cpp (destructive flags) and
-# contracts/mcp-surface.json. A drifting count fails the case instead of being
-# silently accepted.
-EXPECTED_MCP_TOOLS = 51
-EXPECTED_CONFIRMATION_TOOLS = 14
-
-
-def _expect(condition: bool, message: str) -> None:
-    if not condition:
-        raise AssertionError(message)
-
-
 def _mcp_failure_reason(error: McpError) -> str:
     return f"mcp unavailable: {str(error)[:240]}"
 
 
 def run_mcp_boundary(hdc: Hdc, args: argparse.Namespace) -> dict[str, Any]:
-    """Case 5.14: loopback auth, confirmation and default redaction checks."""
-    case = case_by_id("5.14")
-    result = planned_result(case, "blocked", "MCP boundary checks did not complete")
-    observations: list[dict[str, Any]] = []
-    forward: Forward | None = None
-    try:
-        forward = Forward(hdc, args.mcp_port, args.device_mcp_port)
-        with forward:
-            token = read_mcp_token(hdc, args.bundle)
-            session = McpSession(args.mcp_port, token)
-            anonymous, _ = session.rpc("tools/list", {}, authenticated=False)
-            observations.append({"check": "anonymous_tools_list", "http": anonymous})
-            _expect(anonymous == 401, "anonymous_mcp_request_accepted")
-            wrong_status, _ = McpSession(args.mcp_port, "0" * 48).rpc("tools/list", {})
-            observations.append({"check": "wrong_token", "http": wrong_status})
-            _expect(wrong_status in (401, 429), "wrong_token_not_rejected")
-            status, body = session.rpc("tools/list", {})
-            tools = ((body or {}).get("result") or {}).get("tools") or []
-            confirm_count = sum(1 for tool in tools if tool.get("confirmationRequired") is True)
-            observations.append({"check": "tools_list", "http": status,
-                                 "tools": len(tools),
-                                 "confirmationRequired": confirm_count})
-            _expect(status == 200, "tools_list_http_failed")
-            _expect(len(tools) == EXPECTED_MCP_TOOLS, "tool_count_changed")
-            _expect(all("confirmationRequired" in tool for tool in tools),
-                    "confirmationRequired_missing")
-            _expect(confirm_count == EXPECTED_CONFIRMATION_TOOLS,
-                    "confirmation_tool_count_changed")
-            for name in ("send_request", "clear_session"):
-                try:
-                    session.call(name, {})
-                except McpError as error:
-                    _expect("confirmation_required" in str(error),
-                            f"{name}_returned_unexpected_error")
-                else:
-                    raise AssertionError(f"{name}_accepted_without_confirm")
-            observations.append({"check": "confirmation_required",
-                                 "tools": ["send_request", "clear_session"]})
-            try:
-                session.call("get_flow_body", {"recordId": 1})
-            except McpError as error:
-                _expect("raw_content_redacted" in str(error), "raw_body_not_denied")
-            else:
-                raise AssertionError("raw_body_allowed_by_default")
-            observations.append({"check": "raw_body_default_denied", "ok": True})
-            audit = hdc.run("shell", "-b", args.bundle, "cat",
-                            "data/storage/el2/base/files/mcp-audit.jsonl")
-            audit_text = audit.stdout if audit.returncode == 0 else ""
-            observations.append({
-                "check": "audit_contains_no_token",
-                "readable": audit.returncode == 0,
-                "bytes": len(audit_text.encode("utf-8", "replace")),
-                "credentialLeaked": bool(token) and token in audit_text,
-            })
-            _expect(audit.returncode == 0, "audit_unreadable")
-            _expect(token not in audit_text, "audit_contains_token")
-        result["status"] = "pass"
-        result["reason"] = "loopback auth, confirmation and redaction checks passed"
-    except Inconclusive as error:
-        result["status"] = "inconclusive"
-        result["reason"] = str(error)[:300]
-    except McpError as error:
-        result["status"] = "inconclusive"
-        result["reason"] = _mcp_failure_reason(error)
-    except (AssertionError, OSError, subprocess.TimeoutExpired,
-            http.client.HTTPException) as error:
-        result["status"] = "fail"
-        result["reason"] = (str(error) or type(error).__name__)[:300]
-    finally:
-        cleanup_ok = None if forward is None else forward.cleanup_ok
-        result["observations"] = sanitize(observations)
-        result["cleanup"] = {"attempted": forward is not None, "ok": cleanup_ok,
-                             "plan": ["remove temporary fport"]}
-        if cleanup_ok is False and result["status"] == "pass":
-            result["status"] = "fail"
-            result["reason"] = "fport_cleanup_failed"
-    return result
+    """Case 5.14: the embedded capture MCP service was retired (A2 decision 4).
 
+    The active MCP surface is the stdio server in mcp/ (8 mihomo tools). It is
+    covered by ``mihomo/tools/device/90-mcp-device.ps1`` and does not use the
+    legacy HTTP bearer endpoint, so this case reports the retirement instead of
+    connecting to a service the app no longer starts.
+    """
+    case = case_by_id("5.14")
+    result = planned_result(case, "blocked",
+                            "retired: embedded capture MCP removed; use 90-mcp-device.ps1")
+    result["observations"] = [{"check": "mcp_surface_retired",
+                               "contract": "contracts/mcp-surface.json",
+                               "tools": 8,
+                               "transport": "stdio"}]
+    result["cleanup"] = {"attempted": False, "ok": None, "plan": []}
+    return result
 
 def run_map_local_rule(hdc: Hdc, args: argparse.Namespace) -> dict[str, Any]:
     """Case 5.4: create, exercise and always remove one temporary map rule."""

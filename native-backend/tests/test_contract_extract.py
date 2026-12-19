@@ -17,7 +17,7 @@ SOURCES = [
     "native-backend/src/runtime/router.cpp",
     "native-backend/src/tools/features.cpp",
     "native-backend/src/tools/tools.cpp",
-    "native-backend/src/mcp/surface.cpp",
+    "mcp/src/tools.ts",
     "native-backend/src/core/core.cpp",
     "ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets",
     "contracts/baseline/ui-errors.json",
@@ -79,19 +79,23 @@ class ContractExtractTest(unittest.TestCase):
         self.assertTrue(by_code["port_in_use"]["retriable"])
         self.assertFalse(by_code["invalid_editor_arguments"]["retriable"])
 
-    def test_mcp_surface_covers_routes_auth_and_tools(self):
+    def test_mcp_surface_covers_stdio_auth_and_tools(self):
         contract = load("mcp-surface.json")
-        self.assertEqual(contract["route"], "/mcp")
-        self.assertEqual(contract["auth"]["scheme"], "bearer")
-        self.assertEqual(contract["auth"]["header"], "Authorization")
-        self.assertIn("/mcp/setup.sh", contract["setup_paths"])
+        self.assertEqual(contract["transport"], "stdio")
+        self.assertEqual(contract["auth"]["scheme"], "environment")
+        self.assertEqual(contract["auth"]["variable"], "AQUASCOPE_CONTROLLER_SECRET")
+        self.assertFalse(contract["auth"]["mobile_only"])
+        self.assertNotIn("route", contract)
+        self.assertNotIn("setup_paths", contract)
         names = {item["name"] for item in contract["tools"]}
+        self.assertEqual(contract["count"], 8)
         self.assertEqual(len(names), contract["count"])
-        self.assertGreaterEqual(len(names), 40)
-        self.assertTrue(
-            {"get_proxy_status", "list_flows", "replay_flow", "create_rewrite",
-             "clear_session", "generate_code"}.issubset(names)
-        )
+        self.assertEqual(names, {
+            "list_proxies", "get_version", "get_recent_connections", "get_traffic",
+            "select_proxy", "test_delay", "test_group_delay", "update_subscription"
+        })
+        self.assertNotIn("get_proxy_status", names)
+        self.assertNotIn("create_surge_rule", names)
 
     def test_generated_contracts_are_current(self):
         result = subprocess.run(

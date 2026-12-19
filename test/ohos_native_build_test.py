@@ -138,15 +138,15 @@ class OhosNativeBuildTest(unittest.TestCase):
         with ZipFile(self.hap) as package:
             ark = package.read('ets/modules.abc')
             for name in ['NativeWorkspace', 'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome',
-                         'MihomoIndex', 'MihomoSessionDetail', 'NativeRequestDetail',
+                         'MihomoIndex', 'MihomoSessionDetail', 'MihomoHistoryPage', 'MihomoFavoritesPage',
+                         'ConnectionLibrary', 'NativeRequestDetail',
                          'NativeConfigPage', 'NativeToolRunner', 'NativeDetailCodec',
                          'NativeAdvancedPage', 'NativeAdvancedCodec', 'NativeCodeEditor', 'NativeCodeCodec',
                          'NativeJsonTree', 'NativeCore', 'CoreRuntime', 'NativeUiStore', 'EntryNativePorts',
                          'NativeFeatureHub', 'NativeUiCatalog', 'NativeNavigation', 'NativeQrPreview',
                          'NativeSecondaryHeader', 'NativeDocumentForm', 'NativeFormCodec',
                          'NativeCertificatePage', 'NativeCertificateCodec', 'NativeFormSchemas', 'NativeFormLabels',
-                         'NativeAboutPage', 'NativeAboutInfo', 'NativeHistoryPage', 'NativeHistoryCodec',
-                         'OhosDocuments']:
+                         'NativeAboutPage', 'NativeAboutInfo', 'OhosDocuments']:
                 self.assertIn(name.encode(), ark, f'{name} missing from compiled ArkUI')
             for retired in [b'FlutterAbility', b'FlutterPage', b'MethodChannel']:
                 self.assertNotIn(retired, ark)

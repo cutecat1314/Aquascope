@@ -49,6 +49,15 @@ function catalogFeatures() {
   }
   return ids;
 }
+/** Entries whose last constructor argument is `true` (hidden from every list). */
+function hiddenCatalogFeatures() {
+  const source = read(path.join(ets, 'NativeUiCatalog.ets'));
+  const ids = new Set();
+  for (const match of source.match(/NativeFeatureLink\('([^']+)'[^\n]*,\s*true\)/g) || []) {
+    ids.add(match.replace(/NativeFeatureLink\('/, '').replace(/'[^\n]*$/, ''));
+  }
+  return ids;
+}
 
 test('every native backend action has a localized ArkUI label', () => {
   const labelled = casesOf('NativeActionLabels.ets', '');
@@ -94,7 +103,7 @@ test('empty states and selection semantics offer a recovery action across list s
   const expected = {
     'NativeHistoryPage.ets': ['native_history_empty_title', "this.run('history_import')"],
     'NativeFavoritesPage.ets': ['native_favorites_empty_hint', "openFeature('records')"],
-    'NativePausedPage.ets': ['native_paused_empty_hint', "openFeature('breakpoint')"],
+    'NativePausedPage.ets': ['native_paused_empty_hint', "showAllFeatures()"],
     'NativeReplayPage.ets': ['native_replay_empty_hint', "this.run('new')"],
     'NativeRulePage.ets': ['native_form_rules_empty', "this.run('new')"],
     'NativeFeatureHub.ets': ['native_search_empty_hint', "this.query = ''"]
@@ -162,7 +171,9 @@ test('every catalog feature reaches a dedicated native screen', () => {
     .map((value) => value.replace(/.*'([^']+)'/, '$1')));
   for (const feature of rules) routed.add(feature);
   for (const feature of documents) routed.add(feature);
-  const missing = [...catalogFeatures()].filter((feature) => !routed.has(feature)).sort();
+  const hidden = hiddenCatalogFeatures();
+  assert.deepEqual([...hidden].sort(), ['breakpoint', 'crypto', 'mcp']);
+  const missing = [...catalogFeatures()].filter((feature) => !hidden.has(feature) && !routed.has(feature)).sort();
   assert.deepEqual(missing, [], 'features without a dedicated screen: ' + missing.join(', '));
 });
 

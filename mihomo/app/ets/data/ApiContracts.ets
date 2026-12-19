@@ -181,7 +181,8 @@ export interface KernelConnection {
 export interface KernelConnectionsResponse {
   downloadTotal: number;
   uploadTotal: number;
-  connections: KernelConnection[];
+  /** v1.19.35 sends null while no connection is open; callers map it to []. */
+  connections: KernelConnection[] | null;
   memory?: number;
 }
 

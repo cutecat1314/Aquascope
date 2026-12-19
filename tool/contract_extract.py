@@ -12,7 +12,7 @@ CONTRACTS = ROOT / 'contracts'
 UI_FILE = ROOT / 'native-backend/src/runtime/router.cpp'
 FEATURES = ROOT / 'native-backend/src/tools/features.cpp'
 TOOLS = ROOT / 'native-backend/src/tools/tools.cpp'
-MCP = ROOT / 'native-backend/src/mcp/surface.cpp'
+MCP = ROOT / 'mcp/src/tools.ts'
 CORE = ROOT / 'native-backend/src/core/core.cpp'
 MODELS = ROOT / 'ohos/entry/src/main/ets/nativeui/NativeAdvancedModels.ets'
 RETRIABLE = {'busy', 'port_in_use', 'draining', 'stale_handle'}
@@ -99,14 +99,23 @@ def extract_errors():
 
 
 def extract_mcp_surface():
-    text, match = table(MCP, 'kTools')
-    tools = [{'name': row[1], 'destructive': row[2] == 'true',
+    """The active MCP surface is the stdio server in mcp/src/tools.ts.
+
+    The 51-tool embedded capture service in native-backend/src/mcp/ was retired
+    with the legacy data plane (A2 decision 4); it is intentionally not read here.
+    """
+    text = MCP.read_text(encoding='utf-8')
+    match = re.search(r'export const TOOL_DEFINITIONS[^=]*=\s*\[(.*?)\n\];', text, re.S)
+    if not match:
+        raise ValueError('MCP tool table missing: TOOL_DEFINITIONS')
+    destructive = {'select_proxy', 'update_subscription'}
+    tools = [{'name': row[1], 'destructive': row[1] in destructive,
               'source': MCP.relative_to(ROOT).as_posix(),
               'line': line_of(text, match.start(1) + row.start())}
-             for row in re.finditer(r'\{"(\w+)", (true|false)\}', match[1])]
-    setup = sorted(set(re.findall(r'"(/mcp/setup\.[a-z0-9]+)"', text)))
-    return {'route': '/mcp', 'setup_paths': setup,
-            'auth': {'scheme': 'bearer', 'header': 'Authorization', 'mobile_only': True},
+             for row in re.finditer(r"\{\s*name:\s*'([a-z0-9_]+)'", match[1])]
+    return {'transport': 'stdio', 'auth': {'scheme': 'environment',
+                                           'variable': 'AQUASCOPE_CONTROLLER_SECRET',
+                                           'mobile_only': False},
             'tools': tools}
 
 
@@ -114,7 +123,7 @@ def build():
     ui, features, tools, errors, mcp = (extract_ui_methods(), extract_features(),
                                       extract_tool_operations(), extract_errors(), extract_mcp_surface())
     for label, rows, expected in [('methods', ui, 23), ('features', features, 44),
-                                   ('operations', tools, 13), ('mcp', mcp['tools'], 51)]:
+                                   ('operations', tools, 13), ('mcp', mcp['tools'], 8)]:
         if len(rows) != expected:
             raise ValueError(f'{label}: expected {expected}, found {len(rows)}')
     stamps = [source(path) for path in [UI_FILE, FEATURES, TOOLS, MCP, CORE, MODELS]]

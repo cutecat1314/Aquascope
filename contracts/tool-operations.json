@@ -14,8 +14,8 @@
       "sha256": "d696d3ea257da599c524fa4ab8419acfb7508ec57ec9d838572afb17c165335e"
     },
     {
-      "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "ff8c389885ed171029f925bd512ec5aad1cbd8d6d4ed9e647fd99b78a91fe88e"
+      "path": "mcp/src/tools.ts",
+      "sha256": "5f5770dacdf0928bf0ab3f80759c2430bb53f33a8ddfa3eb236f44a450389948"
     },
     {
       "path": "native-backend/src/core/core.cpp",

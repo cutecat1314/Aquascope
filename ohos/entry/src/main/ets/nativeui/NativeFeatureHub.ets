@@ -26,9 +26,10 @@ export struct NativeFeatureHub {
   private sectionTitle: NativeSectionTitleModifier = new NativeSectionTitleModifier();
 
   private entries(group: string): NativeFeatureLink[] {
-    // The full directory lists every catalog entry except itself; the settings
-    // tab hides the settings entry because the tab already is that surface.
-    return NativeUiCatalog.features.filter((item: NativeFeatureLink) => item.group === group &&
+    // The full directory lists every visible catalog entry except itself; the
+    // settings tab hides the settings entry because the tab already is that
+    // surface. Hidden rule families stay in the catalog only for the contract.
+    return NativeUiCatalog.visibleFeatures().filter((item: NativeFeatureLink) => item.group === group &&
       item.id !== 'features' && (this.view === 'features' || item.id !== 'settings') &&
       NativeUiCatalog.matches(item, this.query));
   }

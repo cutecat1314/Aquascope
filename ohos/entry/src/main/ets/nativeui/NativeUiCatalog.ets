@@ -1,8 +1,18 @@
 /** Presentation metadata only; feature IDs follow the frozen native contract. */
 export class NativeFeatureLink {
   id: string; group: string; title: Resource; hint: Resource; keywords: string;
-  constructor(id: string, group: string, title: Resource, hint: Resource, keywords: string) {
+  /**
+   * Hidden entries stay in the catalog so the frozen 44-feature contract and
+   * its localized titles keep working, but no list or route offers them. A2
+   * decision: the mihomo data plane has no equivalent for these rule families,
+   * so their entry points are hidden instead of offering a switch that cannot
+   * take effect.
+   */
+  hidden: boolean;
+  constructor(id: string, group: string, title: Resource, hint: Resource, keywords: string,
+    hidden: boolean = false) {
     this.id = id; this.group = group; this.title = title; this.hint = hint; this.keywords = keywords;
+    this.hidden = hidden;
   }
 }
 
@@ -17,10 +27,10 @@ export class NativeUiCatalog {
     new NativeFeatureLink('requestActions', 'traffic', $r('app.string.native_feature_requestActions'), $r('app.string.native_feature_requestActions_hint'), 'requestActions 请求操作 Request actions'),
     new NativeFeatureLink('media', 'traffic', $r('app.string.native_feature_media'), $r('app.string.native_feature_media_hint'), 'media 媒体预览 Media preview'),
     new NativeFeatureLink('block', 'rules', $r('app.string.native_feature_block'), $r('app.string.native_feature_block_hint'), 'block 请求屏蔽 Request blocking'),
-    new NativeFeatureLink('breakpoint', 'rules', $r('app.string.native_feature_breakpoint'), $r('app.string.native_feature_breakpoint_hint'), 'breakpoint 断点规则 Breakpoint rules'),
+    new NativeFeatureLink('breakpoint', 'rules', $r('app.string.native_feature_breakpoint'), $r('app.string.native_feature_breakpoint_hint'), 'breakpoint 断点规则 Breakpoint rules', true),
     new NativeFeatureLink('rewrite', 'rules', $r('app.string.native_feature_rewrite'), $r('app.string.native_feature_rewrite_hint'), 'rewrite 请求重写 Rewrite'),
     new NativeFeatureLink('map', 'rules', $r('app.string.native_feature_map'), $r('app.string.native_feature_map_hint'), 'map 请求映射 Map'),
-    new NativeFeatureLink('crypto', 'rules', $r('app.string.native_feature_crypto'), $r('app.string.native_feature_crypto_hint'), 'crypto 加解密规则 Crypto rules'),
+    new NativeFeatureLink('crypto', 'rules', $r('app.string.native_feature_crypto'), $r('app.string.native_feature_crypto_hint'), 'crypto 加解密规则 Crypto rules', true),
     new NativeFeatureLink('scripts', 'rules', $r('app.string.native_feature_scripts'), $r('app.string.native_feature_scripts_hint'), 'scripts 脚本规则 Script rules'),
     new NativeFeatureLink('surge', 'rules', $r('app.string.native_feature_surge'), $r('app.string.native_feature_surge_hint'), 'surge Surge 规则 Traffic rules'),
     new NativeFeatureLink('plugin', 'rules', $r('app.string.native_feature_plugin'), $r('app.string.native_feature_plugin_hint'), 'plugin 插件 Plugins'),
@@ -47,13 +57,23 @@ export class NativeUiCatalog {
     new NativeFeatureLink('clientCertificates', 'settings', $r('app.string.native_feature_clientCertificates'), $r('app.string.native_feature_clientCertificates_hint'), 'clientCertificates 客户端证书 Client certificates'),
     new NativeFeatureLink('weakNetwork', 'settings', $r('app.string.native_feature_weakNetwork'), $r('app.string.native_feature_weakNetwork_hint'), 'weakNetwork 弱网模拟 Network conditions'),
     new NativeFeatureLink('reports', 'settings', $r('app.string.native_feature_reports'), $r('app.string.native_feature_reports_hint'), 'reports 流量上报 Traffic reporting'),
-    new NativeFeatureLink('mcp', 'settings', $r('app.string.native_feature_mcp'), $r('app.string.native_feature_mcp_hint'), 'mcp MCP 服务 MCP service'),
+    // A2 decision 4: the embedded 51-tool capture MCP service is retired; the
+    // active stdio server (8 mihomo tools) lives outside the app.
+    new NativeFeatureLink('mcp', 'settings', $r('app.string.native_feature_mcp'), $r('app.string.native_feature_mcp_hint'), 'mcp MCP 服务 MCP service', true),
     new NativeFeatureLink('remote', 'settings', $r('app.string.native_feature_remote'), $r('app.string.native_feature_remote_hint'), 'remote 远程设备 Remote devices'),
     new NativeFeatureLink('highlight', 'settings', $r('app.string.native_feature_highlight'), $r('app.string.native_feature_highlight_hint'), 'highlight 关键词高亮 Keyword highlights'),
     new NativeFeatureLink('about', 'settings', $r('app.string.native_feature_about'), $r('app.string.native_feature_about_hint'), 'about 关于 About'),
     new NativeFeatureLink('features', 'settings', $r('app.string.native_feature_features'), $r('app.string.native_feature_features_hint'), 'features 全部功能 All features'),
   ];
   static find(id: string): NativeFeatureLink | undefined { return NativeUiCatalog.features.find((item: NativeFeatureLink) => item.id === id); }
+  /** Entries an interactive list may offer. Hidden rows remain addressable by contract. */
+  static visibleFeatures(): NativeFeatureLink[] {
+    return NativeUiCatalog.features.filter((item: NativeFeatureLink) => !item.hidden);
+  }
+  static visible(id: string): boolean {
+    const item: NativeFeatureLink | undefined = NativeUiCatalog.find(id);
+    return item !== undefined && !item.hidden;
+  }
   static matches(item: NativeFeatureLink, query: string): boolean {
     return item.keywords.toLowerCase().includes(query.trim().toLowerCase());
   }

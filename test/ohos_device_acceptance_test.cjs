@@ -193,24 +193,20 @@ test('missing hdc is blocked, never a product failure', async () => {
   assert.match(data.results[0].reason, /hdc not found/);
 });
 
-test('automated MCP boundary checks pass against the documented contract', () => withDevice(
-  { calls: [], removedRules: 0, createdRule: '' }, 200, '', async ({ mcpPort }) => {
-    const out = path.join(work, 'mcp-boundary.json');
-    const result = await run(['--hdc', stubHdc(), '--bundle', 'com.test.stub',
-      '--automated', '--only', '5.14', '--mcp-port', String(mcpPort), '--out', out]);
-    assert.equal(result.status, 0, result.stderr);
-    const row = report(out).results[0];
-    assert.equal(row.status, 'pass');
-    const checks = row.observations.map((item) => item.check);
-    assert.ok(checks.includes('anonymous_tools_list'));
-    assert.ok(checks.includes('confirmation_required'));
-    assert.ok(checks.includes('raw_body_default_denied'));
-    assert.ok(checks.includes('audit_contains_no_token'));
-    const tools = row.observations.find((item) => item.check === 'tools_list');
-    assert.equal(tools.tools, 51);
-    assert.equal(tools.confirmationRequired, 14);
-    assert.equal(row.cleanup.ok, true);
-  }));
+test('retired embedded MCP case reports blocked without contacting the legacy service', async () => {
+  const out = path.join(work, 'mcp-boundary.json');
+  const result = await run(['--hdc', stubHdc(), '--bundle', 'com.test.stub',
+    '--automated', '--only', '5.14', '--mcp-port', '1', '--out', out]);
+  // blocked is evidence-incomplete, not a product failure.
+  assert.equal(result.status, 2, result.stderr);
+  const row = report(out).results[0];
+  assert.equal(row.status, 'blocked');
+  assert.match(row.reason, /retired/);
+  assert.equal(row.observations[0].check, 'mcp_surface_retired');
+  assert.equal(row.observations[0].tools, 8);
+  assert.equal(row.observations[0].transport, 'stdio');
+  assert.equal(row.cleanup.attempted, false);
+});
 
 test('map-local rule is removed even when the response assertion fails', () => withDevice(
   { calls: [], removedRules: 0, createdRule: '' }, 500, 'unexpected', async ({ mcpPort, proxyPort }) => {

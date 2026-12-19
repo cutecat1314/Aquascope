@@ -34,6 +34,8 @@ inline constexpr PathRule kPathRules[] = {
     {"history_dir", 0, "history", nullptr},
     {"history_file", 0, "history/<basename>", "x"},
     {"favorites", 0, "favorites.json", nullptr},
+    {"mihomo_connection_history", 0, "mihomo/connection-history.json", nullptr},
+    {"mihomo_connection_favorites", 0, "mihomo/connection-favorites.json", nullptr},
     {"report_servers", 0, "report_servers.json", nullptr},
     {"ui_config", 0, "ui_config.json", nullptr},
     {"ca_certificate", 0, "ca.crt", nullptr},

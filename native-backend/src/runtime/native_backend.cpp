@@ -326,9 +326,11 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
     return result;
   };
   SyncMcpRules();
-  auto* mcp_settings = preferences_.Find("nativeMcp");
-  if (mcp_settings && Boolean(*mcp_settings, "enabled") && !StartMcp())
-    throw std::runtime_error("mcp_start_failed");
+  // A2 decision 4: the embedded capture MCP surface (51 tools) is retired with
+  // the legacy data plane. Do not auto-start it from an old `nativeMcp.enabled`
+  // preference; the active MCP surface is the stdio server in mcp/ (8 mihomo
+  // tools), recorded in contracts/mcp-surface.json. The editor entry stays
+  // reachable only through the native contract until the source set is removed.
 }
 NativeBackend::~NativeBackend() { Stop(); }
 void NativeBackend::LoadRules() {

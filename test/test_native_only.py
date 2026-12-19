@@ -27,7 +27,7 @@ class NativeOnlyTest(unittest.TestCase):
             return original(path, *args, **kwargs)
         with patch.object(Path, 'read_text', read):
             self.assertEqual(len(contract_extract.build()['ui-methods.json']['methods']), 23)
-            self.assertEqual(len(storage_inventory.build_paths()['entries']), 24)
+            self.assertEqual(len(storage_inventory.build_paths()['entries']), 26)
             self.assertEqual(len(storage_inventory.build_defaults()['legacy_preferences']), 6)
             storage_inventory.build_writers()
 

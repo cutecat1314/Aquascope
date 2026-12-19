@@ -43,6 +43,12 @@ import {
 } from '../data/MitmHooks';
 import { ScriptTaskHost, deviceTaskHostPort } from '../script/ScriptTaskHost';
 import { DeviceBundledEngineIo, enginePresent, installBundledEngine } from '../script/ScriptEngine';
+import { buildConnectionRows, ConnectionRow } from '../data/ConnectionsModel';
+import {
+  CONNECTION_HISTORY_LIMIT,
+  CONNECTION_SNAPSHOT_INTERVAL_MS,
+  recordHistorySnapshot
+} from '../data/ConnectionLibrary';
 
 const TUN_ADDRESS = '172.19.0.1';
 const TUN_PREFIX = 24;
@@ -70,10 +76,13 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
   private recoveryCount: number = 0;
   private debugFaultPath: string = '';
   private taskHost: ScriptTaskHost | null = null;
+  private historyTimer: number = -1;
+  private historyBusy: boolean = false;
 
   async onCreate(want: Want): Promise<void> {
     if (!await this.startSession(want) || this.destroyed) { return; }
     this.debugFaultPath = `${this.context.filesDir}/${DEBUG_FAULT_FILE}`;
+    this.startHistoryRecorder();
     const ports: RecoveryPorts = {
       healthy: (): Promise<boolean> => this.healthy(),
       recover: (): Promise<boolean> => this.recoverSession(want),
@@ -86,6 +95,44 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
       void recovery.poll();
     }, 5000);
     void this.startTaskHost();
+  }
+
+  /**
+   * Samples `/connections` while the tunnel runs and appends the rows to the
+   * history document (A2: history/favorites are mihomo snapshots, not the old
+   * capture archive). The extension owns the sampler so the list keeps filling
+   * while the UI is backgrounded; a sampling failure only logs.
+   */
+  private startHistoryRecorder(): void {
+    if (this.historyTimer >= 0) { return; }
+    this.historyTimer = setInterval((): void => {
+      void this.recordHistory();
+    }, CONNECTION_SNAPSHOT_INTERVAL_MS);
+    void this.recordHistory();
+  }
+
+  private async recordHistory(): Promise<void> {
+    if (this.destroyed || this.historyTimer < 0 || this.historyBusy) { return; }
+    const controller: MihomoController | null = this.controller;
+    if (controller === null) { return; }
+    const api = controller.apiClient();
+    if (api === null) { return; }
+    this.historyBusy = true;
+    try {
+      const response = await api.getConnections();
+      if (!response.ok || response.data === undefined) { return; }
+      const wire = response.data.connections;
+      const list = wire === null ? [] : wire;
+      const rows: ConnectionRow[] = buildConnectionRows(list, Date.now(), CONNECTION_HISTORY_LIMIT);
+      const written = recordHistorySnapshot(this.context.filesDir, rows, Date.now());
+      if (!written.ok) {
+        console.warn(`mihomo-history write failed: ${written.error}`);
+      }
+    } catch (err) {
+      console.warn(`mihomo-history sample failed: ${describe(err as Object)}`);
+    } finally {
+      this.historyBusy = false;
+    }
   }
 
   /**
@@ -397,6 +444,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
   onDestroy(): void {
     this.destroyed = true;
     this.recovery?.cancel();
+    if (this.historyTimer >= 0) { clearInterval(this.historyTimer); this.historyTimer = -1; }
     if (this.recoveryTimer >= 0) { clearInterval(this.recoveryTimer); this.recoveryTimer = -1; }
     const host = this.taskHost;
     this.taskHost = null;

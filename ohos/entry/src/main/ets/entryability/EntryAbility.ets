@@ -1,7 +1,6 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { OhosServices } from '../platform/OhosServices';
-import { OhosBackground } from '../platform/OhosBackground';
 import { NativeUiStore } from '../nativeui/NativeUiStore';
 import { NativeSystemBars } from '../nativeui/NativeSystemBars';
 import { NativeUiTheme } from '../nativeui/NativeUiTheme';
@@ -16,7 +15,6 @@ export { PickedDocument } from '../platform/OhosDocuments';
 
 export default class EntryAbility extends UIAbility {
   private services: OhosServices | null = null;
-  private background: OhosBackground | null = null;
   private appliedFontScale: number = 0;
   private runtime: CoreRuntime = new CoreRuntime();
 
@@ -104,7 +102,6 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     NativeUiStore.onForeground();
-    NativeUiStore.syncMcpBackground(true);
   }
 
   onBackground(): void {
@@ -115,8 +112,6 @@ export default class EntryAbility extends UIAbility {
     this.runtime.beginQuiesce();
     this.runtime.disposed();
     NativeUiStore.stop();
-    this.mcpBackgroundHeld = false;
-    this.background?.release('mcp').catch(() => {});
   }
 
   canLaunchUrl(url: string): boolean {
@@ -166,57 +161,6 @@ export default class EntryAbility extends UIAbility {
   async historyFile(payload: string): Promise<string | null> { return this.documents().historyFile(payload); }
   async mediaFile(payload: string): Promise<string | null> { return this.documents().mediaFile(payload); }
 
-  private mcpBackgroundHeld: boolean = false;
-  private mcpBackgroundDirty: boolean = false;
-  private mcpBackgroundGeneration: number = 0;
-  private mcpBackgroundOperation: Promise<void> = Promise.resolve();
-
-  /** Hold a DATA_TRANSFER task while MCP can dispatch platform commands. */
-  setMcpBackground(running: boolean): Promise<void> {
-    const operation = this.mcpBackgroundOperation.then(async (): Promise<void> => {
-      if (!this.mcpBackgroundDirty && running === this.mcpBackgroundHeld) return;
-      if (this.background === null) {
-        this.background = new OhosBackground(this.context,
-          () => this.stopForBackgroundCancellation());
-      }
-      const generation = this.mcpBackgroundGeneration;
-      try {
-        if (running) {
-          await this.background.acquire('mcp');
-        } else {
-          await this.background.release('mcp');
-        }
-        if (running && generation !== this.mcpBackgroundGeneration) {
-          // System cancellation cleared the owner set while start was in its
-          // final continuation. Do not let the stale success restore held=true.
-          this.mcpBackgroundHeld = false;
-          this.mcpBackgroundDirty = true;
-          NativeUiStore.mcpBackgroundOperationFailed(false);
-          throw new Error('background_cancelled');
-        }
-        this.mcpBackgroundHeld = running;
-        this.mcpBackgroundDirty = false;
-      } catch (error) {
-        this.mcpBackgroundDirty = true;
-        // A failed acquire owns no hold. A failed release may still own the
-        // active task, so preserve the previous held state in that direction.
-        if (running) this.mcpBackgroundHeld = false;
-        NativeUiStore.mcpBackgroundOperationFailed(this.mcpBackgroundHeld);
-        throw error instanceof Error ? error : new Error('mcp_background_operation_failed');
-      }
-    });
-    // The queue must continue after a rejected operation; callers still get
-    // this operation's rejection and can observe/log it as appropriate.
-    this.mcpBackgroundOperation = operation.catch(() => {});
-    return operation;
-  }
-
-  private stopForBackgroundCancellation(): void {
-    this.mcpBackgroundGeneration++;
-    this.mcpBackgroundHeld = false;
-    this.mcpBackgroundDirty = true;
-    NativeUiStore.clearMcpBackgroundHold();
-  }
 }
 
 class EntryNativePorts implements NativeUiPorts {
@@ -248,7 +192,6 @@ class EntryNativePorts implements NativeUiPorts {
   async certificateFile(payload: string): Promise<string | null> { return this.owner.certificateFile(payload); }
   async configurationFile(payload: string): Promise<string | null> { return this.owner.configurationFile(payload); }
   async openUrl(url: string): Promise<boolean> { return this.owner.launchUrl(url); }
-  onMcpRunningChanged(running: boolean): void { this.owner.setMcpBackground(running).catch(() => {}); }
   async historyFile(payload: string): Promise<string | null> { return this.owner.historyFile(payload); }
   async mediaFile(payload: string): Promise<string | null> { return this.owner.mediaFile(payload); }
 }

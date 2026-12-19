@@ -12,6 +12,7 @@ import http from '@ohos.net.http';
 import socket from '@ohos.net.socket';
 import { BusinessError } from '@ohos.base';
 import { buildPatchRequest, parseHttpStatus } from '../config/ConfigPatch';
+import { KernelConnectionsResponse } from './ApiContracts';
 
 export interface KernelVersion {
   meta: boolean;
@@ -187,6 +188,15 @@ export class MihomoApi {
         // closing a failed socket is best effort; the result already carries the cause
       }
     }
+  }
+
+  /**
+   * GET /connections, used by the extension-side history sampler. The kernel
+   * answers `connections: null` while idle (verified on the device), so callers
+   * must treat null as an empty snapshot rather than a malformed response.
+   */
+  async getConnections(): Promise<ApiResult<KernelConnectionsResponse>> {
+    return this.request<KernelConnectionsResponse>(http.RequestMethod.GET, '/connections');
   }
 
   /** GET /rules: every rule with index/type/payload/proxy and the disable/hit counters. */

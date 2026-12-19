@@ -61,6 +61,8 @@ const Expected kExpected[] = {
     {"history_dir", 0, "history", false},
     {"history_file", 0, "history/x", true},
     {"favorites", 0, "favorites.json", false},
+    {"mihomo_connection_history", 0, "mihomo/connection-history.json", false},
+    {"mihomo_connection_favorites", 0, "mihomo/connection-favorites.json", false},
     {"report_servers", 0, "report_servers.json", false},
     {"ui_config", 0, "ui_config.json", false},
     {"ca_certificate", 0, "ca.crt", false},

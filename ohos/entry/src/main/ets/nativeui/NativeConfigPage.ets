@@ -46,6 +46,10 @@ export struct NativeConfigPage {
       if (this.active && epoch === this.epoch) { this.revision++; this.loading = false; }
     }
   }
+  /** Only rule families with a mihomo execution surface get a switch/editor. */
+  private visibleRules(): NativeConfigRule[] {
+    return this.data.rules.filter((rule: NativeConfigRule) => NativeUiCatalog.visible(rule.id));
+  }
   private name(id: string): Resource {
     switch (id) {
       case 'block': return $r('app.string.native_rule_block');
@@ -95,7 +99,7 @@ export struct NativeConfigPage {
           Text($r('app.string.native_rules_hint')).fontSize(12).fontColor($r('app.color.native_muted'))
             .padding({ left: 4, right: 4, top: 4 })
         }
-        ForEach(this.data.rules, (rule: NativeConfigRule) => {
+        ForEach(this.visibleRules(), (rule: NativeConfigRule) => {
           ListItem() {
             Row({ space: 10 }) {
               Column() {

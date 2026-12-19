@@ -269,6 +269,10 @@
       "value": "Changes use your existing rules. Tap Edit to manage rules."
     },
     {
+      "name": "native_rule_migration_note",
+      "value": "Only URL rewrite, request blocking, local map and the listed Surge types run on the mihomo data plane; other operations are reported as unsupported."
+    },
+    {
       "name": "native_rules_count",
       "value": "%d rules"
     },
@@ -1799,6 +1803,18 @@
     {
       "name": "native_about_license",
       "value": "Open source license"
+    },
+    {
+      "name": "native_about_third_party",
+      "value": "Third-party licenses and source"
+    },
+    {
+      "name": "native_about_gpl",
+      "value": "GNU GPL v3.0"
+    },
+    {
+      "name": "native_about_mihomo_source",
+      "value": "mihomo kernel source (v1.19.35)"
     },
     {
       "name": "native_about_copy",

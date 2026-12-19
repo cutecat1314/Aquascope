@@ -55,6 +55,7 @@ function vpnSetup(startOk) {
   let config;
   f.stubs['../core/MihomoController'] = { MihomoController: class {
     async start() { return { ok: startOk, stage: 'start', error: 'fixture failure', elapsedMs: 1 }; }
+    apiClient() { return null; }
   } };
   f.stubs['../core/RawConfig'] = { loadKernelConfig: async () => ({ text: 'fixture template', source: 'persisted' }) };
   f.stubs['../core/StartupMetrics'] = { recordStartup: () => {} };
@@ -91,7 +92,10 @@ test('destroying an ability during TUN creation cannot resurrect its kernel', as
   let starts = 0;
   // Interpose the asynchronous system call; shutdown occurs before it resolves.
   const g = fixture();
-  g.stubs['../core/MihomoController'] = { MihomoController: class { async start() { starts++; return { ok: true }; } } };
+  g.stubs['../core/MihomoController'] = { MihomoController: class {
+    async start() { starts++; return { ok: true }; }
+    apiClient() { return null; }
+  } };
   g.stubs['../core/RawConfig'] = { loadKernelConfig: async () => ({ text: 'template', source: 'persisted' }) };
   g.stubs['libmihomo_napi.so'].default = { setLogLevel: () => ({}), stop: () => ({ ok: true }) };
   g.connection.create = () => wait.promise;

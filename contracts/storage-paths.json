@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "roots": {
     "SupportRoot": {
       "expression": "context.filesDir",
@@ -377,6 +377,46 @@
       }
     },
     {
+      "logical": "mihomo_connection_history",
+      "root": "SupportRoot",
+      "relative": "mihomo/connection-history.json",
+      "format": "json",
+      "readers": [
+        "MihomoHistoryPage"
+      ],
+      "writers": [
+        "MihomoVpnAbility"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 37
+      }
+    },
+    {
+      "logical": "mihomo_connection_favorites",
+      "root": "SupportRoot",
+      "relative": "mihomo/connection-favorites.json",
+      "format": "json",
+      "readers": [
+        "MihomoFavoritesPage",
+        "MihomoHistoryPage",
+        "MihomoSessionDetail"
+      ],
+      "writers": [
+        "MihomoFavoritesPage",
+        "MihomoHistoryPage",
+        "MihomoSessionDetail"
+      ],
+      "unknown_field_policy": "preserve",
+      "corrupt_behavior": "report_and_keep",
+      "source": {
+        "path": "native-backend/src/storage/path_rules.generated.h",
+        "line": 38
+      }
+    },
+    {
       "logical": "report_servers",
       "root": "SupportRoot",
       "relative": "report_servers.json",
@@ -391,7 +431,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 37
+        "line": 39
       }
     },
     {
@@ -410,7 +450,7 @@
       "desktop_root": "ProxyConfigRoot",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 38
+        "line": 40
       }
     },
     {
@@ -429,7 +469,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 39
+        "line": 41
       }
     },
     {
@@ -448,7 +488,7 @@
       "corrupt_behavior": "report_and_keep",
       "source": {
         "path": "native-backend/src/storage/path_rules.generated.h",
-        "line": 40
+        "line": 42
       }
     }
   ]

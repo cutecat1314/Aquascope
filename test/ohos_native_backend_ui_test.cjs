@@ -403,44 +403,24 @@ test('a polling snapshot is parsed once for UI state and platform commands', () 
   }
 });
 
-test('MCP background reconcile retries on foreground sync, not every poll', () => {
+test('A2 retires the legacy MCP background hold and startup reconcile', () => {
   const f = setup();
-  const payload = JSON.stringify(snapshot());
-  const intervals = [];
-  const originalSetInterval = global.setInterval;
-  const originalClearInterval = global.clearInterval;
-  global.setInterval = (callback) => { intervals.push(callback); return intervals.length; };
-  global.clearInterval = () => {};
-  let running = true;
+  const dispatched = [];
   let backgroundCalls = 0;
   f.ui.platform = { onMcpRunningChanged: () => { backgroundCalls++; } };
-  f.native.dispatch = (method) => {
-    if (method === 'getSnapshot')
-      return JSON.stringify({ ok: true, output: payload, error: '' });
-    if (method === 'editor')
-      return JSON.stringify({ ok: true, output: JSON.stringify({ connected: running }), error: '' });
+  f.native.dispatch = (method, payload) => {
+    dispatched.push(method);
     return JSON.stringify({ ok: true, output: '', error: '' });
   };
-  try {
-    f.ui.start('/sandbox-background-retry');
-    assert.equal(backgroundCalls, 1);
-    f.ui.mcpBackgroundOperationFailed(false);
-    intervals[0]();
-    assert.equal(backgroundCalls, 1, 'background polling does not undo a cancellation or retry in a loop');
-    f.ui.onBackground();
-    f.ui.onForeground();
-    assert.equal(backgroundCalls, 2, 'returning to foreground explicitly retries a failed hold');
-    f.ui.onForeground();
-    assert.equal(backgroundCalls, 2, 'an applied state is not reissued on every foreground event');
-    running = false;
-    f.ui.notifyMcpChanged(false);
-    assert.equal(backgroundCalls, 3);
-    f.ui.stop();
-    f.ui.platform = null;
-  } finally {
-    global.setInterval = originalSetInterval;
-    global.clearInterval = originalClearInterval;
-  }
+  f.ui.start('/sandbox-mcp-retired');
+  f.ui.onForeground();
+  f.ui.stop();
+  assert.equal(typeof f.ui.syncMcpBackground, 'undefined');
+  assert.equal(typeof f.ui.notifyMcpChanged, 'undefined');
+  assert.equal(dispatched.includes('editor'), false,
+    'startup/foreground must not read the retired native MCP editor');
+  assert.equal(backgroundCalls, 0, 'retired MCP must not acquire a background hold');
+  f.ui.platform = null;
 });
 
 test('traffic snapshots carry the real protocol marker for opaque tunnels', () => {
@@ -565,6 +545,28 @@ test('presentation catalog covers the frozen features and resolves every localiz
     assert.equal(values.size, strings.length, `${locale} has duplicate resource names`);
   }
   assert.equal(NativeUiCatalog.find('domains').group, 'settings');
+});
+
+test('A2 hides rule families without a mihomo execution surface while keeping the 44-feature contract', () => {
+  const f = setup();
+  const { NativeUiCatalog } = f.load('../nativeui/NativeUiCatalog');
+  const { NativeFormSchemas } = f.load('../nativeui/NativeFormSchemas');
+  assert.equal(NativeUiCatalog.features.length, 44);
+  assert.equal(NativeUiCatalog.find('breakpoint').hidden, true);
+  assert.equal(NativeUiCatalog.find('crypto').hidden, true);
+  assert.equal(NativeUiCatalog.find('mcp').hidden, true);
+  assert.deepEqual(NativeUiCatalog.visibleFeatures().map(item => item.id).sort(),
+    NativeUiCatalog.features.filter(item => !['breakpoint', 'crypto', 'mcp'].includes(item.id)).map(item => item.id).sort());
+  assert.equal(NativeUiCatalog.visible('breakpoint'), false);
+  assert.equal(NativeUiCatalog.visible('crypto'), false);
+  assert.equal(NativeUiCatalog.visible('mcp'), false);
+  assert.equal(NativeUiCatalog.visible('block'), true);
+  const choices = (feature, id) => NativeFormSchemas.specs(feature).find(spec => spec.id === id).choices;
+  assert.deepEqual(choices('block', 'type'), ['blockRequest']);
+  assert.deepEqual(choices('map', 'type'), ['local']);
+  assert.deepEqual(choices('rewriteItem', 'type'), ['redirect']);
+  assert.deepEqual(choices('surge', 'type'), ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD',
+    'IP-CIDR', 'IP-CIDR6', 'DEST-PORT', 'FINAL']);
 });
 
 test('feature discovery accepts Chinese, English, IDs and whitespace', () => {

@@ -68,6 +68,10 @@ export struct NativeRulePage {
       primaryButton: { value: $r('app.string.native_cancel'), action: (): void => {} },
       secondaryButton: { value: $r('app.string.native_confirm'), action: (): void => { this.run(action, item); } } });
   }
+  /** Rule families whose editors are limited to the migrated mihomo subset. */
+  private showsMigrationNote(): boolean {
+    return ['block', 'rewrite', 'map', 'surge'].includes(this.feature);
+  }
   build() {
     Column({ space: 10 }) {
       NativeSecondaryHeader({ title: NativeUiCatalog.title(this.feature),
@@ -85,6 +89,10 @@ export struct NativeRulePage {
       }
       if (this.notice !== '') {
         Text(this.notice).fontSize(12).fontColor($r('app.color.native_muted')).padding({ left: 16, right: 16 }).width('100%')
+      }
+      if (this.showsMigrationNote()) {
+        Text($r('app.string.native_rule_migration_note')).fontSize(11)
+          .fontColor($r('app.color.native_muted')).padding({ left: 16, right: 16 }).width('100%')
       }
       if (!this.editing) {
         List({ space: NativeUiTheme.LIST_SPACE }) {

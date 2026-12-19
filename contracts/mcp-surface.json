@@ -14,8 +14,8 @@
       "sha256": "d696d3ea257da599c524fa4ab8419acfb7508ec57ec9d838572afb17c165335e"
     },
     {
-      "path": "native-backend/src/mcp/surface.cpp",
-      "sha256": "ff8c389885ed171029f925bd512ec5aad1cbd8d6d4ed9e647fd99b78a91fe88e"
+      "path": "mcp/src/tools.ts",
+      "sha256": "5f5770dacdf0928bf0ab3f80759c2430bb53f33a8ddfa3eb236f44a450389948"
     },
     {
       "path": "native-backend/src/core/core.cpp",
@@ -30,323 +30,61 @@
       "sha256": "71d93e13d5577e0684b3ce0f356d3db83e1f4ad22bc9607daebabca6a1151bf3"
     }
   ],
-  "count": 51,
-  "route": "/mcp",
-  "setup_paths": [
-    "/mcp/setup.ps1",
-    "/mcp/setup.sh"
-  ],
+  "count": 8,
+  "transport": "stdio",
   "auth": {
-    "scheme": "bearer",
-    "header": "Authorization",
-    "mobile_only": true
+    "scheme": "environment",
+    "variable": "AQUASCOPE_CONTROLLER_SECRET",
+    "mobile_only": false
   },
   "tools": [
     {
-      "name": "add_favorite",
+      "name": "list_proxies",
       "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 15
+      "source": "mcp/src/tools.ts",
+      "line": 84
     },
     {
-      "name": "add_host",
+      "name": "get_version",
       "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 16
+      "source": "mcp/src/tools.ts",
+      "line": 119
     },
     {
-      "name": "clear_session",
+      "name": "get_recent_connections",
+      "destructive": false,
+      "source": "mcp/src/tools.ts",
+      "line": 129
+    },
+    {
+      "name": "get_traffic",
+      "destructive": false,
+      "source": "mcp/src/tools.ts",
+      "line": 171
+    },
+    {
+      "name": "select_proxy",
       "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 17
+      "source": "mcp/src/tools.ts",
+      "line": 187
     },
     {
-      "name": "create_block",
+      "name": "test_delay",
       "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 18
+      "source": "mcp/src/tools.ts",
+      "line": 221
     },
     {
-      "name": "create_breakpoint",
+      "name": "test_group_delay",
       "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 19
+      "source": "mcp/src/tools.ts",
+      "line": 243
     },
     {
-      "name": "create_map_local",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 20
-    },
-    {
-      "name": "create_plugin",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 21
-    },
-    {
-      "name": "create_redirect",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 22
-    },
-    {
-      "name": "create_rewrite",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 23
-    },
-    {
-      "name": "create_script",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 24
-    },
-    {
-      "name": "create_surge_rule",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 25
-    },
-    {
-      "name": "enable_ssl_proxying",
+      "name": "update_subscription",
       "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 26
-    },
-    {
-      "name": "export_flow_curl",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 27
-    },
-    {
-      "name": "generate_code",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 28
-    },
-    {
-      "name": "get_certificate_status",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 29
-    },
-    {
-      "name": "get_flow_body",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 30
-    },
-    {
-      "name": "get_flow_detail",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 31
-    },
-    {
-      "name": "get_flow_messages",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 32
-    },
-    {
-      "name": "get_proxy_status",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 33
-    },
-    {
-      "name": "get_rewrite_detail",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 34
-    },
-    {
-      "name": "get_script_detail",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 35
-    },
-    {
-      "name": "get_script_template",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 36
-    },
-    {
-      "name": "get_ssl_proxying_list",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 37
-    },
-    {
-      "name": "list_flows",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 38
-    },
-    {
-      "name": "list_histories",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 39
-    },
-    {
-      "name": "list_hosts",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 40
-    },
-    {
-      "name": "list_rules",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 41
-    },
-    {
-      "name": "remove_block",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 42
-    },
-    {
-      "name": "remove_breakpoint",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 43
-    },
-    {
-      "name": "remove_host",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 44
-    },
-    {
-      "name": "remove_map_rule",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 45
-    },
-    {
-      "name": "remove_plugin",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 46
-    },
-    {
-      "name": "remove_rewrite_rule",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 47
-    },
-    {
-      "name": "remove_script",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 48
-    },
-    {
-      "name": "remove_surge_rule",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 49
-    },
-    {
-      "name": "replay_flow",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 50
-    },
-    {
-      "name": "search_flows",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 51
-    },
-    {
-      "name": "send_request",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 52
-    },
-    {
-      "name": "set_hosts_enabled",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 53
-    },
-    {
-      "name": "set_rules_enabled",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 54
-    },
-    {
-      "name": "set_system_proxy",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 55
-    },
-    {
-      "name": "sort_rules",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 56
-    },
-    {
-      "name": "toggle_recording",
-      "destructive": true,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 57
-    },
-    {
-      "name": "update_block",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 58
-    },
-    {
-      "name": "update_breakpoint",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 59
-    },
-    {
-      "name": "update_map_local",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 60
-    },
-    {
-      "name": "update_plugin",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 61
-    },
-    {
-      "name": "update_redirect",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 62
-    },
-    {
-      "name": "update_rewrite",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 63
-    },
-    {
-      "name": "update_script",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 64
-    },
-    {
-      "name": "update_surge_rule",
-      "destructive": false,
-      "source": "native-backend/src/mcp/surface.cpp",
-      "line": 65
+      "source": "mcp/src/tools.ts",
+      "line": 271
     }
   ]
 }

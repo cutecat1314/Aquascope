@@ -39,14 +39,9 @@ CONSISTENCY_DOCS = (
     'AGENTS.md',
 )
 
-SURGE_TOOLS = (
-    'create_surge_rule', 'update_surge_rule', 'remove_surge_rule',
-    'create_plugin', 'update_plugin', 'remove_plugin',
-)
-
-# MCP tools that do not take `expected_revision`: flow reads, replay/send,
-# favourites, recording/SSL state and the certificate probe.
-NON_REVISION_TOOLS = 19
+# The six surge/plugin MCP helpers and the 51-tool embedded capture service were
+# retired with the legacy data plane (A2 decision 4). The active MCP surface is
+# the 8-tool stdio server in mcp/; the Surge layer is UI/rule-file only.
 
 # Phrases that assert a capability is *not* implemented. Each one was true once
 # and became false when the wiring landed; keeping them around misleads readers.
@@ -68,8 +63,6 @@ REQUIRED_CLAIMS = (
     ('docs/ohos-surge-compat.md', '| 存储路径 | {storage}'),
     ('docs/ohos-surge-compat.md', '| 错误码 | {errors}'),
     ('SKILL.md', '**{mcp} tools**'),
-    ('SKILL.md', '{revision_tools} rule query/write tools'),
-    ('README_OHOS.md', '{revision_tools} 个规则查询/写入工具'),
     ('AGENTS.md', '{methods} methods, {features} features, {operations} '
                   'operations and {mcp} MCP tools'),
     ('AGENTS.md', '{storage} path entries'),
@@ -92,11 +85,6 @@ def load_counts(root: Path) -> dict[str, int]:
     methods = read('ui-methods.json')
     operations = read('tool-operations.json')
     errors = read('errors.json')
-    names = {tool['name'] for tool in mcp['tools']}
-    missing = set(SURGE_TOOLS) - names
-    if missing:
-        raise ValueError('surge tools missing from contracts: ' +
-                         ', '.join(sorted(missing)))
     return {
         'methods': len(methods['methods']),
         'features': len(features['features']),
@@ -104,9 +92,6 @@ def load_counts(root: Path) -> dict[str, int]:
         'mcp': len(mcp['tools']),
         'storage': len(storage['entries']),
         'errors': len(errors['errors']),
-        # Derived rather than hard-coded: a new revision tool must move the
-        # documented number with it.
-        'revision_tools': len(mcp['tools']) - NON_REVISION_TOOLS,
     }
 
 
@@ -171,14 +156,9 @@ def _write(path: Path, text: str) -> None:
 
 def _fixture(root: Path, *, counts: dict[str, int],
              doc_counts: dict[str, int] | None = None,
-             retire: bool = False,
-             drop_surge_tool: bool = False) -> None:
+             retire: bool = False) -> None:
     tools = [{'name': f'tool_{index}', 'destructive': False}
-             for index in range(counts['mcp'] - len(SURGE_TOOLS))]
-    tools += [{'name': name, 'destructive': False} for name in SURGE_TOOLS]
-    if drop_surge_tool:
-        tools = [tool for tool in tools
-                 if tool['name'] != 'create_surge_rule']
+             for index in range(counts['mcp'])]
     _write(root / 'contracts/feature-actions.json',
            json.dumps({'features': [{'feature': f'f{i}'}
                                     for i in range(counts['features'])]}))
@@ -201,8 +181,8 @@ def _fixture(root: Path, *, counts: dict[str, int],
 
 
 def self_test() -> int:
-    base = {'methods': 23, 'features': 44, 'operations': 13, 'mcp': 51,
-            'storage': 24, 'errors': 118, 'revision_tools': 32}
+    base = {'methods': 23, 'features': 44, 'operations': 13, 'mcp': 8,
+            'storage': 26, 'errors': 118}
     failures = 0
 
     def expect(name: str, problems: list[str], should_fail: bool) -> None:
@@ -226,9 +206,6 @@ def self_test() -> int:
         _fixture(root / 'retired', counts=base, retire=True)
         expect('retired_claim', check(root / 'retired'), True)
 
-        _fixture(root / 'missing_tool', counts=base, drop_surge_tool=True)
-        expect('missing_surge_tool', check(root / 'missing_tool'), True)
-
         _fixture(root / 'empty', counts=base)
         for relative in CONSISTENCY_DOCS:
             _write(root / 'empty' / relative, '')
@@ -237,7 +214,7 @@ def self_test() -> int:
     if failures:
         print(f'SELF_TEST FAILED ({failures})')
         return 1
-    print('SURGE_DOCS_SELFTEST_OK 5/5')
+    print('SURGE_DOCS_SELFTEST_OK 4/4')
     return 0
 
 

@@ -9,7 +9,14 @@
  * 原因，不渲染任何占位报文；隧道记录如实标注未解密，报文体被保留策略清理时也如实说明。
  */
 import { common } from '@kit.AbilityKit';
-import { formatBytes } from '../data/ConnectionsModel';
+import { ConnectionRow, formatBytes } from '../data/ConnectionsModel';
+import {
+  CONNECTION_FAVORITES_LIMIT,
+  hasFavorite,
+  loadFavorites,
+  saveFavorites,
+  toggleFavorite
+} from '../data/ConnectionLibrary';
 import { bodyPreview, MitmRecord } from '../data/MitmApi';
 import {
   bodyFile,
@@ -79,7 +86,9 @@ struct MihomoSessionDetail {
   @State selected: number = 0;
   @State reqPreview: string = '';
   @State respPreview: string = '';
+  @State favorite: boolean = false;
   private previewKey: string = '';
+  private filesDir: string = '';
 
   aboutToAppear(): void {
     const raw: Object | undefined = this.getUIContext().getRouter().getParams();
@@ -104,6 +113,50 @@ struct MihomoSessionDetail {
       };
     }
     this.loadRecords();
+    this.loadFavorite();
+  }
+
+  private loadFavorite(): void {
+    try {
+      this.filesDir = (getContext(this) as common.UIAbilityContext).filesDir;
+      const loaded = loadFavorites(this.filesDir);
+      this.favorite = loaded.ok && hasFavorite(loaded.state, this.row.id);
+    } catch (_) {
+      this.favorite = false;
+    }
+  }
+
+  private connectionRow(): ConnectionRow {
+    return {
+      id: this.row.id,
+      network: this.row.network,
+      type: this.row.type,
+      host: this.row.host,
+      sourceIp: this.row.sourceIp,
+      destinationIp: this.row.destinationIp,
+      process: this.row.process,
+      upload: this.row.upload,
+      download: this.row.download,
+      startedAt: this.row.startedAt,
+      duration: this.row.duration,
+      chains: this.row.chains,
+      rule: this.row.rule
+    };
+  }
+
+  /** Pins or unpins this exact kernel row; a malformed file is left untouched. */
+  private toggleSaved(): void {
+    if (this.row.id.length === 0 || this.filesDir.length === 0) {
+      return;
+    }
+    const loaded = loadFavorites(this.filesDir);
+    if (!loaded.ok) {
+      return;
+    }
+    const next = toggleFavorite(loaded.state, this.connectionRow(), Date.now(), CONNECTION_FAVORITES_LIMIT);
+    if (saveFavorites(this.filesDir, next).ok) {
+      this.favorite = hasFavorite(next, this.row.id);
+    }
   }
 
   /** 读取捕获目录里的报文；目录不存在按“没有报文”处理，读取异常才记为错误。 */
@@ -353,6 +406,11 @@ struct MihomoSessionDetail {
         Text(this.row.host).fontSize(18).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.native_text')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        Button(this.favorite ? '★' : '☆').fontSize(20).width(40).height(40)
+          .backgroundColor(Color.Transparent).fontColor(this.accent)
+          .enabled(this.row.id.length > 0)
+          .accessibilityText(this.favorite ? '取消收藏' : '收藏')
+          .onClick(() => this.toggleSaved())
       }.width('100%')
 
       Row({ space: 8 }) {

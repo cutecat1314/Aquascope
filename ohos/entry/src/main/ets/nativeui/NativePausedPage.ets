@@ -141,9 +141,12 @@ export struct NativePausedPage {
         List({ space: NativeUiTheme.LIST_SPACE }) {
           if (this.data.items.length === 0 && !this.busy) {
             ListItem() {
+              // Breakpoint rules have no mihomo equivalent (A2 decision), so the
+              // empty state points at the visible feature list instead of a
+              // hidden editor that could never take effect.
               NativeEmptyState({ title: $r('app.string.native_paused_empty'), hint: $r('app.string.native_paused_empty_hint'),
-                actionLabel: $r('app.string.native_rule_breakpoint'), disabled: this.busy, symbol: $r('sys.symbol.pause_circle'),
-                onAction: () => NativeUiStore.openFeature('breakpoint') })
+                actionLabel: $r('app.string.native_all_features'), disabled: this.busy, symbol: $r('sys.symbol.pause_circle'),
+                onAction: () => NativeUiStore.showAllFeatures() })
             }
           }
           ForEach(this.data.items, (item: NativeEditorItem) => {
