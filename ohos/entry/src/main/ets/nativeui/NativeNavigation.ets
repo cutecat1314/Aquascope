@@ -27,8 +27,9 @@ export struct NativeNavigation {
   build() {
     if (this.showNavigation && !this.imeOpen) {
       Row() {
-        this.destination('capture', $r('app.media.native_nav_capture'), $r('app.string.native_nav_capture'))
-        this.destination('tools', $r('app.media.native_nav_tools'), $r('app.string.native_toolbox'))
+        this.destination('capture', $r('app.media.native_nav_dashboard'), $r('app.string.native_nav_dashboard'))
+        this.destination('tools', $r('app.media.native_nav_policy'), $r('app.string.native_nav_policy'))
+        this.destination('requests', $r('app.media.native_nav_requests'), $r('app.string.native_nav_requests'))
         this.destination('config', $r('app.media.native_nav_config'), $r('app.string.native_config'))
         this.destination('settings', $r('app.media.native_nav_settings'), $r('app.string.native_settings'))
       }.width('100%').padding({ left: 8, right: 8 })

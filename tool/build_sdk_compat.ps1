@@ -89,6 +89,7 @@ function Copy-Tree([string]$Source, [string]$Destination) {
 Copy-Tree (Join-Path $repoRoot 'ohos/AppScope') (Join-Path $workRoot 'AppScope')
 Copy-Tree (Join-Path $repoRoot 'ohos/hvigor') (Join-Path $workRoot 'hvigor')
 Copy-Tree (Join-Path $repoRoot 'ohos/entry/src') (Join-Path $workRoot 'entry/src')
+Copy-Tree (Join-Path $repoRoot 'ohos/entry/libs') (Join-Path $workRoot 'entry/libs')
 New-Item -ItemType Directory -Force -Path (Join-Path $workRoot 'entry') | Out-Null
 Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/entry/hvigorfile.ts') -Destination (Join-Path $workRoot 'entry/hvigorfile.ts') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/entry/oh-package.json5') -Destination (Join-Path $workRoot 'entry/oh-package.json5') -Force

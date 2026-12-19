@@ -57,6 +57,12 @@ SUITES = {
         "workload": "1 KiB/1 MiB/8 MiB/64 MiB response, with and without "
                     "capture; fresh process per sample",
     },
+    "surge": {
+        "exe": "aquascope_test_perf_surge.exe",
+        "workload": "4096-rule mixed table + 4 plugins load; 200 near-end "
+                    "hits and 200 full-scan misses; 512 URL-REGEX rules x "
+                    "200 matches",
+    },
 }
 
 MEMORY_BODY_BYTES = [1024, 1024 * 1024, 8 * 1024 * 1024, 64 * 1024 * 1024]

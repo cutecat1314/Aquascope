@@ -54,6 +54,12 @@ struct BodyFraming {
 BodyFraming FramingFromHeaders(const std::vector<Header>& headers,
                                bool is_response);
 
+// Statuses whose responses never carry a message body (RFC 9110 6.4.1): the
+// 1xx interim range, 204 No Content, 205 Reset Content and 304 Not Modified.
+// Framing, forwarding and synthesis all consult this one predicate so a
+// response cannot be described two different ways in the same pipeline.
+bool StatusForbidsBody(int status);
+
 bool RequestKeepAlive(const RequestHead& head);
 bool ResponseKeepAlive(const ResponseHead& head);
 

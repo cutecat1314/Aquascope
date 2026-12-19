@@ -1,9 +1,12 @@
 #include "atomic_file.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -18,8 +21,41 @@ namespace aquascope::storage {
 
 bool ReplaceFileAtomic(const std::string& from, const std::string& to) {
 #ifdef _WIN32
-  return MoveFileExA(from.c_str(), to.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) != 0;
+  // MoveFileExA(REPLACE_EXISTING) fails with ERROR_ACCESS_DENIED whenever the
+  // destination is open at all - even with FILE_SHARE_DELETE, which readers use
+  // on purpose. ReplaceFile swaps the two entries instead and only fails while
+  // a holder that lacks FILE_SHARE_DELETE (an indexer, an antivirus scan, a
+  // legacy fopen reader) is still open; commit mirrors one journal write per
+  // entry, so that window shows up in practice. ReplaceFile also needs an
+  // existing destination, so a brand-new file still goes through MoveFileExA.
+  const std::string& source = from;
+  const std::string& destination = to;
+  std::error_code exists_error;
+  const bool destination_exists = std::filesystem::exists(destination, exists_error);
+  for (int attempt = 0; attempt < 25; ++attempt) {
+    const BOOL done =
+        destination_exists
+            ? ReplaceFileA(destination.c_str(), source.c_str(), nullptr,
+                           REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)
+            : MoveFileExA(source.c_str(), destination.c_str(),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+    if (done != 0) {
+      return true;
+    }
+    const DWORD code = GetLastError();
+    // ERROR_ACCESS_DENIED/ERROR_SHARING_VIOLATION/ERROR_LOCK_VIOLATION: a
+    // holder without FILE_SHARE_DELETE. ERROR_UNABLE_TO_REMOVE_REPLACED and
+    // ERROR_UNABLE_TO_MOVE_REPLACEMENT: ReplaceFile lost the race against such
+    // a holder between opening and swapping. Every one of them is transient.
+    if (code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION &&
+        code != ERROR_LOCK_VIOLATION &&
+        code != ERROR_UNABLE_TO_REMOVE_REPLACED &&
+        code != ERROR_UNABLE_TO_MOVE_REPLACEMENT) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return false;
 #else
   return std::rename(from.c_str(), to.c_str()) == 0;
 #endif
@@ -125,10 +161,34 @@ bool ReadFileBytes(const std::string& path, std::string* out) {
   if (out == nullptr) {
     return false;
   }
+#ifdef _WIN32
+  // Readers must not block a concurrent atomic replace of the same file: plain
+  // fopen() keeps the destination open without FILE_SHARE_DELETE, which turns
+  // the writer's MoveFileEx into ERROR_ACCESS_DENIED.
+  HANDLE handle =
+      CreateFileA(path.c_str(), GENERIC_READ,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  const int descriptor =
+      _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDONLY | _O_BINARY);
+  if (descriptor == -1) {
+    CloseHandle(handle);
+    return false;
+  }
+  std::FILE* file = _fdopen(descriptor, "rb");
+  if (file == nullptr) {
+    _close(descriptor);
+    return false;
+  }
+#else
   std::FILE* file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
     return false;
   }
+#endif
   std::string content;
   char buffer[8192];
   std::size_t read = 0;

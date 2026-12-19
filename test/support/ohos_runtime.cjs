@@ -44,6 +44,24 @@ function fixture() {
     write: async (_fd, buffer) => { packets.push(new Uint8Array(buffer)); return buffer.byteLength; },
   };
   const stubs = {
+    'BuildProfile': { default: { DEBUG: false } },
+    '@ohos.net.http': { default: {} },
+    '@ohos.net.socket': { default: { constructTCPSocketInstance: () => ({
+      connect: async () => {},
+      send: async () => {},
+      close: async () => {},
+      on: () => {},
+    }) } },
+    '@ohos.base': { BusinessError: class extends Error {} },
+    'libmihomo_napi.so': { default: {} },
+    'libmihomo_mitm_napi.so': { default: {
+      start: () => ({ ok: true, value: true }),
+      stop: () => ({ ok: true, value: true }),
+      status: () => ({ ok: true, value: '{"running":false}' }),
+      recent: () => ({ ok: true, value: '[]' }),
+      caPath: () => ({ ok: true, value: '' }),
+      cleanBodies: () => ({ ok: true, value: 0 }),
+    } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error() {}, debug() {} } },
     '@kit.CoreFileKit': { fileIo },
     '@kit.NetworkKit': { socket: { constructTCPSocketInstance: () => tcp },
@@ -58,10 +76,25 @@ function fixture() {
       BackgroundMode: { DATA_TRANSFER: 1 }, startBackgroundRunning: async () => {}, stopBackgroundRunning: async () => {},
       on() {}, off() {},
     } },
-    '@kit.ArkData': {},
+    '@kit.ArkData': { preferences: { getPreferences: async () => ({
+      get: async (_key, defValue) => defValue ?? '',
+      put: async () => {},
+      delete: async () => {},
+      flush: async () => {},
+    }) } },
     '@kit.ArkTS': { util: { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } } } },
-    '@kit.BasicServicesKit': {},
-    '@kit.ShareKit': {},
+    '@kit.BasicServicesKit': {
+      // Decorators are compile-time only on device; the Node harness runs plain TS output.
+      SuppressWarnings: () => () => undefined,
+      SuppressWarningsType: { COMPATIBILITY: 'compatibility', SYSCAP: 'syscap', PERMISSION: 'permission' },
+    },
+    '@kit.ShareKit': { systemShare: {
+      SharedData: class { constructor(record) { this.records = [record]; } getRecords() { return this.records; } },
+      ShareController: class { constructor(data) { this.data = data; } on() {} off() {} async show() {} },
+      SharePreviewMode: { DEFAULT: 0, DETAIL: 1 },
+      SelectionMode: { SINGLE: 0, BATCH: 1 },
+    } },
+    '@ohos.file.fileuri': { default: { getUriFromPath: (p) => `file://${p}` } },
     '@kit.ScanKit': {},
     '../plugins/GeneratedPluginRegistrant': {},
     // NativeCore imports the N-API module at module scope, so any test that
@@ -77,13 +110,34 @@ function fixture() {
       CertType: { CA_CERT_SYSTEM: 0 },
       getCertificateStorePath: () => '/system/test-ca',
     } },
+    '@ohos.security.cryptoFramework': { default: {
+      createRandom: () => ({
+        generateRandomSync: len => ({ data: new Uint8Array(len).fill(7) }),
+      }),
+    } },
+    '@kit.AssetStoreKit': { asset: {
+      Tag: { SECRET: 0x01, ALIAS: 0x02, ACCESSIBILITY: 0x03, RETURN_TYPE: 0x40 },
+      Accessibility: { DEVICE_POWERED_ON: 0, DEVICE_FIRST_UNLOCKED: 1, DEVICE_UNLOCKED: 2 },
+      ReturnType: { ALL: 0, ATTRIBUTES: 1 },
+      add: async () => {},
+      query: async () => [],
+      remove: async () => {},
+    } },
     '@ohos.pasteboard': { default: {
       MIMETYPE_TEXT_PLAIN: 'text/plain',
       createData: (mimeType, data) => ({ mimeType, data }),
       getSystemPasteboard: () => ({ setData: async () => {} }),
     } },
+    '@ohos.util': { default: {
+      TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } },
+      Base64Helper: class {
+        encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+        decodeSync(text) { return Uint8Array.from(Buffer.from(text, 'base64')); }
+      },
+    } },
     '@ohos.buffer': { default: Buffer },
     '@ohos.file.fs': {},
+    '@ohos.data.preferences': { default: { getPreferences: async () => ({ get: async () => '{}', put: async () => {}, flush: async () => {} }) } },
     '@kit.ArkUI': { window: {}, LengthMetrics: class {}, WithEnv: class {} },
     '@kit.LocalizationKit': { i18n: {} },
     '@kit.ImageKit': { image: {} },
@@ -96,6 +150,8 @@ function fixture() {
     set(key, value) { if (!values.has(key)) return false; values.set(key, value); return true; },
     get(key) { return values.get(key); },
   };
+  const unsupportedSyscaps = new Set();
+  const canIUse = capability => !unsupportedSyscaps.has(capability);
   function load(file, base = path.join(root, 'ohos/entry/src/main/ets/vpn')) {
     const filename = path.resolve(base, file + '.ets');
     if (cache.has(filename)) return cache.get(filename);
@@ -104,28 +160,14 @@ function fixture() {
     const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
     }).outputText;
-    new Function('require', 'exports', 'Observed', 'AppStorage', '$r', output)(name => {
+    new Function('require', 'exports', 'Observed', 'AppStorage', '$r', 'canIUse', output)(name => {
       if (Object.hasOwn(stubs, name)) return stubs[name];
       if (name.startsWith('.')) return load(name, path.dirname(filename));
       throw new Error(`Unexpected SDK dependency: ${name}`);
-    }, exports, target => target, storage, name => ({ id: name }));
+    }, exports, target => target, storage, name => ({ id: name }), canIUse);
     return exports;
   }
-  const { VpnTunnel, VpnTunnelParams } = load('VpnTunnel');
-  const { VpnStateStore } = load('VpnState');
-  const packet = load('VpnPacket');
-  const tunnel = new VpnTunnel({}, new VpnTunnelParams());
-  function send(sequence, text, flags = 0x10, ackNumber = 1) {
-    const ip = new packet.IP4Header();
-    Object.assign(ip, { internetHeaderLength: 5, protocol: 6, sourceIP: 0x0a000002,
-      destinationIP: 0x01010101, timeToLive: 64, totalLength: 40 + text.length });
-    const tcpHeader = new packet.TCPHeader();
-    Object.assign(tcpHeader, { sourcePort: 12345, destinationPort: 80,
-      sequenceNumber: sequence, ackNumber, dataOffset: 5, flags });
-    tunnel.handlePacket(packet.TCPPacketFactory.createPacketData(ip, tcpHeader, Buffer.from(text)));
-  }
-  return { tunnel, connection, counters, fileIo, tcp, packets, sent, send, stubs, load, storage,
-    state: VpnStateStore, packet };
+  return { connection, counters, fileIo, tcp, packets, sent, stubs, load, storage, unsupportedSyscaps };
 }
 
 

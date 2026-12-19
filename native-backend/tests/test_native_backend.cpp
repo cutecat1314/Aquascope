@@ -15,6 +15,7 @@
 #include "net/stream.h"
 #include "runtime/json_helpers.h"
 #include "runtime/native_backend.h"
+#include "runtime/rule_fetch.h"
 #include "storage/atomic_file.h"
 
 using namespace aquascope;
@@ -255,6 +256,78 @@ void TestRuleIdBackfill() {
   std::filesystem::remove_all(root, code);
 }
 
+// A3 evidence: a rejected import must not disturb the active snapshot or the
+// files on disk. The production path validates the submitted documents before
+// it prepares the write transaction (native_backend.cpp:1020), so a bad
+// document cannot half-apply: the engine keeps the last accepted revision and
+// the persisted rule files keep their bytes.
+void TestRejectedImportKeepsState() {
+  const std::string root =
+      (std::filesystem::temp_directory_path() /
+       ("aquascope-import-atomic-" + std::to_string(runtime::NowMs()))).string();
+  std::filesystem::create_directories(root + "/.aquascope");
+  {
+    runtime::NativeBackend app(root);
+    const std::vector<std::string> kinds = {
+        "hosts",   "map",       "rewrite",   "breakpoint", "script",
+        "block",   "environment", "network_condition", "crypto", "surge",
+        "plugin"};
+    auto documents = [&](const char* surge_type) {
+      auto docs = Value::Object();
+      for (const auto& kind : kinds) {
+        auto doc = Value::Object();
+        doc.Set("enabled", Value::Bool(true));
+        auto list = Value::Array();
+        if (kind == "surge") {
+          auto rule = Value::Object();
+          rule.Set("type", Value::String(surge_type));
+          rule.Set("value", Value::String("keep.test"));
+          rule.Set("policy", Value::String("REJECT"));
+          list.Push(rule);
+        }
+        doc.Set("list", list);
+        docs.Set(kind, doc);
+      }
+      return docs;
+    };
+    std::string error;
+    Check(app.CommitDocuments(documents("DOMAIN-SUFFIX"), &error),
+          "essential: a valid import is accepted");
+    Check(app.applied_version() == 2,
+          "essential: an accepted import advances the revision");
+    const std::string path = root + "/request_surge.json";
+    std::string before;
+    Check(storage::ReadFileBytes(path, &before) && !before.empty(),
+          "essential: an accepted import persists the rule document");
+    const uint64_t revision = app.applied_version();
+    error.clear();
+    Check(!app.CommitDocuments(documents("NOPE"), &error) && !error.empty(),
+          "essential: an invalid import is rejected with an error");
+    Check(app.applied_version() == revision,
+          "essential: a rejected import leaves the revision unchanged");
+    std::string after;
+    Check(storage::ReadFileBytes(path, &after) && after == before,
+          "essential: a rejected import leaves the persisted bytes unchanged");
+    bool rejected_transaction = false;
+    std::error_code code;
+    const std::string journal_root = root + "/.native-transactions";
+    if (std::filesystem::exists(journal_root, code)) {
+      for (const auto& entry :
+           std::filesystem::directory_iterator(journal_root, code)) {
+        const std::string name = entry.path().filename().string();
+        if (name.find("-" + std::to_string(revision + 1)) != std::string::npos)
+          rejected_transaction = true;
+      }
+    }
+    Check(!rejected_transaction,
+          "essential: a rejected import prepares no transaction on disk");
+    std::string recovery_error;
+    Check(app.CommitDocuments(documents("DOMAIN"), &recovery_error),
+          "essential: a later valid import still applies after a rejection");
+  }
+  std::error_code code;
+  std::filesystem::remove_all(root, code);
+}
 // Module `[MITM]` host names are derived, per-host opt-ins for TLS decryption:
 // they extend the persisted whitelist but never bypass the blacklist, and they
 // are reported (not persisted) by get_ssl_proxying_list.
@@ -303,6 +376,64 @@ void TestModuleMitmPolicy() {
   }
   std::error_code code;
   std::filesystem::remove_all(root, code);
+}
+
+// Rule-script fetch is assembled by runtime::MakeGuardedRuleFetch /
+// runtime::MakeGuardedRuleRequestFetch -- the exact handlers NativeBackend
+// installs -- so these checks cover production wiring, not a copy of it. The
+// guard layer refuses non-https and credential-bearing URLs before the
+// transport is reached; the transport classifies the numeric address before it
+// opens a socket, which is why a refused target yields the stable
+// `blocked_address` token instead of a connection error.
+void TestRuleFetchOutboundPolicy() {
+  const auto fetch = runtime::MakeGuardedRuleFetch("", "");
+  const auto request_fetch = runtime::MakeGuardedRuleRequestFetch("", "");
+  Check(fetch != nullptr && request_fetch != nullptr,
+        "essential: the rule-script fetch handlers are installed");
+  const std::vector<std::string> refused_targets = {
+      "https://127.0.0.1:9/",
+      "https://[::1]/",
+      "https://10.0.0.1/",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://[::ffff:127.0.0.1]/",
+      "https://[fe80::1]/",
+  };
+  for (const auto& url : refused_targets) {
+    std::string error;
+    const auto response = fetch(url, {}, 1500, &error);
+    Check(error == "blocked_address" && response.status_code == 0 &&
+              response.body.empty(),
+          "essential: $httpClient refuses a private or metadata target");
+    script::FetchRequest request;
+    request.url = url;
+    request.method = "POST";
+    request.body = "probe";
+    std::string request_error;
+    const auto request_response =
+        request_fetch(request, {}, 1500, &request_error);
+    Check(request_error == "blocked_address" &&
+              request_response.status_code == 0 &&
+              request_response.body.empty(),
+          "essential: request-mode fetch refuses the same target");
+  }
+  std::string scheme_error;
+  fetch("http://127.0.0.1:9/", {}, 1500, &scheme_error);
+  Check(scheme_error == "insecure_fetch_scheme",
+        "essential: the guard refuses a plain-http target before transport");
+  std::string credential_error;
+  fetch("https://user:secret@127.0.0.1:9/", {}, 1500, &credential_error);
+  Check(credential_error == "invalid_fetch_url",
+        "essential: the guard refuses a credential-bearing target");
+  std::string empty_error;
+  fetch("", {}, 1500, &empty_error);
+  Check(empty_error == "insufficient_fetch_target",
+        "essential: the guard refuses an empty target");
+  Check(tools::ClassifyOutboundAddress("::1", tools::OutboundScope::kLocalNetwork)
+            .empty() &&
+            tools::ClassifyOutboundAddress(
+                "169.254.169.254", tools::OutboundScope::kLocalNetwork) ==
+                "metadata_address",
+        "essential: the local-network scope still refuses metadata endpoints");
 }
 
 }  // namespace
@@ -1050,6 +1181,8 @@ int main(int argc, char** argv) {
   TestPlatformListenerLifecycle(&failures);
   TestRuleIdBackfill();
   TestModuleMitmPolicy();
+  TestRuleFetchOutboundPolicy();
+  TestRejectedImportKeepsState();
   const auto crash_root = root + "-crash";
 #ifdef _WIN32
   const char* child_args[] = {argv[0], "--crash-root", crash_root.c_str(),

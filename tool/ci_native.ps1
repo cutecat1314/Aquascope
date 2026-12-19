@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$SdkRoot = $env:DEVECO_SDK_HOME,
   [switch]$HostOnly,
   [switch]$Perf,
@@ -70,6 +70,11 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Start-CiStage 'contracts'
 Invoke-Checked python @('tool/contract_extract.py', '--check')
 Invoke-Checked python @('tool/storage_inventory.py', '--check')
+# The Surge guide, SKILL.md, README and AGENTS quote contract counts and
+# capability statements. Both drift silently otherwise, so the checker's own
+# failure modes are proven first and the real documents are checked after.
+Invoke-Checked python @('tool/check_surge_docs.py', '--self-test')
+Invoke-Checked python @('tool/check_surge_docs.py')
 Invoke-Checked python @('tool/check_native_only.py')
 # Vendored dependencies must keep their provenance, pins and license material,
 # and the build files must not grow an unpinned network fetch.
@@ -82,7 +87,22 @@ if ($SdkRoot) {
 }
 Invoke-Checked python $dependencyArgs
 Stop-CiStage
+Start-CiStage 'hvigor-retry'
+# The hvigor lock retry is the only place the gate may retry a failing build.
+# Prove the policy with injected runners: one retry on the lock signature, the
+# kept first attempt log, and no retry for a real compiler error. This stage is
+# fast and needs no SDK, so it runs before anything that can hold a file open.
+& (Join-Path $PSScriptRoot 'test_hvigor_retry.ps1')
+Stop-CiStage
 Start-CiStage 'native-host'
+# The native suites create their scratch trees under %TEMP%. A profile whose
+# temp path cannot be created (a broken 8.3 short profile name, a locked
+# directory) fails dozens of unrelated checks with parent_create_failed, so the
+# gate pins its own writable temp root instead of trusting the caller's env.
+$nativeTemp = Join-Path $repoRoot 'build/tmp'
+New-Item -ItemType Directory -Path $nativeTemp -Force | Out-Null
+$env:TEMP = $nativeTemp
+$env:TMP = $nativeTemp
 & "$PSScriptRoot/build_ohos_native.ps1" -Mode Host
 if ($LASTEXITCODE -ne 0) { throw 'Native host build/tests failed' }
 Stop-CiStage
@@ -132,6 +152,14 @@ if (-not $HostOnly) {
       $compatHap = Join-Path $repoRoot 'build/sdk-compat/artifacts/Aquascope-api20-debug-unsigned.hap'
       $env:AQUASCOPE_TEST_HAP = $compatHap
       Invoke-Checked python @('test/ohos_native_build_test.py')
+      # 每次 API 20 兼容构建都会生成数 GB 的隔离工作树（18:24 曾把系统盘占满）。
+      # 默认只保留最新一份；设置 AQUASCOPE_KEEP_SDK_COMPAT=1 可保留全部。
+      if ($env:AQUASCOPE_KEEP_SDK_COMPAT -ne '1') {
+        $compatRoot = Join-Path $repoRoot 'build/sdk-compat'
+        Get-ChildItem -LiteralPath $compatRoot -Directory -Filter 'api*' -ErrorAction SilentlyContinue |
+          Sort-Object LastWriteTime -Descending | Select-Object -Skip 1 |
+          ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+      }
     }
     foreach ($configuration in @('Debug', 'Release')) {
       & "$PSScriptRoot/build_ohos_native.ps1" -Mode FullHap -SdkRoot $SdkRoot -Configuration $configuration
@@ -168,7 +196,7 @@ if ($Perf -or $PerfCheck) {
   $ErrorActionPreference = 'Continue'
   $perfCode = 0
   try {
-    foreach ($suite in @('p2', 'p3', 'p3x')) {
+    foreach ($suite in @('p2', 'p3', 'p3x', 'surge')) {
       $perf = @('tool/bench_native.py', '--suite', $suite, '--iterations', '3',
                 '--out', "build/perf/ci/host-$suite.json")
       if ($PerfCheck) { $perf += '--check' }

@@ -175,6 +175,45 @@
           }
         }
       }
+    },
+    "surge": {
+      "generatedAt": "2026-12-16T00:36:29Z",
+      "metrics": {
+        "P7-PERF-01": {
+          "load": {
+            "min": 15.279,
+            "median": 15.387
+          }
+        },
+        "P7-PERF-02": {
+          "hitNearEnd": {
+            "min": 198.367,
+            "median": 200.164
+          },
+          "missFullScan": {
+            "min": 216.23,
+            "median": 218.138
+          },
+          "perQueryHit": {
+            "min": 0.992,
+            "median": 1.001
+          },
+          "perQueryMiss": {
+            "min": 1.081,
+            "median": 1.091
+          }
+        },
+        "P7-PERF-03": {
+          "match": {
+            "min": 90.083,
+            "median": 90.841
+          },
+          "perQuery": {
+            "min": 0.45,
+            "median": 0.454
+          }
+        }
+      }
     }
   }
 }

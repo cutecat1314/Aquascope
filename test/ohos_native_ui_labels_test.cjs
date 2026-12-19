@@ -92,13 +92,11 @@ test('every schema field has a localized title and no raw JSON form kind', () =>
 
 test('empty states and selection semantics offer a recovery action across list screens', () => {
   const expected = {
-    'NativeCaptureHome.ets': ['native_filter_reset', 'NativeSegmentButton'],
     'NativeHistoryPage.ets': ['native_history_empty_title', "this.run('history_import')"],
     'NativeFavoritesPage.ets': ['native_favorites_empty_hint', "openFeature('records')"],
     'NativePausedPage.ets': ['native_paused_empty_hint', "openFeature('breakpoint')"],
     'NativeReplayPage.ets': ['native_replay_empty_hint', "this.run('new')"],
     'NativeRulePage.ets': ['native_form_rules_empty', "this.run('new')"],
-    'NativeToolsPage.ets': ['native_tool_search_empty_hint', "this.query = ''"],
     'NativeFeatureHub.ets': ['native_search_empty_hint', "this.query = ''"]
   };
   for (const [file, markers] of Object.entries(expected)) {

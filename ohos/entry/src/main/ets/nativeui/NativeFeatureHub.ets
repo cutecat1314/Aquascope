@@ -4,6 +4,18 @@ import { NativeRowCardModifier, NativeSectionTitleModifier, NativeUiTheme } from
 import { NativeUiGlyphs } from './NativeUiGlyphs';
 import { NativeEmptyState } from './NativeEmptyState';
 
+/**
+ * The six encoding/utility runners were the only content of the retired toolbox page.
+ * They are not catalog features (the catalog stays at the frozen 44 entries), so the
+ * directory lists them from this local table to keep every runner reachable.
+ */
+class NativeQuickTool {
+  id: string; title: Resource; hint: Resource; keywords: string;
+  constructor(id: string, title: Resource, hint: Resource, keywords: string) {
+    this.id = id; this.title = title; this.hint = hint; this.keywords = keywords;
+  }
+}
+
 @Component
 export struct NativeFeatureHub {
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
@@ -40,6 +52,107 @@ export struct NativeFeatureHub {
       }.attributeModifier(this.rowCard).constraintSize({ minHeight: 72 })
         .accessibilityText($r('app.string.native_all_features'))
         .onClick(() => NativeUiStore.showAllFeatures())
+    }
+  }
+
+  /**
+   * Opens the mihomo kernel console. The kernel surfaces now live in the five
+   * bottom tabs (dashboard, policy, requests, config); the console keeps the
+   * raw kernel status, the full settings form and the MITM/scripts/modules
+   * router pages. Showing this row in the settings tab and in the feature
+   * directory keeps them reachable.
+   */
+  @Builder
+  mihomoEntry() {
+    ListItem() {
+      Row({ space: 12 }) {
+        Column() {
+          SymbolGlyph($r('sys.symbol.gearshape')).fontSize(18).fontColor([this.accent])
+        }.width(36).height(36).justifyContent(FlexAlign.Center)
+          .backgroundColor(this.tint).borderRadius(10)
+        Column({ space: 4 }) {
+          Text($r('app.string.native_mihomo_title')).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.native_text'))
+          Text($r('app.string.native_mihomo_hint')).fontSize(12)
+            .fontColor($r('app.color.native_muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.native_muted')])
+      }.attributeModifier(this.rowCard).constraintSize({ minHeight: 72 })
+        .accessibilityText($r('app.string.native_mihomo_title'))
+        .onClick(() => this.openMihomo())
+    }
+  }
+
+  private openMihomo(): void {
+    this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoIndex' }).catch(() => {});
+  }
+
+  private showMihomo(): boolean {
+    const query: string = this.query.trim().toLowerCase();
+    return query.length === 0 ||
+      'mihomo 内核 控制台 mitm 脚本 插件包 kernel console scripts modules'.includes(query);
+  }
+
+  private quickTools: NativeQuickTool[] = [
+    new NativeQuickTool('json', $r('app.string.native_json'), $r('app.string.native_tool_json_hint'), 'json 格式化 压缩'),
+    new NativeQuickTool('url', $r('app.string.native_url'), $r('app.string.native_tool_url_hint'), 'url 编码 解码'),
+    new NativeQuickTool('base64', $r('app.string.native_base64'), $r('app.string.native_tool_base64_hint'), 'base64 编码 解码'),
+    new NativeQuickTool('hex', $r('app.string.native_hex'), $r('app.string.native_tool_hex_hint'), 'hex 十六进制'),
+    new NativeQuickTool('hash', $r('app.string.native_hash'), $r('app.string.native_tool_hash_hint'), 'hash md5 sha256 sha-256 哈希 摘要'),
+    new NativeQuickTool('time', $r('app.string.native_timestamp'), $r('app.string.native_tool_time_hint'), 'time timestamp 时间戳 日期')
+  ];
+
+  /** Encoding/utility runners of the retired toolbox, shown in the full directory. */
+  private quickEntries(): NativeQuickTool[] {
+    const query: string = this.query.trim().toLowerCase();
+    return this.quickTools.filter((item: NativeQuickTool) => item.keywords.toLowerCase().includes(query));
+  }
+
+  @Builder
+  quickToolsSection() {
+    if (this.quickEntries().length > 0) {
+      ListItem() {
+        Text($r('app.string.native_tools_basic')).attributeModifier(this.sectionTitle)
+      }
+      ForEach(this.quickEntries(), (item: NativeQuickTool) => {
+        ListItem() {
+          Row({ space: 12 }) {
+            Column() {
+              SymbolGlyph(NativeUiGlyphs.symbol(item.id)).fontSize(18).fontColor([this.accent])
+            }.width(36).height(36).justifyContent(FlexAlign.Center)
+              .backgroundColor(this.tint).borderRadius(10)
+            Column({ space: 4 }) {
+              Text(item.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
+              Text(item.hint).fontSize(12).fontColor($r('app.color.native_muted')).maxLines(2)
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.native_muted')])
+          }.attributeModifier(this.rowCard).constraintSize({ minHeight: 72 })
+            .accessibilityText(item.title)
+            .onClick(() => NativeUiStore.openTool(item.id))
+        }
+      }, (item: NativeQuickTool) => item.id)
+    }
+  }
+
+  /** Row that opens the native configuration page (library, rules, hosts, environment). */
+  @Builder
+  nativeConfigEntry() {
+    ListItem() {
+      Row({ space: 12 }) {
+        Column() {
+          SymbolGlyph(NativeUiGlyphs.symbol('environment')).fontSize(18).fontColor([this.accent])
+        }.width(36).height(36).justifyContent(FlexAlign.Center)
+          .backgroundColor(this.tint).borderRadius(10)
+        Column({ space: 4 }) {
+          Text($r('app.string.native_entry_native_config_title')).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.native_text'))
+          Text($r('app.string.native_entry_native_config_hint')).fontSize(12)
+            .fontColor($r('app.color.native_muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.native_muted')])
+      }.attributeModifier(this.rowCard).constraintSize({ minHeight: 72 })
+        .accessibilityText($r('app.string.native_entry_native_config_title'))
+        .onClick(() => NativeUiStore.openNativeConfig())
     }
   }
 
@@ -85,15 +198,21 @@ export struct NativeFeatureHub {
       Search({ value: this.query, placeholder: $r('app.string.native_feature_search') }).height(44)
         .margin({ left: 16, right: 16 }).onChange((value: string) => this.query = value)
       List({ space: NativeUiTheme.LIST_SPACE }) {
-        if (this.view === 'settings' && this.query.trim().length === 0) { this.directoryEntry() }
+        if (this.view === 'settings' && this.query.trim().length === 0) {
+          this.directoryEntry()
+          this.nativeConfigEntry()
+        }
+        if (this.showMihomo()) { this.mihomoEntry() }
         if (this.view !== 'settings') {
           this.section('traffic', $r('app.string.native_group_traffic'))
           this.section('rules', $r('app.string.native_group_rules'))
           this.section('tools', $r('app.string.native_group_tools'))
+          this.quickToolsSection()
         }
         this.section('settings', $r('app.string.native_group_settings'))
         if (this.entries('settings').length === 0 && (this.view === 'settings' ||
-          this.entries('traffic').length + this.entries('rules').length + this.entries('tools').length === 0)) {
+          this.entries('traffic').length + this.entries('rules').length + this.entries('tools').length +
+          this.quickEntries().length === 0)) {
           ListItem() {
             NativeEmptyState({ title: $r('app.string.native_no_matches'),
               hint: $r('app.string.native_search_empty_hint'),

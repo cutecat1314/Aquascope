@@ -1,92 +1,14 @@
 import { NativeJsonTree } from './NativeJsonTree';
 import { NativeUiStore } from './NativeUiStore';
 import { NativeDetailCodec, NativeToolQuery } from './NativeDetailModels';
-import { NativeUiCatalog, NativeFeatureLink } from './NativeUiCatalog';
 import { NativeSecondaryHeader } from './NativeSecondaryHeader';
-import { NativeCardModifier, NativeSectionTitleModifier, NativeUiTheme } from './NativeUiTheme';
-import { NativeEmptyState } from './NativeEmptyState';
-import { NativeUiGlyphs } from './NativeUiGlyphs';
+import { NativeCardModifier, NativeUiTheme } from './NativeUiTheme';
 import { NativeUiErrors } from './NativeUiErrors';
 
 class NativeToolLink {
   id: string;
   label: ResourceStr;
   constructor(id: string, label: ResourceStr) { this.id = id; this.label = label; }
-}
-
-@Component
-export struct NativeToolsPage {
-  @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
-  @StorageLink('nativeUiTint') tint: string = '#1A4A6CF7';
-  @State query: string = '';
-  private card: NativeCardModifier = new NativeCardModifier();
-  private sectionTitle: NativeSectionTitleModifier = new NativeSectionTitleModifier();
-  private basic: NativeFeatureLink[] = [
-    new NativeFeatureLink('json', 'basic', $r('app.string.native_json'), $r('app.string.native_tool_json_hint'), 'json 格式化 压缩'),
-    new NativeFeatureLink('url', 'basic', $r('app.string.native_url'), $r('app.string.native_tool_url_hint'), 'url 编码 解码'),
-    new NativeFeatureLink('base64', 'basic', $r('app.string.native_base64'), $r('app.string.native_tool_base64_hint'), 'base64 编码 解码'),
-    new NativeFeatureLink('hex', 'basic', $r('app.string.native_hex'), $r('app.string.native_tool_hex_hint'), 'hex 十六进制'),
-    new NativeFeatureLink('hash', 'basic', $r('app.string.native_hash'), $r('app.string.native_tool_hash_hint'), 'hash md5 sha256 sha-256 哈希 摘要'),
-    new NativeFeatureLink('time', 'basic', $r('app.string.native_timestamp'), $r('app.string.native_tool_time_hint'), 'time timestamp 时间戳 日期')
-  ];
-  private tools(basic: boolean): NativeFeatureLink[] {
-    const entries: NativeFeatureLink[] = basic ? this.basic : NativeUiCatalog.features.filter((item: NativeFeatureLink) => item.group === 'tools');
-    return entries.filter((item: NativeFeatureLink) => NativeUiCatalog.matches(item, this.query));
-  }
-  @Builder
-  toolGrid(basic: boolean, title: ResourceStr) {
-    if (this.tools(basic).length > 0) {
-      ListItem() {
-        Text(title).attributeModifier(this.sectionTitle)
-      }
-      ListItem() {
-        GridRow({ columns: { sm: 2, md: 3, lg: 4 }, gutter: { x: 10, y: 10 } }) {
-          ForEach(this.tools(basic), (item: NativeFeatureLink) => {
-            GridCol() {
-              Column({ space: 5 }) {
-                Row({ space: 8 }) {
-                  Column() {
-                    SymbolGlyph(NativeUiGlyphs.symbol(item.id)).fontSize(16).fontColor([this.accent])
-                  }.width(28).height(28).justifyContent(FlexAlign.Center)
-                    .backgroundColor(this.tint).borderRadius(8)
-                  Text(item.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
-                    .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                }.width('100%')
-                Text(item.hint).fontSize(12).fontColor($r('app.color.native_muted')).maxLines(2).width('100%')
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }.alignItems(HorizontalAlign.Start).constraintSize({ minHeight: 96 })
-                .attributeModifier(this.card)
-                .accessibilityText(`${item.title} ${item.hint}`)
-                .onClick(() => { if (basic) NativeUiStore.openTool(item.id); else NativeUiStore.openFeature(item.id); })
-            }
-          }, (item: NativeFeatureLink) => item.id)
-        }.width('100%')
-      }
-    }
-  }
-  build() {
-    Column({ space: 10 }) {
-      Row({ space: 12 }) {
-        Text($r('app.string.native_toolbox')).fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
-          .layoutWeight(1).fontColor($r('app.color.native_text'))
-      }.constraintSize({ minHeight: 40 }).padding({ left: 16, right: 16, top: 14 }).width('100%')
-      Text($r('app.string.native_tools_hint')).fontSize(12).fontColor($r('app.color.native_muted'))
-        .padding({ left: 20, right: 20 }).width('100%')
-      Search({ value: this.query, placeholder: $r('app.string.native_tool_search') }).height(44)
-        .margin({ left: 16, right: 16 }).onChange((value: string) => this.query = value)
-      List({ space: 10 }) {
-        this.toolGrid(true, $r('app.string.native_tools_basic'))
-        this.toolGrid(false, $r('app.string.native_tools_advanced'))
-        if (this.tools(true).length + this.tools(false).length === 0) {
-          ListItem() {
-            NativeEmptyState({ title: $r('app.string.native_no_matches'), hint: $r('app.string.native_tool_search_empty_hint'),
-              actionLabel: $r('app.string.native_clear'), symbol: $r('sys.symbol.magnifyingglass'),
-              onAction: () => this.query = '' })
-          }
-        }
-      }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 }).scrollBar(BarState.Off)
-    }.width('100%').height('100%').backgroundColor($r('app.color.native_background'))
-  }
 }
 
 @Component

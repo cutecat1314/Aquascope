@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -121,6 +122,23 @@ std::string Response(net::Stream& stream) {
 std::string ResponseHeadOnly(net::Stream& stream) {
   std::string head;
   return stream.Head(&head) ? head : std::string();
+}
+
+// Same as Response(), but keeps the head so a test can also assert the
+// advertised framing (Content-Length and headers) next to the status and body.
+std::string ResponseWithHead(net::Stream& stream, std::string* head_out) {
+  std::string error;
+  if (!stream.Head(head_out)) return "";
+  http1::ResponseHead parsed;
+  std::size_t used;
+  if (http1::ParseResponseHead(*head_out, &used, &parsed, &error) !=
+      http1::ParseStatus::kOk)
+    return "";
+  auto lengths = http1::HeaderValues(parsed.headers, "Content-Length");
+  std::string body;
+  if (!lengths.empty() && !stream.Exact(std::stoull(lengths.front()), &body))
+    return "";
+  return std::to_string(parsed.status) + ":" + body;
 }
 // Issues one GET on an already negotiated h2 client connection and returns the
 // response body, or an empty string when the exchange did not complete.
@@ -403,6 +421,189 @@ int main() {
         Check(replaced == "200:replaced-by-header",
               "header-phase body replacement replaces the client body and its "
               "Content-Length");
+      }
+    }
+
+    {
+      // A 1xx, 204, 205 or 304 response cannot carry a payload (RFC 9110
+      // 6.4.1). An upstream body for such a status must not reach the client
+      // or the capture, and a requires-body response script must still run
+      // because no body could ever follow. Both protocol stacks must also end
+      // the response without a DATA frame.
+      Check(app.CallMcp(
+                "create_plugin",
+                R"({"name":"nobody","module":"[Script]\nhttp-request ^https?://127\\.0\\.0\\.1:[0-9]+/reset205-h2 script-path=early205.js\nhttp-request ^https?://127\\.0\\.0\\.1:[0-9]+/reset1xx-h2 script-path=early1xx.js\nhttp-response ^https?://127\\.0\\.0\\.1:[0-9]+/reset205-script script-path=reset205.js, requires-body=true\n","files":{"early205.js":"$done({response:{status:205, headers:{'X-Reset':'h2'}, body:'h2-must-not-be-sent'}});","early1xx.js":"$done({response:{status:103, headers:{'X-Reset':'h2'}, body:'early-hints-must-not-be-sent'}});","reset205.js":"$done({response:{status:205, headers:{'X-Script-Ran':'yes'}, body:'must-not-be-sent'}});"}})")
+                .ok,
+            "reset-205 plugin is committed");
+      Origin upstream205([&](net::Stream& stream) {
+        std::string head;
+        if (!stream.Head(&head)) return;
+        stream.Write("HTTP/1.1 205 Reset Content\r\nContent-Length: 5\r\n"
+                     "Connection: close\r\n\r\nabcde");
+      });
+      auto plain = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      if (!plain) {
+        Check(false, "reset-205 client connects");
+      } else {
+        const std::string authority =
+            "127.0.0.1:" + std::to_string(upstream205.port());
+        plain->Write("GET http://" + authority +
+                     "/reset205-upstream HTTP/1.1\r\nHost: " + authority +
+                     "\r\nConnection: close\r\n\r\n");
+        std::string head;
+        Check(ResponseWithHead(*plain, &head) == "205:",
+              "a 205 drops its upstream payload before the client body");
+        Check(head.find("Content-Length: 0") != std::string::npos,
+              "a 205 advertises Content-Length: 0");
+        Check(head.find("abcde") == std::string::npos,
+              "the upstream 205 payload never reaches the client");
+        query::QueryPage page;
+        app.index().Query(0, 200, &page);
+        bool captured_without_body = false;
+        for (const auto& row : page.items) {
+          if (row.url == "http://" + authority + "/reset205-upstream") {
+            captured_without_body = row.response_bytes == 0;
+          }
+        }
+        Check(captured_without_body,
+              "a 205 records no response body bytes in the capture index");
+      }
+      auto scripted = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      if (!scripted) {
+        Check(false, "reset-205 script client connects");
+      } else {
+        const std::string authority =
+            "127.0.0.1:" + std::to_string(upstream205.port());
+        scripted->Write("GET http://" + authority +
+                        "/reset205-script HTTP/1.1\r\nHost: " + authority +
+                        "\r\nConnection: close\r\n\r\n");
+        std::string head;
+        Check(ResponseWithHead(*scripted, &head) == "205:",
+              "a response script may still answer 205 without a body");
+        Check(head.find("X-Script-Ran: yes") != std::string::npos,
+              "a requires-body response script runs when the status forbids "
+              "a body");
+        Check(head.find("must-not-be-sent") == std::string::npos,
+              "a 205 written by a response script reaches the client without "
+              "its body");
+      }
+      // The same statuses on HTTP/2 must end the stream on the response
+      // HEADERS frame and never emit a DATA frame.
+      auto h2_client = ConnectProxy(app.port(), https.port(), pem, true);
+      if (!h2_client || h2_client->Protocol() != "h2") {
+        Check(false, "reset-205 h2 connection negotiates h2");
+      } else {
+        http2::H2Connection connection(false);
+        const std::string authority =
+            "127.0.0.1:" + std::to_string(https.port());
+        h2_client->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                         http2::SerializeSettings({}, false));
+        struct Frames {
+          int status = 0;
+          bool data = false;
+          bool ended = false;
+        };
+        std::map<uint32_t, Frames> frames;
+        auto send = [&](uint32_t id, const std::string& path) {
+          h2_client->Write(connection.SendHeaders(
+              id,
+              {{":method", "GET"},
+               {":scheme", "https"},
+               {":authority", authority},
+               {":path", path}},
+              true));
+        };
+        auto pump = [&](std::size_t want) {
+          const auto deadline =
+              std::chrono::steady_clock::now() + std::chrono::seconds(10);
+          while (frames.size() < want &&
+                 std::chrono::steady_clock::now() < deadline) {
+            if (!h2_client->Ready(100)) continue;
+            char bytes[16384];
+            const int received = h2_client->Read(bytes, sizeof(bytes));
+            if (received <= 0) return;
+            std::vector<http2::H2Event> events;
+            if (!connection.Receive(std::string(bytes, received), &events,
+                                    &error))
+              return;
+            for (const auto& event : events) {
+              if (event.kind == http2::H2EventKind::kSettings && !event.ack) {
+                h2_client->Write(connection.SendSettingsAck());
+                continue;
+              }
+              if (event.kind != http2::H2EventKind::kHeaders &&
+                  event.kind != http2::H2EventKind::kData)
+                continue;
+              auto& record = frames[event.stream_id];
+              if (event.kind == http2::H2EventKind::kHeaders) {
+                for (const auto& header : event.headers) {
+                  if (header.name == ":status")
+                    record.status = std::stoi(header.value);
+                }
+                record.ended = record.ended || event.end_stream;
+              } else {
+                record.data = true;
+              }
+            }
+          }
+        };
+        send(1, "/reset205-h2");
+        send(3, "/reset1xx-h2");
+        pump(2);
+        Check(frames[1].status == 205, "h2 synthetic 205 keeps its status");
+        Check(frames[1].ended && !frames[1].data,
+              "h2 synthetic 205 ends on response HEADERS with no DATA frame");
+        Check(frames[3].status == 103,
+              "h2 synthetic 1xx keeps its status");
+        Check(frames[3].ended && !frames[3].data,
+              "h2 synthetic 1xx ends on response HEADERS with no DATA frame");
+        h2_client.reset();
+      }
+    }
+
+    {
+      // HTTP/1.1 keep-alive after a header-phase body replacement. The origin
+      // keeps the connection open and reports what it received, so the test
+      // proves both halves: the rewritten body crossed the wire with its own
+      // Content-Length, and the next request on the same client connection is
+      // parsed instead of being mistaken for leftover body bytes.
+      Origin keep_alive([&](net::Stream& stream) {
+        for (int index = 0; index < 2; ++index) {
+          std::string head;
+          if (!stream.Head(&head)) return;
+          aquascope::http1::RequestHead parsed;
+          std::size_t used;
+          std::string why;
+          if (aquascope::http1::ParseRequestHead(head, &used, &parsed, &why) !=
+              aquascope::http1::ParseStatus::kOk)
+            return;
+          std::string body;
+          auto lengths =
+              aquascope::http1::HeaderValues(parsed.headers, "Content-Length");
+          if (!lengths.empty() &&
+              !stream.Exact(std::stoull(lengths.front()), &body))
+            return;
+          const std::string payload =
+              parsed.target + "|" + std::to_string(body.size());
+          stream.Write("HTTP/1.1 200 OK\r\nContent-Length: " +
+                       std::to_string(payload.size()) + "\r\n\r\n" + payload);
+        }
+      });
+      auto kept_alive = net::Stream::Connect("127.0.0.1", app.port(), &error);
+      if (!kept_alive) {
+        Check(false, "keep-alive client connects");
+      } else {
+        const std::string authority =
+            "127.0.0.1:" + std::to_string(keep_alive.port());
+        kept_alive->Write("POST http://" + authority +
+                          "/rewrite-body HTTP/1.1\r\nHost: " + authority +
+                          "\r\nContent-Length: 5\r\n\r\nxxxxx");
+        Check(Response(*kept_alive) == "200:/rewrite-body|18",
+              "the rewritten body reaches the origin with its replaced length");
+        kept_alive->Write("GET http://" + authority +
+                          "/second HTTP/1.1\r\nHost: " + authority + "\r\n\r\n");
+        Check(Response(*kept_alive) == "200:/second|0",
+              "the next request on the kept-alive connection is parsed");
       }
     }
 
@@ -914,6 +1115,113 @@ int main() {
       }
       Check(body == "h2-early",
             "h2 header phase answers before the announced body arrives");
+    }
+
+    {
+      // HTTP/2 after an early answer: once the answered stream is gone, the
+      // client keeps uploading into it. Those DATA bytes still spend
+      // connection-level flow-control credit, so the proxy has to return it
+      // (RFC 9113 §6.9) even though the stream itself is reset. The wait below
+      // lets the proxy flush the local answer and drop the stream so the test
+      // deterministically hits the closed-stream path. The second request on
+      // the same connection proves the connection is still usable.
+      Origin h2_after([&ca](net::Stream& stream) {
+        std::string why, preface;
+        if (!stream.StartServerTls(&ca, "127.0.0.1", true, &why)) return;
+        if (!stream.Exact(24, &preface) ||
+            preface != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+          return;
+        http2::H2Connection server(true);
+        if (!stream.Exact(9, &preface)) return;
+        if (!stream.Write(http2::SerializeSettings({}, false))) return;
+        while (true) {
+          if (!stream.Ready(5000)) return;
+          char bytes[16384];
+          const int n = stream.Read(bytes, sizeof(bytes));
+          if (n <= 0) return;
+          std::vector<http2::H2Event> events;
+          if (!server.Receive(std::string(bytes, n), &events, &why)) return;
+          for (const auto& event : events) {
+            if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+              stream.Write(server.SendSettingsAck());
+            if (event.kind != http2::H2EventKind::kHeaders ||
+                event.stream_id == 0 || !event.end_stream)
+              continue;
+            const std::string payload = "after-early";
+            stream.Write(server.SendHeaders(
+                event.stream_id,
+                {{":status", "200"},
+                 {"content-length", std::to_string(payload.size())}},
+                false));
+            stream.Write(server.SendData(event.stream_id, payload, true));
+          }
+        }
+      });
+      auto multiplexed = ConnectProxy(app.port(), h2_after.port(), pem, true);
+      http2::H2Connection connection(false);
+      multiplexed->Write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" +
+                         http2::SerializeSettings({}, false));
+      const std::string authority =
+          "127.0.0.1:" + std::to_string(h2_after.port());
+      // Stream 1 is answered from its headers by the earlyh2 plugin, so the
+      // origin below only ever sees stream 3.
+      multiplexed->Write(connection.SendHeaders(
+          1, {{":method", "POST"},
+              {":scheme", "https"},
+              {":authority", "earlyh2.test"},
+              {":path", "/upload"},
+              {"content-length", "1000000"}},
+          false));
+      std::string early_body;
+      std::string why_h2;
+      bool early_finished = false;
+      const auto early_deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (!early_finished &&
+             std::chrono::steady_clock::now() < early_deadline) {
+        if (!multiplexed->Ready(200)) continue;
+        char bytes[16384];
+        const int n = multiplexed->Read(bytes, sizeof(bytes));
+        if (n <= 0) break;
+        std::vector<http2::H2Event> events;
+        if (!connection.Receive(std::string(bytes, n), &events, &why_h2))
+          break;
+        for (const auto& event : events) {
+          if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+            multiplexed->Write(connection.SendSettingsAck());
+          if (event.kind == http2::H2EventKind::kData && event.stream_id == 1)
+            early_body += event.data;
+          if (event.end_stream && event.stream_id == 1) early_finished = true;
+        }
+      }
+      Check(early_finished && early_body == "h2-early",
+            "the early-answered h2 stream settles before its DATA arrives");
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      multiplexed->Write(connection.SendData(1, std::string(32768, 'x'), false));
+      bool credit_returned = false;
+      const auto credit_deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      while (!credit_returned &&
+             std::chrono::steady_clock::now() < credit_deadline) {
+        if (!multiplexed->Ready(200)) continue;
+        char bytes[16384];
+        const int n = multiplexed->Read(bytes, sizeof(bytes));
+        if (n <= 0) break;
+        std::vector<http2::H2Event> events;
+        if (!connection.Receive(std::string(bytes, n), &events, &why_h2))
+          break;
+        for (const auto& event : events) {
+          if (event.kind == http2::H2EventKind::kSettings && !event.ack)
+            multiplexed->Write(connection.SendSettingsAck());
+          if (event.kind == http2::H2EventKind::kWindowUpdate &&
+              event.stream_id == 0)
+            credit_returned = true;
+        }
+      }
+      Check(credit_returned,
+            "DATA on a closed h2 stream returns connection-level credit");
+      Check(H2Fetch(*multiplexed, connection, 3, authority) == "after-early",
+            "another stream on the same h2 connection still completes");
     }
 
     {

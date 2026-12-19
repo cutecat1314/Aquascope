@@ -37,20 +37,34 @@
             "actions": [
               "action.system.home"
             ]
+          },
+          {
+            "entities": [
+              "entity.system.browsable"
+            ],
+            "actions": [
+              "ohos.want.action.viewData"
+            ],
+            "uris": [
+              { "scheme": "aquascope" }
+            ]
           }
         ]
       }
     ],
     "extensionAbilities": [
       {
-        "name": "VpnTunnelAbility",
-        "srcEntry": "./ets/vpn/VpnTunnelAbility.ets",
-        "type": "vpn"
+        "name": "MihomoVpnAbility",
+        "srcEntry": "./ets/mihomo/vpn/MihomoVpnAbility.ets",
+        "type": "vpn",
+        "exported": false
       }
     ],
     "requestPermissions": [
       {"name": "ohos.permission.KEEP_BACKGROUND_RUNNING"},
       {"name" :  "ohos.permission.INTERNET"},
+      {"name": "ohos.permission.GET_NETWORK_INFO"},
+      {"name": "ohos.permission.ACCESS_CERT_MANAGER"}
     ]
   }
 }

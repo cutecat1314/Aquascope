@@ -6,6 +6,8 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {},
+  "dependencies": {
+    "libmihomo_napi.so": "file:./src/main/cpp/types/libmihomo_napi"
+  },
 }
 

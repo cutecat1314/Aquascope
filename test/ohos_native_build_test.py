@@ -10,9 +10,15 @@ import unittest
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0, str(ROOT / 'tool'))
+from check_mihomo_entry import check_hap
 
 
 class OhosNativeBuildTest(unittest.TestCase):
+    def test_mihomo_is_integrated_in_the_delivered_hap(self):
+        check_hap(self.hap)
+
     @classmethod
     def setUpClass(cls):
         sdk = os.environ.get('DEVECO_SDK_HOME')
@@ -131,8 +137,9 @@ class OhosNativeBuildTest(unittest.TestCase):
     def test_native_ui_and_backend_are_in_delivered_package(self):
         with ZipFile(self.hap) as package:
             ark = package.read('ets/modules.abc')
-            for name in ['NativeCaptureHome', 'NativeWorkspace', 'NativeRequestDetail',
-                         'NativeConfigPage', 'NativeToolsPage', 'NativeToolRunner', 'NativeDetailCodec',
+            for name in ['NativeWorkspace', 'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome',
+                         'MihomoIndex', 'MihomoSessionDetail', 'NativeRequestDetail',
+                         'NativeConfigPage', 'NativeToolRunner', 'NativeDetailCodec',
                          'NativeAdvancedPage', 'NativeAdvancedCodec', 'NativeCodeEditor', 'NativeCodeCodec',
                          'NativeJsonTree', 'NativeCore', 'CoreRuntime', 'NativeUiStore', 'EntryNativePorts',
                          'NativeFeatureHub', 'NativeUiCatalog', 'NativeNavigation', 'NativeQrPreview',

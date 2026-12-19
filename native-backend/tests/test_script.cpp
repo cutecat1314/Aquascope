@@ -7,15 +7,16 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
 int g_failures = 0;
 std::string g_root;
 
-void Check(bool cond, const char* what) {
+void Check(bool cond, const std::string& what) {
   if (!cond) {
-    std::fprintf(stderr, "FAIL: %s\n", what);
+    std::fprintf(stderr, "FAIL: %s\n", what.c_str());
     ++g_failures;
   }
 }
@@ -94,6 +95,28 @@ void TestFileSandbox() {
       "File('bodies/1').readAsStringSync();", "{}", nullptr);
   Check(!bodies.ok && bodies.error.find("sandbox") != std::string::npos,
         "script cannot read captured body files through File");
+
+  // The denial list is matched after lowercasing and normalising separators, so
+  // no spelling of the same path may slip through.
+  for (const char* spelling :
+       {".AQUASCOPE/config.json", ".aquascope\\\\config.json",
+        "././.aquascope/config.json", "HISTORY\\\\1", "Bodies/9",
+        ".native-transactions\\\\x", ".NATIVE-OWNERSHIP"}) {
+    const std::string script =
+        std::string("File('") + spelling + "').readAsStringSync();";
+    const auto denied = host.Run(script, "{}", nullptr);
+    Check(!denied.ok && denied.error.find("sandbox") != std::string::npos,
+          std::string("denied path spelling rejected: ") + spelling);
+  }
+  // An absolute path and a drive-qualified path never resolve inside the root.
+  for (const char* spelling : {"/etc/passwd", "C:/Windows/win.ini",
+                               "..\\escape.txt"}) {
+    const std::string script =
+        std::string("File('") + spelling + "').readAsStringSync();";
+    const auto denied = host.Run(script, "{}", nullptr);
+    Check(!denied.ok && denied.error.find("sandbox") != std::string::npos,
+          std::string("out-of-root path rejected: ") + spelling);
+  }
 }
 
 void TestMd5() {
@@ -192,6 +215,98 @@ void TestEnvironmentRecycle() {
   }
 }
 
+void TestRuleFetchPolicy() {
+  // The guarded handler is the exact composition the runtime installs: the
+  // refusal must happen before the transport, so `calls` stays at zero.
+  int calls = 0;
+  std::string last_url;
+  aquascope::script::FetchHandler inner =
+      [&calls, &last_url](const std::string& url,
+                          const aquascope::script::CancelCheck&, uint32_t,
+                          std::string*) {
+        ++calls;
+        last_url = url;
+        aquascope::script::FetchResponse response;
+        response.status_code = 200;
+        response.body = "policy-body";
+        return response;
+      };
+  aquascope::script::ScriptHost host(
+      g_root, {}, aquascope::script::GuardedRuleFetch(inner));
+
+  struct Case {
+    const char* label;
+    std::string url;
+    const char* token;
+  };
+  const std::vector<Case> refused = {
+      {"plain http", "http://plain.test/x", "insecure_fetch_scheme"},
+      {"file scheme", "file:///etc/passwd", "insecure_fetch_scheme"},
+      {"credentials", "https://user:pw@api.test/x", "invalid_fetch_url"},
+      {"oversize target",
+       "https://api.test/" + std::string(4096, 'a'),
+       "insufficient_fetch_target"},
+      {"empty target", "", "insufficient_fetch_target"},
+  };
+  for (const Case& item : refused) {
+    calls = 0;
+    const std::string script = "fetch('" + item.url + "').then(r => r.text());";
+    const auto result = host.Run(script, "{}", nullptr);
+    // A refused fetch fails the same way any transport failure does: the script
+    // run carries the token, so no response object is ever handed to JS.
+    Check(!result.ok && result.error.find(item.token) != std::string::npos,
+          item.label);
+    Check(calls == 0, item.label);
+  }
+
+  calls = 0;
+  const auto allowed = host.Run(R"(
+async function onRequest() {
+    const response = await fetch('https://api.test/value');
+    console.log('body:' + response.body);
+    console.log(await response.text());
+}
+)", "{}", nullptr);
+  Check(allowed.ok && HasLog(allowed, "body:policy-body"),
+        "https target reaches the transport");
+  Check(calls == 1 && last_url == "https://api.test/value",
+        "allowed https target forwarded unchanged");
+
+  // Header injection lives in the URL itself; asserting the predicate directly
+  // keeps the CR/LF out of the JS source (where it would end the string literal).
+  Check(std::string(aquascope::script::RuleFetchUrlError(
+            "https://api.test/x\r\nHost: evil")) == "invalid_fetch_url",
+        "crlf header injection is refused");
+  Check(aquascope::script::RuleFetchUrlError("https://api.test/x") == nullptr,
+        "a plain https target passes the policy");
+
+  // The request-fetch variant ($httpClient's path) applies the same policy.
+  int request_calls = 0;
+  aquascope::script::RequestFetchHandler request_inner =
+      [&request_calls](const aquascope::script::FetchRequest&,
+                       const aquascope::script::CancelCheck&, uint32_t,
+                       std::string*) {
+        ++request_calls;
+        return aquascope::script::FetchResponse{};
+      };
+  aquascope::script::ScriptHost request_host(
+      g_root, {},
+      aquascope::script::GuardedRuleFetch(
+          [](const std::string&, const aquascope::script::CancelCheck&,
+             uint32_t, std::string* error) {
+            if (error != nullptr) *error = "text_fetch_not_used";
+            return aquascope::script::FetchResponse{};
+          }));
+  request_host.SetRequestFetchHandler(
+      aquascope::script::GuardedRuleRequestFetch(request_inner));
+  const auto posted = request_host.Run(
+      "fetch('http://plain.test/post', {method: 'POST', body: 'x'});",
+      "{}", nullptr);
+  Check(!posted.ok && posted.error.find("insecure_fetch_scheme") != std::string::npos,
+        "request fetch refuses plain http");
+  Check(request_calls == 0, "request fetch never reaches its transport");
+}
+
 }  // namespace
 
 int main() {
@@ -208,6 +323,7 @@ int main() {
   TestFetchCancellationAndExceptionBoundary();
   TestPromiseMicrotasks();
   TestEnvironmentRecycle();
+  TestRuleFetchPolicy();
 
   std::filesystem::remove_all(g_root, error);
   if (g_failures != 0) {

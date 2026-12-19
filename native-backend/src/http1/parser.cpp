@@ -288,6 +288,11 @@ BodyFraming FramingFromHeaders(const std::vector<Header>& headers,
   return framing;
 }
 
+bool StatusForbidsBody(int status) {
+  return (status >= 100 && status < 200) || status == 204 || status == 205 ||
+         status == 304;
+}
+
 bool RequestKeepAlive(const RequestHead& head) {
   const std::vector<std::string> connection =
       HeaderValues(head.headers, "Connection");

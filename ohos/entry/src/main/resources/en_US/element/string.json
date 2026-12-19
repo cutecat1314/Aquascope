@@ -17,6 +17,14 @@
       "value": "All features"
     },
     {
+      "name": "native_mihomo_title",
+      "value": "Mihomo kernel"
+    },
+    {
+      "name": "native_mihomo_hint",
+      "value": "Live connections, MITM, scripts and modules"
+    },
+    {
       "name": "native_running",
       "value": "Running"
     },
@@ -89,16 +97,32 @@
       "value": "Recent %d of %d requests"
     },
     {
-      "name": "native_toolbox",
-      "value": "Toolbox"
-    },
-    {
       "name": "native_config",
       "value": "Config"
     },
     {
       "name": "native_settings",
       "value": "Settings"
+    },
+    {
+      "name": "native_nav_dashboard",
+      "value": "Dashboard"
+    },
+    {
+      "name": "native_nav_policy",
+      "value": "Policy"
+    },
+    {
+      "name": "native_nav_requests",
+      "value": "Requests"
+    },
+    {
+      "name": "native_entry_native_config_title",
+      "value": "Native config"
+    },
+    {
+      "name": "native_entry_native_config_hint",
+      "value": "Library, rule switches, hosts and environment"
     },
     {
       "name": "native_start",
@@ -521,10 +545,6 @@
       "value": "Preview remote source"
     },
     {
-      "name": "native_nav_capture",
-      "value": "Capture"
-    },
-    {
       "name": "native_group_traffic",
       "value": "Traffic and records"
     },
@@ -545,20 +565,8 @@
       "value": "Search features, rules or tools"
     },
     {
-      "name": "native_tool_search",
-      "value": "Search tools"
-    },
-    {
-      "name": "native_tools_hint",
-      "value": "Encoding, request debugging and text utilities"
-    },
-    {
       "name": "native_tools_basic",
       "value": "Encoding and essentials"
-    },
-    {
-      "name": "native_tools_advanced",
-      "value": "Requests and advanced tools"
     },
     {
       "name": "native_summary_search",
@@ -2059,10 +2067,6 @@
     {
       "name": "native_replay_empty_hint",
       "value": "Create a request here, or choose Replay from a captured request's details."
-    },
-    {
-      "name": "native_tool_search_empty_hint",
-      "value": "Try a tool name, protocol or feature keyword."
     },
     {
       "name": "native_request_open_hint",

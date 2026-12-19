@@ -9,6 +9,7 @@
 #include "mcp/dispatcher.h"
 #include "mcp/rules.h"
 #include "mcp/surface.h"
+#include "runtime/rule_engine.h"
 #include "storage/rule_store.h"
 
 namespace {
@@ -267,7 +268,7 @@ void TestPluginRuntime() {
   auto plugins = ParseJson(R"({"enabled":true,"list":[{
     "id":"plg_0123456789abcdef0123456789abcdef",
     "name":"Runtime",
-    "module":"[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n^https?://missing\\.test/ absent.json\n^https?://embedded\\.test/ embedded.json\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://req\\.test/ script-path=req.js\nhttp-request ^https?://mock\\.test/ script-path=mock.js\nhttp-response ^https?://resp\\.test/ script-path=resp.js\nhttp-request ^https?://fetch\\.test/ script-path=fetch.js\nhttp-request ^https?://store\\.test/ script-path=store.js\nhttp-request ^https?://load\\.test/ script-path=load.js\nhttp-request ^https?://needsbody\\.test/ script-path=body.js, requires-body=true\nhttp-response ^https?://needsbody\\.test/ script-path=respbody.js, requires-body=true\n",
+    "module":"[URL Rewrite]\n^https?://old\\.test/(.*) https://new.test/$1 302\n[Map Local]\n^https?://map\\.test/ data.json status=200\n^https?://missing\\.test/ absent.json\n^https?://embedded\\.test/ embedded.json\n[Header Rewrite]\n^https?://hdr\\.test/ http-request set-header X-Injected yes\n^https?://hdr\\.test/ http-response del-header Server\n[Script]\nhttp-request ^https?://req\\.test/ script-path=req.js\nhttp-request ^https?://mock\\.test/ script-path=mock.js\nhttp-response ^https?://resp\\.test/ script-path=resp.js\nhttp-request ^https?://fetch\\.test/ script-path=fetch.js\nhttp-request ^https?://store\\.test/ script-path=store.js\nhttp-request ^https?://load\\.test/ script-path=load.js\nhttp-request ^https?://storenum\\.test/ script-path=store_num.js\nhttp-request ^https?://loadnum\\.test/ script-path=load_num.js\nhttp-request ^https?://refuse\\.test/ script-path=refuse.js\nhttp-request ^https?://needsbody\\.test/ script-path=body.js, requires-body=true\nhttp-response ^https?://needsbody\\.test/ script-path=respbody.js, requires-body=true\n",
     "files": {
       "req.js": "$done({headers: {'X-From-Script': 'yes'}, body: 'rewritten', url: 'https://req.test/changed'});",
       "mock.js": "$done({response: {status: 403, headers: {'Content-Type': 'text/plain'}, body: 'denied'}});",
@@ -275,6 +276,9 @@ void TestPluginRuntime() {
       "fetch.js": "$httpClient.get('https://api.test/value', function(err, resp, body) { $done({headers: {'X-Fetched': err ? 'err' : body}}); });",
       "store.js": "$persistentStore.write('stored-value', 'token'); $done({});",
       "load.js": "$done({headers: {'X-Stored': String($persistentStore.read('token'))}});",
+      "store_num.js": "$persistentStore.write(42, 7); $done({});",
+      "load_num.js": "$done({headers: {'X-Num-Key': String($persistentStore.read(7)), 'X-Num-Value': String($persistentStore.read('7')), 'X-Num-Type': typeof $persistentStore.read('7'), 'X-Missing': String($persistentStore.read('absent'))}});",
+      "refuse.js": "$httpClient.get('http://plain.test/x', function(err, resp, body) { $done({headers: {'X-Refused': err ? String(err) : 'allowed'}}); });",
       "body.js": "$done({headers: {'X-Body-Script': 'ran'}});",
       "respbody.js": "$done({body: 'response-body-ran'});",
       "embedded.json": "{\"embedded\":true}"
@@ -298,7 +302,9 @@ void TestPluginRuntime() {
         return response;
       };
   chain.Apply(
-      {std::make_shared<SurgeInterceptor>(std::move(table), nullptr, fetcher)},
+      {std::make_shared<SurgeInterceptor>(
+          std::move(table), nullptr,
+          aquascope::script::GuardedRuleRequestFetch(fetcher))},
       1);
 
   Exchange rewrite;
@@ -421,6 +427,75 @@ void TestPluginRuntime() {
     }
   }
   Check(stored_header, "$persistentStore keeps values across plugin scripts");
+
+  // `$httpClient` must obey the same outbound policy as `fetch`: a plain http
+  // target is refused before the handler, so the callback sees the policy token
+  // rather than the handler's own "unexpected_url" answer.
+  Exchange refused;
+  refused.url = "https://refuse.test/x";
+  refused.method = "GET";
+  chain.Run(Hook::kOnRequest, &refused);
+  bool refused_header = false;
+  for (const auto& header : refused.request_headers) {
+    if (header.name == "X-Refused" &&
+        header.value == "insecure_fetch_scheme") {
+      refused_header = true;
+    }
+  }
+  Check(refused_header, "$httpClient refuses plain http before the transport");
+
+  // Keys and values are stringified, and an absent key reads as null.
+  Exchange store_num;
+  store_num.url = "https://storenum.test/x";
+  store_num.method = "GET";
+  chain.Run(Hook::kOnRequest, &store_num);
+  Exchange load_num;
+  load_num.url = "https://loadnum.test/x";
+  load_num.method = "GET";
+  chain.Run(Hook::kOnRequest, &load_num);
+  std::string num_key;
+  std::string num_value;
+  std::string num_type;
+  std::string num_missing;
+  for (const auto& header : load_num.request_headers) {
+    if (header.name == "X-Num-Key") num_key = header.value;
+    if (header.name == "X-Num-Value") num_value = header.value;
+    if (header.name == "X-Num-Type") num_type = header.value;
+    if (header.name == "X-Missing") num_missing = header.value;
+  }
+  Check(num_key == "42", "$persistentStore stringifies numeric keys");
+  Check(num_value == "42", "$persistentStore stringifies stored values");
+  Check(num_type == "string", "$persistentStore only ever stores strings");
+  Check(num_missing == "null", "$persistentStore returns null for absent keys");
+
+  // A corrupt store file must read as null and self-heal on the next write
+  // instead of failing the script.
+  {
+    std::ofstream corrupt(root + "/surge_store.json", std::ios::binary);
+    corrupt << "{not json";
+  }
+  Exchange load_corrupt;
+  load_corrupt.url = "https://load.test/x";
+  load_corrupt.method = "GET";
+  chain.Run(Hook::kOnRequest, &load_corrupt);
+  bool corrupt_null = false;
+  for (const auto& header : load_corrupt.request_headers) {
+    if (header.name == "X-Stored" && header.value == "null") corrupt_null = true;
+  }
+  Check(corrupt_null, "corrupt $persistentStore file reads as null");
+  Exchange rewrite_corrupt;
+  rewrite_corrupt.url = "https://store.test/x";
+  rewrite_corrupt.method = "GET";
+  chain.Run(Hook::kOnRequest, &rewrite_corrupt);
+  Exchange load_healed;
+  load_healed.url = "https://load.test/x";
+  load_healed.method = "GET";
+  chain.Run(Hook::kOnRequest, &load_healed);
+  bool healed = false;
+  for (const auto& header : load_healed.request_headers) {
+    if (header.name == "X-Stored" && header.value == "stored-value") healed = true;
+  }
+  Check(healed, "a write after corruption restores a usable store");
 
   // requires-body: the flag is an availability guard. A body-declaring request
   // whose bytes are missing must skip the script (and say so in the trace)
@@ -583,6 +658,67 @@ void TestMcpTools() {
   Check(removed.ok, "remove_plugin accepts a stable id");
 }
 
+// A3 evidence at the engine boundary: RuleEngine::Apply loads and validates
+// every table before it swaps the interceptor chain (rule_engine.cpp:335), so a
+// snapshot that fails validation cannot change what the chain matches. The test
+// keeps the last accepted snapshot live, submits a bad one, and checks both the
+// recorded version and the still-active rule.
+void TestRejectedSnapshotKeepsChain() {
+  aquascope::json::Value docs = [] {
+    auto out = aquascope::json::Value::Object();
+    for (const char* kind :
+         {"hosts", "map", "rewrite", "breakpoint", "script", "block",
+          "environment", "network_condition", "crypto", "surge", "plugin"}) {
+      auto doc = aquascope::json::Value::Object();
+      doc.Set("enabled", aquascope::json::Value::Bool(true));
+      doc.Set("list", aquascope::json::Value::Array());
+      out.Set(kind, doc);
+    }
+    return out;
+  }();
+  auto set_surge = [&docs](const char* rows) {
+    docs.Set("surge", ParseJson(rows));
+  };
+  const auto root = TempRoot("snapshot-atomic");
+  InterceptorChain chain;
+  aquascope::runtime::RuleEngine engine(root, &chain);
+  std::string error;
+  set_surge(
+      R"({"enabled":true,"list":[{"type":"DOMAIN-SUFFIX","value":"keep.test","policy":"REJECT"}]})");
+  Check(engine.Apply(docs, 2, &error), "the first snapshot applies");
+  Exchange first;
+  first.url = "https://keep.test/path";
+  first.method = "GET";
+  Check(chain.Run(Hook::kOnRequest, &first) ==
+                aquascope::interceptors::ChainResult::kShortCircuit &&
+            first.blocked_request && first.applied_version == 2,
+        "the accepted snapshot blocks its host at version 2");
+  set_surge(
+      R"({"enabled":true,"list":[{"type":"NOPE","value":"keep.test","policy":"REJECT"}]})");
+  error.clear();
+  Check(!engine.Apply(docs, 3, &error) && !error.empty(),
+        "a snapshot with an unknown rule type is rejected before it is applied");
+  Exchange after_reject;
+  after_reject.url = "https://keep.test/path";
+  after_reject.method = "GET";
+  Check(chain.Run(Hook::kOnRequest, &after_reject) ==
+                aquascope::interceptors::ChainResult::kShortCircuit &&
+            after_reject.blocked_request,
+        "the rejected snapshot leaves the previous rule matching");
+  Check(after_reject.applied_version == 2,
+        "the rejected snapshot does not advance the chain version");
+  set_surge(
+      R"({"enabled":true,"list":[{"type":"DOMAIN","value":"new.test","policy":"REJECT"}]})");
+  Check(engine.Apply(docs, 3, &error), "a later valid snapshot still applies");
+  Exchange next;
+  next.url = "https://new.test/path";
+  next.method = "GET";
+  Check(chain.Run(Hook::kOnRequest, &next) ==
+                aquascope::interceptors::ChainResult::kShortCircuit &&
+            next.applied_version == 3,
+        "the recovery snapshot replaces the rule set at version 3");
+}
+
 }  // namespace
 
 int main() {
@@ -593,6 +729,7 @@ int main() {
   TestPluginRuntime();
   TestRuleIds();
   TestMcpTools();
+  TestRejectedSnapshotKeepsChain();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d surge test(s) failed\n", g_failures);
     return 1;

@@ -1,7 +1,11 @@
-import { NativeCaptureHome } from './NativeCaptureHome';
+import { MihomoDashboard } from '../mihomo/pages/MihomoDashboard';
+import { MihomoPolicy } from '../mihomo/pages/MihomoPolicy';
+import { MihomoRequests } from '../mihomo/pages/MihomoRequests';
+import { MihomoConfigHome } from '../mihomo/pages/MihomoConfigHome';
+import { DeepLinkTarget, takeDeepLink } from '../mihomo/data/MihomoDeepLink';
 import { NativeRequestDetail } from './NativeRequestDetail';
 import { NativeConfigPage } from './NativeConfigPage';
-import { NativeToolsPage, NativeToolRunner } from './NativeToolsPage';
+import { NativeToolRunner } from './NativeToolRunner';
 import { NativeAdvancedPage } from './NativeAdvancedPage';
 import { NativeFeatureHub } from './NativeFeatureHub';
 import { NativeCertificatePage } from './NativeCertificatePage';
@@ -20,24 +24,67 @@ import { NativeNavigation } from './NativeNavigation';
 import { NativeUiStore } from './NativeUiStore';
 import { NativeUiTheme } from './NativeUiTheme';
 
-const TAB_IDS: string[] = ['capture', 'tools', 'config', 'settings'];
+// Loon style bottom tabs: dashboard, policy, requests, config, settings.
+const TAB_IDS: string[] = ['capture', 'tools', 'requests', 'config', 'settings'];
 const DOCUMENT_FEATURES: string[] = ['network', 'preferences', 'domains', 'apps', 'clientCertificates', 'remote', 'highlight', 'reports'];
+
+interface DeepLinkParams {
+  focus: string;
+}
 
 @Component
 export struct NativeWorkspace {
   @StorageLink('nativeUiScreen') @Watch('syncTab') screen: string = 'capture';
   @StorageLink('nativeUiFeature') @Watch('syncTab') feature: string = 'http';
+  // The decorator takes the literal key; EntryAbility writes the same string.
+  @StorageLink('mihomoDeepLinkSeq') @Watch('onDeepLink') deepLinkSequence: number = 0;
   @State activeTab: number = 0;
   private push: TransitionEffect = TransitionEffect.asymmetric(
     TransitionEffect.translate({ x: '100%' }).animation({ duration: 260, curve: Curve.EaseOut }),
     TransitionEffect.translate({ x: '100%' }).animation({ duration: 220, curve: Curve.EaseIn }));
 
-  aboutToAppear(): void { this.syncTab(); }
+  aboutToAppear(): void { this.syncTab(); this.onDeepLink(); }
+
+  /**
+   * Applies the queued `aquascope://` link. A refused link is shown as a
+   * toast and dropped; a tab link first returns to the root page so the tab
+   * is actually visible; a page link pushes the router page.
+   */
+  private onDeepLink(): void {
+    const target: DeepLinkTarget | null = takeDeepLink();
+    if (target === null) {
+      return;
+    }
+    if (!target.ok) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: target.reason, duration: 2000 });
+      } catch (_) {
+        // A link that arrives before the window is ready is simply dropped.
+      }
+      return;
+    }
+    const router = this.getUIContext().getRouter();
+    if (target.kind === 'tab') {
+      // getLength() is typed as a string by the router API, so compare numerically.
+      if (Number(router.getLength()) > 1) {
+        router.back({ url: 'pages/Index' });
+      }
+      NativeUiStore.switchTab(target.tab);
+      return;
+    }
+    if (target.focus.length > 0) {
+      const params: DeepLinkParams = { focus: target.focus };
+      router.pushUrl({ url: target.page, params: params }).catch(() => {});
+    } else {
+      router.pushUrl({ url: target.page }).catch(() => {});
+    }
+  }
 
   private resolveTab(): number {
     if (this.screen === 'tools') return 1;
-    if (this.screen === 'config') return 2;
-    if (this.screen === 'advanced' && (this.feature === 'settings' || this.feature === 'features')) return 3;
+    if (this.screen === 'requests') return 2;
+    if (this.screen === 'config') return 3;
+    if (this.screen === 'advanced' && (this.feature === 'settings' || this.feature === 'features')) return 4;
     return 0;
   }
   private syncTab(): void { this.activeTab = this.resolveTab(); }
@@ -51,9 +98,10 @@ export struct NativeWorkspace {
       Row() {
         Column() {
           Tabs({ barPosition: BarPosition.End, index: this.activeTab }) {
-            TabContent() { NativeCaptureHome() }
-            TabContent() { NativeToolsPage() }
-            TabContent() { NativeConfigPage() }
+            TabContent() { MihomoDashboard() }
+            TabContent() { MihomoPolicy() }
+            TabContent() { MihomoRequests() }
+            TabContent() { MihomoConfigHome() }
             TabContent() { NativeFeatureHub({ view: 'settings' }) }
           }
           .barHeight(0)
@@ -72,6 +120,11 @@ export struct NativeWorkspace {
       } else if (this.screen === 'tool') {
         Row() {
           NativeToolRunner().width('100%').height('100%').constraintSize({ maxWidth: NativeUiTheme.MAX_WIDTH })
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+          .backgroundColor($r('app.color.native_background')).transition(this.push)
+      } else if (this.screen === 'nativeConfig') {
+        Row() {
+          NativeConfigPage().width('100%').height('100%').constraintSize({ maxWidth: NativeUiTheme.MAX_WIDTH })
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
           .backgroundColor($r('app.color.native_background')).transition(this.push)
       } else if (this.screen === 'advanced' && this.feature !== 'settings') {
@@ -94,7 +147,7 @@ export struct NativeWorkspace {
             } else if (this.feature === 'favorites') {
               NativeFavoritesPage().width('100%').height('100%')
             } else if (this.feature === 'capture' || this.feature === 'records' || this.feature === 'requestActions') {
-              NativeCaptureHome({ secondary: true }).width('100%').height('100%')
+              MihomoRequests({ secondary: true }).width('100%').height('100%')
             } else if (this.feature === 'http') {
               NativeAdvancedPage().width('100%').height('100%')
             } else if (this.feature === 'qr') {

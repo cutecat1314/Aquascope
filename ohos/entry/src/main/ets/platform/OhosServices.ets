@@ -40,51 +40,56 @@ export class OhosServices {
   }
 
   async scanCode(): Promise<string | null> {
-    if (typeof scanBarcode.startScanForResult !== 'function') {
-      throw new Error('scan_unavailable');
-    }
-    try {
-      const options: scanBarcode.ScanOptions = {
-        scanTypes: [scanCore.ScanType.QR_CODE],
-        enableAlbum: true
-      };
-      const found: scanBarcode.ScanResult =
-        await scanBarcode.startScanForResult(this.context, options);
-      return found.originalValue;
-    } catch (error) {
-      const failure = error as BusinessError;
-      if (failure.code === 1000500002) {
-        return null;
+    if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+      if (typeof scanBarcode.startScanForResult !== 'function') {
+        throw new Error('scan_unavailable');
       }
-      throw new Error(`${failure.code}: ${failure.message}`);
+      try {
+        const options: scanBarcode.ScanOptions = {
+          scanTypes: [scanCore.ScanType.QR_CODE],
+          enableAlbum: true
+        };
+        const found: scanBarcode.ScanResult =
+          await scanBarcode.startScanForResult(this.context, options);
+        return found.originalValue;
+      } catch (error) {
+        const failure = error as BusinessError;
+        if (failure.code === 1000500002) {
+          return null;
+        }
+        throw new Error(`${failure.code}: ${failure.message}`);
+      }
     }
+    throw new Error('scan_unavailable');
   }
 
   async scanImage(path: string): Promise<string | null> {
-    if (typeof detectBarcode.decode !== 'function') {
-      throw new Error('scan_unavailable');
-    }
-    try {
-      const options: scanBarcode.ScanOptions = {
-        scanTypes: [scanCore.ScanType.QR_CODE],
-        enableAlbum: true
-      };
-      const found: scanBarcode.ScanResult[] = await detectBarcode.decode(
-        { uri: fileUri.getUriFromPath(path) }, options);
-      return found.length > 0 ? found[0].originalValue : null;
-    } catch (error) {
-      const failure = error as BusinessError;
-      if (failure.code === 1000500002) {
-        return null;
+    if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+      if (typeof detectBarcode.decode !== 'function') {
+        throw new Error('scan_unavailable');
       }
-      throw new Error(`${failure.code}: ${failure.message}`);
+      try {
+        const options: scanBarcode.ScanOptions = {
+          scanTypes: [scanCore.ScanType.QR_CODE],
+          enableAlbum: true
+        };
+        const found: scanBarcode.ScanResult[] = await detectBarcode.decode(
+          { uri: fileUri.getUriFromPath(path) }, options);
+        return found.length > 0 ? found[0].originalValue : null;
+      } catch (error) {
+        const failure = error as BusinessError;
+        if (failure.code === 1000500002) {
+          return null;
+        }
+        throw new Error(`${failure.code}: ${failure.message}`);
+      }
     }
+    throw new Error('scan_unavailable');
   }
 
   async share(text: string | null, title: string, isUrl: boolean,
               paths: string[]): Promise<ShareOutcome> {
-    if (typeof systemShare.ShareController !== 'function' ||
-        typeof systemShare.SharedData !== 'function') {
+    if (!canIUse('SystemCapability.Collaboration.SystemShare')) {
       throw new Error('share_unavailable');
     }
     if (this.sharing) {

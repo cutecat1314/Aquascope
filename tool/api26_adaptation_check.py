@@ -62,7 +62,14 @@ MODEL_FILES = [
 UI_ERRORS = 'ohos/entry/src/main/ets/nativeui/NativeUiErrors.ets'
 SOURCE_ROOT = 'ohos/entry/src/main/ets'
 
-PERMISSIONS = {'ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING'}
+# GET_NETWORK_INFO was explicitly approved by the user (2026-12-18) for the
+# `event network-change` script trigger (connection.createNetConnection).
+# ACCESS_CERT_MANAGER (normal, system_grant; PermissionDefinitions.json) lets the
+# MITM certificate wizard read the user CA store for its trust check
+# (2026-12-19, MITM continuation T1). Installing/removing a user CA needs a
+# system_core permission and stays a system-settings action.
+PERMISSIONS = {'ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING',
+               'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.ACCESS_CERT_MANAGER'}
 MATERIAL_METADATA = ('ohos.arkui.UIMaterial.state', 'disable')
 # Symbols/events whose API 26 behaviour differs from the API 20 floor. A hit
 # means the call site must handle the new semantics or be removed.
@@ -77,18 +84,12 @@ FORBIDDEN_SOURCE = [
 # dependency. "minimum" is informational; HMS kits are versioned by HMS Core
 # rather than by the API level, hence the non-numeric label.
 CAPABILITY_PROBES = [
-    ('ohos/entry/src/main/ets/vpn/VpnAuthorization.ets',
-     "typeof exports.createVpnObserver !== 'function'",
-     'VPN authorisation observer', '26.0.0'),
-    ('ohos/entry/src/main/ets/vpn/VpnTunnel.ets',
-     "typeof protectedConnection.protectProcessNet !== 'function'",
-     'per-process network protection', '22'),
+    ('ohos/entry/src/main/ets/mihomo/core/MihomoSession.ets',
+     "typeof vpnExtension.startVpnExtensionAbility === 'function'",
+     'VPN extension start', '11'),
     ('ohos/entry/src/main/ets/backend/native/NativeCore.ets',
      "typeof certificateManager.getCertificateStorePath === 'function'",
      'system CA store path', '18'),
-    ('ohos/entry/src/main/ets/entryability/EntryAbility.ets',
-     "typeof vpnExtension.startVpnExtensionAbility !== 'function'",
-     'VPN extension start', '11'),
     ('ohos/entry/src/main/ets/platform/OhosServices.ets',
      "typeof scanBarcode.startScanForResult !== 'function'",
      'QR scanner', 'HMS ScanKit'),
@@ -96,7 +97,7 @@ CAPABILITY_PROBES = [
      "typeof detectBarcode.decode !== 'function'",
      'QR image decode', 'HMS ScanKit'),
     ('ohos/entry/src/main/ets/platform/OhosServices.ets',
-     "typeof systemShare.ShareController !== 'function'",
+     "canIUse('SystemCapability.Collaboration.SystemShare')",
      'system share panel', 'HMS ShareKit'),
     ('ohos/entry/src/main/ets/platform/OhosBackground.ets',
      "typeof backgroundTaskManager.startBackgroundRunning !== 'function'",
@@ -520,7 +521,7 @@ def self_test() -> int:
             'ohos/entry/src/main/ets/nativeui/ListProbe.ets':
                 'List().onScrollVisibleContentChange((start, end) => {})\n'}, 1),
         ('probe_removed', {
-            'ohos/entry/src/main/ets/vpn/VpnTunnel.ets': 'void 0;\n'}, {}, 1),
+            'ohos/entry/src/main/ets/mihomo/core/MihomoSession.ets': 'void 0;\n'}, {}, 1),
         ('mapping_removed', {
             UI_ERRORS: '\n'.join(f"case '{key}': return undefined;"
                                  for key in PLATFORM_ERROR_KEYS if key != 'share_unavailable') + '\n'}, {}, 1),

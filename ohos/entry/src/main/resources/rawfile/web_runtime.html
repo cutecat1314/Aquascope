@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mihomo script runtime</title>
+</head>
+<body>
+<script>
+/*
+ * ArkWeb 任务脚本运行时（仅前台页面）。
+ *
+ * 与 goja 引擎保持同一套全局对象：$persistentStore / $httpClient / $notification /
+ * $done / console / $event。桥接对象由页面通过 javaScriptProxy 注入（__mihomoWebBridge）：
+ *   read(key) -> JSON {ok, value}         同步
+ *   write(key, value)                     同步（页面内存表，$done 后统一落盘）
+ *   http(method, optionsJson) -> token    异步，页面用 __mihomoResolve(token, json) 回填
+ *   notify(title, subtitle, body)         同步
+ *   log(line) / done(json) / error(message) 同步回调
+ *
+ * 脚本通过追加 <script> 元素执行（每次包一层 IIFE，避免重复运行时顶层 const 冲突），
+ * 不使用 eval / Function 构造器 / 动态 import。
+ */
+(function () {
+  'use strict';
+
+  var pending = Object.create(null);
+  var seedStore = Object.create(null);
+  var finished = false;
+  var failed = false;
+  var timeoutMs = 15000;
+  var timeoutHandle = null;
+
+  function bridge() {
+    var b = window.__mihomoWebBridge;
+    if (!b) {
+      throw new Error('运行时桥接未注入（页面未注册 javaScriptProxy）');
+    }
+    return b;
+  }
+
+  function safeJson(raw, fallback) {
+    try {
+      return JSON.parse(raw);
+    } catch (err) {
+      return fallback;
+    }
+  }
+
+  function clearTimer() {
+    if (timeoutHandle !== null) {
+      clearTimeout(timeoutHandle);
+      timeoutHandle = null;
+    }
+  }
+
+  function finishEmpty(message) {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    clearTimer();
+    if (message) {
+      bridge().error(message);
+    }
+    bridge().done('{}');
+  }
+
+  function formatArgs(args) {
+    var parts = [];
+    for (var i = 0; i < args.length; i++) {
+      var value = args[i];
+      if (typeof value === 'string') {
+        parts.push(value);
+      } else {
+        try {
+          parts.push(JSON.stringify(value));
+        } catch (err) {
+          parts.push(String(value));
+        }
+      }
+    }
+    return parts.join(' ');
+  }
+
+  window.__mihomoSeed = function (json) {
+    seedStore = safeJson(json, Object.create(null)) || Object.create(null);
+  };
+
+  window.console = {
+    log: function () { bridge().log(formatArgs(arguments)); },
+    info: function () { bridge().log(formatArgs(arguments)); },
+    warn: function () { bridge().log('warn: ' + formatArgs(arguments)); },
+    error: function () { bridge().log('error: ' + formatArgs(arguments)); }
+  };
+
+  window.$persistentStore = {
+    read: function (key) {
+      var k = String(key === undefined ? '' : key);
+      if (Object.prototype.hasOwnProperty.call(seedStore, k)) {
+        var cached = seedStore[k];
+        return cached === undefined || cached === null ? null : String(cached);
+      }
+      var parsed = safeJson(bridge().read(k), null);
+      if (!parsed || parsed.ok !== true) {
+        return null;
+      }
+      var value = parsed.value;
+      return value === undefined || value === null ? null : String(value);
+    },
+    write: function (value, key) {
+      var k = String(key === undefined ? '' : key);
+      var v = String(value === undefined ? '' : value);
+      seedStore[k] = v;
+      bridge().write(k, v);
+      return true;
+    }
+  };
+
+  window.$notification = {
+    post: function (title, subtitle, body) {
+      bridge().notify(String(title === undefined ? '' : title), String(subtitle === undefined ? '' : subtitle),
+        String(body === undefined ? '' : body));
+    }
+  };
+
+  function request(method) {
+    return function (options, callback) {
+      var token = bridge().http(method, JSON.stringify(options === undefined ? {} : options));
+      if (typeof callback === 'function') {
+        pending[token] = callback;
+      }
+      return token;
+    };
+  }
+
+  window.$httpClient = {
+    get: request('GET'),
+    post: request('POST'),
+    put: request('PUT'),
+    delete: request('DELETE'),
+    head: request('HEAD'),
+    patch: request('PATCH')
+  };
+
+  window.__mihomoResolve = function (token, payloadJson) {
+    var callback = pending[String(token)];
+    if (!callback) {
+      return;
+    }
+    delete pending[String(token)];
+    var payload = safeJson(payloadJson, {});
+    var error = payload.error ? String(payload.error) : null;
+    var response = payload.response || null;
+    var body = payload.body === undefined || payload.body === null ? null : String(payload.body);
+    try {
+      callback(error, response, body);
+    } catch (err) {
+      bridge().error('$httpClient 回调抛错：' + String(err && err.message ? err.message : err));
+      finishEmpty('');
+    }
+  };
+
+  window.$done = function (value) {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    clearTimer();
+    var payload;
+    try {
+      payload = value === undefined ? {} : value;
+    } catch (err) {
+      payload = {};
+    }
+    bridge().done(JSON.stringify(payload));
+  };
+
+  window.onerror = function (message) {
+    if (finished) {
+      return;
+    }
+    failed = true;
+    bridge().error(String(message));
+    finishEmpty('');
+  };
+
+  window.__mihomoRun = function (code, storeJson, eventJson) {
+    seedStore = safeJson(storeJson, Object.create(null)) || Object.create(null);
+    var event = safeJson(eventJson, Object.create(null)) || Object.create(null);
+    finished = false;
+    failed = false;
+    pending = Object.create(null);
+    clearTimer();
+    bridge().seed(storeJson);
+    window.$event = event;
+
+    var element = document.createElement('script');
+    element.textContent = '(function(){\n' + code + '\n})();';
+    element.onerror = function () {
+      if (finished) {
+        return;
+      }
+      failed = true;
+      bridge().error('脚本加载/解析失败');
+      finishEmpty('');
+    };
+    document.head.appendChild(element);
+
+    if (!finished && !failed) {
+      timeoutHandle = setTimeout(function () {
+        if (finished || failed) {
+          return;
+        }
+        bridge().error('脚本 15 秒内没有调用 $done，已按空完成处理');
+        finishEmpty('');
+      }, timeoutMs);
+    }
+  };
+})();
+</script>
+</body>
+</html>

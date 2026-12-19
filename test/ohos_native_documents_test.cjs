@@ -59,6 +59,8 @@ function setup(t) {
       async save(value){options=value;return destination;}
     },
   }};
+  f.stubs['../mihomo/DevMihomoEntry']={handleMihomoDevWant() {}};
+  f.stubs['../mihomo/core/MihomoSession']={restoreMihomo:async()=>false};
   const Ability=f.load('../entryability/EntryAbility').default;
   const ability=new Ability(); ability.context={filesDir:root+'/module',getApplicationContext:()=>({filesDir:root})};
   const run=(action,fields=[])=>ability.certificateFile(JSON.stringify({feature:'certificates',action,fields}));

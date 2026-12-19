@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "aquascope": {
+      "command": "node",
+      "args": ["C:/Users/Administrator/Desktop/Aquascope/mcp/dist/index.js"],
+      "env": {
+        "AQUASCOPE_CONTROLLER_URL": "http://127.0.0.1:9090",
+        "AQUASCOPE_CONTROLLER_SECRET": "<填入 Aquascope 设置页显示的 secret>"
+      }
+    }
+  }
+}

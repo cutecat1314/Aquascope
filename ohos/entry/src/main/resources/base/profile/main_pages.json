@@ -1,5 +1,10 @@
 {
   "src": [
-    "pages/Index"
+    "pages/Index",
+    "mihomo/pages/MihomoIndex",
+    "mihomo/pages/MihomoMitm",
+    "mihomo/pages/MihomoScripts",
+    "mihomo/pages/MihomoModules",
+    "mihomo/pages/MihomoSessionDetail"
   ]
 }

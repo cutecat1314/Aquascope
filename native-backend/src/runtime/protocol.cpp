@@ -511,9 +511,14 @@ bool SendResponse(net::Stream& client, const interceptors::Exchange& e) {
                            e.response_headers};
   Remove(&head.headers, "Transfer-Encoding");
   Remove(&head.headers, kTrailerDroppedHeader);
-  Set(&head.headers, "Content-Length", std::to_string(e.response_body.size()));
+  // A 1xx/204/205/304 answer never carries a payload (RFC 9110 6.4.1): even a
+  // synthetic body is dropped and the head advertises zero length, so the
+  // client never waits for bytes that cannot legally follow.
+  const bool no_body = http1::StatusForbidsBody(e.status);
+  Set(&head.headers, "Content-Length",
+      std::to_string(no_body ? 0 : e.response_body.size()));
   return client.Write(http1::SerializeResponseHead(head)) &&
-         client.Write(e.response_body);
+         (no_body || client.Write(e.response_body));
 }
 
 // A negotiated h2 connection that is not registered with the pool. Used when
@@ -861,8 +866,7 @@ bool UpstreamH2(
     *error = "upstream_h2_missing_headers";
     return false;
   }
-  if (exchange.method == "HEAD" || response->status == 204 ||
-      response->status == 304) {
+  if (exchange.method == "HEAD" || http1::StatusForbidsBody(response->status)) {
     body->clear();
   }
   if (call->trailers_dropped > 0) {
@@ -1444,7 +1448,7 @@ bool ProtocolSession::Exchange(
     return Pump(*client, *upstream, e->request_id, "websocket", error);
   }
   auto framing = http1::FramingFromHeaders(response.headers, true);
-  if (e->method == "HEAD" || e->status == 204 || e->status == 304)
+  if (e->method == "HEAD" || http1::StatusForbidsBody(e->status))
     framing.kind = http1::BodyKind::kNone;
   if (streaming && (client || stream_bytes)) {
     chain->Run(interceptors::Hook::kOnResponse, e);
@@ -1590,6 +1594,9 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
     bool head_answered = false;
     std::string output;
     std::size_t sent = 0;
+    // The response head already closed the stream (no payload is legal), so
+    // the drain path must not append an empty DATA frame.
+    bool ended = false;
   };
   std::map<uint32_t, Pending> pending;
   auto cancel = [](const std::shared_ptr<Pipe>& pipe) {
@@ -1681,6 +1688,15 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
         std::lock_guard<std::mutex> lock(p.pipe->mutex);
         if (!p.headers && p.pipe->headers) {
           auto& e = p.pipe->head;
+          // A status that forbids a payload is answered on the head frame:
+          // any synthetic body is dropped and the stream ends there, so the
+          // client never receives a DATA frame it would have to ignore.
+          const bool no_body =
+              p.request.method == "HEAD" || http1::StatusForbidsBody(e.status);
+          if (no_body) {
+            p.pipe->chunks.clear();
+            p.pipe->bytes = 0;
+          }
           http1::ResponseHead head{"HTTP/2", e.status, e.response_reason,
                                    e.response_headers};
           Remove(&head.headers, kTrailerDroppedHeader);
@@ -1690,9 +1706,10 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
           else
             Set(&head.headers, "Content-Length", std::to_string(p.pipe->bytes));
           if (!client.Write(connection.SendHeaders(
-                  it->first, FromH1Response(head), false)))
+                  it->first, FromH1Response(head), no_body)))
             return false;
           p.headers = true;
+          p.ended = no_body;
         }
         if (p.headers && p.output.empty() && !p.pipe->chunks.empty()) {
           p.output = std::move(p.pipe->chunks.front());
@@ -1714,7 +1731,8 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
       }
       if (p.sent == p.output.size()) p.output.clear();
       if (erase) {
-        if (!client.Write(connection.SendData(it->first, "", true)))
+        if (!p.ended &&
+            !client.Write(connection.SendData(it->first, "", true)))
           return false;
         it = pending.erase(it);
       } else
@@ -1815,6 +1833,14 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
         auto it = pending.find(event.stream_id);
         if (it == pending.end()) {
           client.Write(connection.SendRst(event.stream_id, 5));
+          // The stream is already gone, but DATA still spends connection-level
+          // flow-control credit (RFC 9113 §6.9). Without this update the
+          // budget leaks every time a client keeps uploading into a stream the
+          // proxy answered or rejected early, and the connection eventually
+          // stalls for every stream on it.
+          if (!event.data.empty())
+            client.Write(
+                connection.SendWindowUpdate(0, event.flow_control_bytes));
           continue;
         }
         if (it->second.head_answered) {
@@ -1831,6 +1857,9 @@ bool ProtocolSession::H2(net::Stream& client, const std::string& scheme,
         }
         if (it->second.started) {
           client.Write(connection.SendRst(event.stream_id, 5));
+          if (!event.data.empty())
+            client.Write(
+                connection.SendWindowUpdate(0, event.flow_control_bytes));
           continue;
         }
         it->second.body += event.data;

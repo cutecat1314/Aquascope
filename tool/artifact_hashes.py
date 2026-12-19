@@ -4,7 +4,7 @@ This is an evidence manifest for "which inputs produced these bytes", not a
 claim of reproducible builds: timestamps, SDK and linker order can change the
 hash. Output goes under build/ and is never used as a baseline comparison.
 
-The four required .so files are read from the HAP that CI verifies, so a
+The six required .so files are read from the HAP that CI verifies, so a
 manifest cannot mix Debug intermediates into a Release HAP (and vice versa).
 Intermediate .so files are only a fallback when no HAP is available.
 
@@ -30,6 +30,8 @@ REQUIRED_LIBS = [
     'libaquascope_zstd.so',
     'libc++_shared.so',
     'libfastdev_quickjs_runtime.so',
+    'libmihomo.so',
+    'libmihomo_napi.so',
 ]
 MODULE_CANDIDATES = [
     ROOT / 'ohos/entry/build/default/intermediates/merge_profile/default/module.json',

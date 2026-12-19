@@ -186,6 +186,7 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
   add_test(NAME FIXTURE.compat COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compat_fixtures.py)
   add_test(NAME ABI.retirement COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../test/test_core_abi_retirement.py)
   add_test(NAME NATIVE.dependencies COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../test/test_native_only.py)
+  add_test(NAME MIHOMO.entry COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../test/test_mihomo_entry.py)
 endif()
 
 if(BUILD_TESTING)
@@ -232,6 +233,11 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
   target_link_libraries(aquascope_test_transaction PRIVATE aquascope_core)
   target_include_directories(aquascope_test_transaction PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
   add_test(NAME TX.store COMMAND aquascope_test_transaction)
+
+  add_executable(aquascope_test_atomic_replace tests/test_atomic_replace.cpp)
+  target_link_libraries(aquascope_test_atomic_replace PRIVATE aquascope_core)
+  target_include_directories(aquascope_test_atomic_replace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
+  add_test(NAME STORAGE.atomic_replace COMMAND aquascope_test_atomic_replace)
 
   add_executable(aquascope_test_surge tests/test_surge.cpp)
   target_link_libraries(aquascope_test_surge PRIVATE aquascope_core)
@@ -629,6 +635,18 @@ if(BUILD_TESTING AND NOT AQUASCOPE_CROSS_OHOS)
     target_link_libraries(aquascope_test_perf_p3 PRIVATE ws2_32 psapi)
   endif()
   add_test(NAME PERF.p3 COMMAND aquascope_test_perf_p3)
+
+  # Surge module hot paths: 4096-rule mixed table load with four plugins,
+  # near-end hits, full-scan misses and URL-REGEX matching. Report only;
+  # the suite never fails on timing.
+  add_executable(aquascope_test_perf_surge tests/test_perf_surge.cpp)
+  target_link_libraries(aquascope_test_perf_surge PRIVATE aquascope_core)
+  target_include_directories(aquascope_test_perf_surge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/interceptors
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/http1
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/net
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
+  add_test(NAME PERF.surge COMMAND aquascope_test_perf_surge)
 
   add_executable(aquascope_test_async tests/test_async.cpp)
   target_link_libraries(aquascope_test_async PRIVATE aquascope_core)

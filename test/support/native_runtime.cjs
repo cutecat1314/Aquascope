@@ -15,7 +15,13 @@ const ts = require(require.resolve('typescript', {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture() {
-  const stubs = {};
+  const stubs = {
+    // Compile-time annotated syscap suppressions only; no runtime behavior.
+    '@kit.BasicServicesKit': {
+      SuppressWarnings: () => () => undefined,
+      SuppressWarningsType: { COMPATIBILITY: 'compatibility', SYSCAP: 'syscap', PERMISSION: 'permission' },
+    },
+  };
   const cache = new Map();
   const values = new Map();
   const storage = {
@@ -31,11 +37,11 @@ function fixture() {
     const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
     }).outputText;
-    new Function('require', 'exports', 'Observed', 'AppStorage', '$r', output)(name => {
+    new Function('require', 'exports', 'Observed', 'AppStorage', '$r', 'canIUse', output)(name => {
       if (Object.hasOwn(stubs, name)) return stubs[name];
       if (name.startsWith('.')) return load(name, path.dirname(filename));
       throw new Error(`Native SDK dependency requires an explicit stub: ${name}`);
-    }, exports, target => target, storage, name => ({ id: name }));
+    }, exports, target => target, storage, name => ({ id: name }), () => true);
     return exports;
   }
   return { stubs, load, storage };

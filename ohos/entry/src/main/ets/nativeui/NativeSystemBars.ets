@@ -1,5 +1,6 @@
 import { window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { SuppressWarnings, SuppressWarningsType } from '@kit.BasicServicesKit';
 import { NativeUiPalette } from './NativeUiPalette';
 
 /** Blend the system bars with the surface painted at each edge of the current screen. */
@@ -42,6 +43,13 @@ export class NativeSystemBars {
     return feature !== 'features' && feature !== 'settings';
   }
 
+  /*
+   * The SDK documents that setWindowSystemBarProperties has no effect on 2-in-1
+   * devices; there it is a harmless no-op (the call is also wrapped in try/catch).
+   * Phones/tablets need it to blend the bars, so the target-device warning is
+   * suppressed rather than dropping the call.
+   */
+  @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP, SuppressWarningsType.COMPATIBILITY] })
   static sync(): void {
     const mainWindow = NativeSystemBars.mainWindow;
     if (mainWindow === null || NativeSystemBars.context === null) return;

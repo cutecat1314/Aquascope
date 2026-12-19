@@ -151,27 +151,31 @@ export class OhosDocuments {
 
   // Copy a native private file to a user-selected URI without loading the whole file into ArkTS.
   private async saveNativePath(path: string, name: string): Promise<string | null> {
-    const options = new picker.DocumentSaveOptions(); options.newFileNames = [name];
-    const uris = await new picker.DocumentViewPicker(this.context).save(options);
-    if (uris.length === 0) return null;
-    const source = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
     try {
-      const target = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      const options = new picker.DocumentSaveOptions(); options.newFileNames = [name];
+      const uris = await new picker.DocumentViewPicker(this.context).save(options);
+      if (uris.length === 0) return null;
+      const source = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
       try {
-        const buffer = new ArrayBuffer(65536);
-        let count = fileIo.readSync(source.fd, buffer);
-        while (count > 0) {
-          let written = 0;
-          while (written < count) {
-            const size = fileIo.writeSync(target.fd, buffer.slice(written, count));
-            if (size <= 0) throw new Error('file_write_failed');
-            written += size;
+        const target = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+        try {
+          const buffer = new ArrayBuffer(65536);
+          let count = fileIo.readSync(source.fd, buffer);
+          while (count > 0) {
+            let written = 0;
+            while (written < count) {
+              const size = fileIo.writeSync(target.fd, buffer.slice(written, count));
+              if (size <= 0) throw new Error('file_write_failed');
+              written += size;
+            }
+            count = fileIo.readSync(source.fd, buffer);
           }
-          count = fileIo.readSync(source.fd, buffer);
-        }
-      } finally { this.closeQuietly(target); }
-    } finally { this.closeQuietly(source); }
-    return uris[0];
+        } finally { this.closeQuietly(target); }
+      } finally { this.closeQuietly(source); }
+      return uris[0];
+    } catch (error) {
+      throw new Error((error as Error).message ?? 'file_operation_failed');
+    }
   }
 
   async saveFile(bytes: Uint8Array, fileName: string): Promise<string | null> {
@@ -232,7 +236,13 @@ export class OhosDocuments {
                   cancelled: () => boolean): Promise<string | null> {
     if (recordIds.length === 0) return null;
     const folder = `${this.context.filesDir}/exports`;
-    if (!this.exists(folder)) fileIo.mkdirSync(folder);
+    if (!this.exists(folder)) {
+      try {
+        fileIo.mkdirSync(folder);
+      } catch (error) {
+        throw new Error((error as Error).message ?? 'file_operation_failed');
+      }
+    }
     const name = 'capture.zip';
     const path = `${folder}/${Date.now()}-${name}`;
     let jobId: number = 0;
@@ -311,7 +321,12 @@ export class OhosDocuments {
       if (files.length === 0) return null;
       try {
         if (files[0].size > 524288) throw new Error('configuration_file_too_large');
-        const document = fileIo.readTextSync(files[0].path);
+        let document: string = '';
+        try {
+          document = fileIo.readTextSync(files[0].path);
+        } catch (error) {
+          throw new Error((error as Error).message ?? 'file_operation_failed');
+        }
         // Parse before invoking the production editor; malformed files cannot mutate settings.
         JSON.parse(document);
         const field = new NativeEditorField(); field.id = NativeFormCodec.isRule(query.feature) ? 'rule' : 'document'; field.value = document;
@@ -352,6 +367,8 @@ export class OhosDocuments {
       const result = await NativeCore.invokeAsync('editor', JSON.stringify(query));
       if (!result.ok) throw new Error(result.error);
       return result.output;
+    } catch (error) {
+      throw new Error((error as Error).message ?? 'file_operation_failed');
     } finally {
       this.cleanSession(files[0]);
     }

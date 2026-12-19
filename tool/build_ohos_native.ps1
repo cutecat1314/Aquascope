@@ -1,4 +1,4 @@
-﻿param(
+param(
   [ValidateSet("Host", "ProbeHap", "CoreCross", "FullHap")]
   [string]$Mode = "Host",
   [string]$SdkRoot = $env:DEVECO_SDK_HOME,
@@ -10,6 +10,7 @@
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
+. (Join-Path $PSScriptRoot 'hvigor_retry.ps1')
 
 function Resolve-SdkRoot {
   if ($SdkRoot) { return $SdkRoot }
@@ -31,45 +32,20 @@ function Resolve-Tool([string]$Name, [string[]]$Candidates) {
 }
 
 function Invoke-Hvigor([string]$Node, [string]$Hvigor, [string[]]$Arguments, [string]$Root) {
-  # hvigor deletes a temporary signConfigCheckJson.json during the signing step.
-  # A concurrent IDE, another agent session or a leftover hvigor process can hold
-  # that file open, which aborts the build with
-  # "Failed to delete the file: ...\intermediates\default\temp\signConfigCheckJson.json".
-  # That is environment contention, not a code failure, so clear the stale temp
-  # directories and retry once. The first attempt log is always kept, and a lock
-  # that survives the retry is reported as an environment verdict instead of a
-  # generic build failure.
-  $lockPattern = 'Failed to delete the file'
+  # The lock/retry policy itself lives in tool/hvigor_retry.ps1 so
+  # tool/test_hvigor_retry.ps1 can prove it with injected runners.
   # hvigor prints compiler warnings on stderr. Windows PowerShell turns any
   # native stderr line into a terminating error while ErrorActionPreference is
   # Stop, which aborts a build that actually succeeded. Judge by exit code only.
   $previous = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    for ($attempt = 1; $attempt -le 2; $attempt++) {
+    $run = {
+      param([int]$Attempt)
       $lines = @(& $Node $Hvigor @Arguments 2>&1 | ForEach-Object { "$_" })
-      $exitCode = $LASTEXITCODE
-      foreach ($line in $lines) { Write-Output $line }
-      if ($exitCode -eq 0) {
-        if ($attempt -eq 2) {
-          Write-Warning 'HVIGOR_ENVIRONMENT_RETRY: the retry after clearing a locked hvigor temp file succeeded. The first attempt failed on environment contention, not on code.'
-        }
-        return
-      }
-      $log = $lines -join [Environment]::NewLine
-      if ($log -notmatch $lockPattern) { throw "HAP build failed with exit code $exitCode" }
-      $logPath = Join-Path $Root ('build/logs/hvigor-attempt{0}.log' -f $attempt)
-      New-Item -ItemType Directory -Path (Split-Path -Parent $logPath) -Force | Out-Null
-      Set-Content -LiteralPath $logPath -Value $log -Encoding UTF8
-      if ($attempt -eq 2) {
-        throw ("HVIGOR_ENVIRONMENT_BLOCKED: hvigor still could not delete a temporary file after clearing hvigor temp directories and one retry (exit code {0}). " -f $exitCode) +
-          ("Attempt logs: {0}. " -f $logPath) +
-          'Verdict: environment contention (an IDE or another hvigor/agent process holding ohos/entry/build), not a code failure. ' +
-          'If those logs also contain compiler diagnostics, treat them as the real failure and fix the code; otherwise close the other builder and rerun the gate.'
-      }
-      Write-Warning ("HVIGOR_ENVIRONMENT_RETRY: first attempt failed on a locked temporary file; first attempt log kept at {0}. Clearing hvigor temp directories and retrying once." -f $logPath)
-      Clear-HvigorTemp -Root $Root
-    }
+      return @{ ExitCode = $LASTEXITCODE; Lines = $lines }
+    }.GetNewClosure()
+    Invoke-HvigorWithRetry -Run $run -Root $Root -Clear { Clear-HvigorTemp -Root $Root }
   } finally {
     $ErrorActionPreference = $previous
   }

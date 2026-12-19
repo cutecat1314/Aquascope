@@ -15,6 +15,7 @@
 #include "../storage/rule_store.h"
 #include "../storage/sha256.h"
 #include "json_helpers.h"
+#include "rule_fetch.h"
 #include "write_coordinator.h"
 
 namespace aquascope::runtime {
@@ -215,61 +216,12 @@ NativeBackend::NativeBackend(std::string root, std::string ca_directory)
       });
   engine_.SetReport(
       [this](const std::string& payload) { reports_->Enqueue(payload); });
-  engine_.SetFetch([this](const std::string& url,
-                          const script::CancelCheck& cancelled,
-                          uint32_t remaining_ms, std::string* fetch_error) {
-    tools::HttpSpec spec;
-    spec.url = url;
-    spec.timeout_ms = std::min<uint32_t>(1500, remaining_ms);
-    spec.cancelled = cancelled;
-    spec.ca_directory = ca_directory_;
-    spec.ca_pem = upstream_ca_pem_;
-    // Rule scripts are shared artifacts: their fetch may not probe loopback,
-    // private ranges or cloud metadata, and its body is capped well below the
-    // generic client ceiling because it becomes a JS string.
-    spec.scope = tools::OutboundScope::kPublicOnly;
-    spec.max_body_bytes = 8u * 1024u * 1024u;
-    auto result = tools::ExecuteHttp(spec);
-    if (!result.ok) {
-      *fetch_error = result.error.empty() ? "fetch_failed" : result.error;
-      return script::FetchResponse{};
-    }
-    script::FetchResponse out;
-    out.status_code = result.status;
-    out.body = std::move(result.body);
-    for (const auto& header : result.headers)
-      out.headers[header.name] = header.value;
-    return out;
-  });
+  // The outbound policy for rule scripts (https-only guard plus public-only
+  // address scope) lives in runtime/rule_fetch.h so the gate drives the same
+  // assembly this constructor installs.
+  engine_.SetFetch(MakeGuardedRuleFetch(ca_directory_, upstream_ca_pem_));
   engine_.SetRequestFetch(
-      [this](const script::FetchRequest& request,
-             const script::CancelCheck& cancelled, uint32_t remaining_ms,
-             std::string* fetch_error) {
-        tools::HttpSpec spec;
-        spec.method = request.method.empty() ? "GET" : request.method;
-        spec.url = request.url;
-        spec.timeout_ms = std::min<uint32_t>(1500, remaining_ms);
-        spec.cancelled = cancelled;
-        spec.ca_directory = ca_directory_;
-        spec.ca_pem = upstream_ca_pem_;
-        spec.scope = tools::OutboundScope::kPublicOnly;
-        spec.max_body_bytes = 8u * 1024u * 1024u;
-        spec.body = request.body;
-        for (const auto& header : request.headers) {
-          spec.headers.push_back({header.first, header.second});
-        }
-        auto result = tools::ExecuteHttp(spec);
-        if (!result.ok) {
-          *fetch_error = result.error.empty() ? "fetch_failed" : result.error;
-          return script::FetchResponse{};
-        }
-        script::FetchResponse out;
-        out.status_code = result.status;
-        out.body = std::move(result.body);
-        for (const auto& header : result.headers)
-          out.headers[header.name] = header.value;
-        return out;
-      });
+      MakeGuardedRuleRequestFetch(ca_directory_, upstream_ca_pem_));
   if (!engine_.Apply(documents_, version_, &error))
     throw std::runtime_error(error);
   ConfigureProtocol();

@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "../common/match.h"
+#include "../http1/parser.h"
 #include "../storage/atomic_file.h"
 
 namespace aquascope::interceptors {
@@ -517,8 +518,9 @@ bool DeclaresBody(const std::vector<aquascope::http1::Header>& headers) {
 }
 
 bool DeclaresResponseBody(const Exchange& exchange) {
-  if (exchange.status == 204 || exchange.status == 304 ||
-      (exchange.status >= 100 && exchange.status < 200))
+  // One predicate for every status that cannot carry a payload, so the
+  // script gate and the protocol framing never disagree about 205.
+  if (aquascope::http1::StatusForbidsBody(exchange.status))
     return false;
   return DeclaresBody(exchange.response_headers);
 }

@@ -1,4 +1,4 @@
-﻿param(
+param(
   [Parameter(Mandatory = $true)][string]$Hap,
   [string]$ReadElf = "",
   [switch]$ExpectNativeOnly,
@@ -53,7 +53,8 @@ try {
   if ($ExpectNativeOnly) {
     $required += @("libs/arm64-v8a/libaquascope_core.so",
       "libs/arm64-v8a/libfastdev_quickjs_runtime.so",
-      "libs/arm64-v8a/libaquascope_zstd.so", "libs/arm64-v8a/libc++_shared.so")
+      "libs/arm64-v8a/libaquascope_zstd.so", "libs/arm64-v8a/libc++_shared.so",
+      "resources/rawfile/engine/libmihomo_script.so")
     if (-not $ReadElf -or -not (Test-Path -LiteralPath $ReadElf)) {
       throw "Native-only delivery requires llvm-readelf; dependency verification cannot be skipped."
     }
@@ -107,6 +108,10 @@ try {
     Write-Output "llvm-readelf not available; DT_NEEDED check skipped (mark unverified)"
   }
 
+  if ($ExpectNativeOnly) {
+    & python (Join-Path $PSScriptRoot 'check_mihomo_entry.py') --hap $hapPath
+    if ($LASTEXITCODE -ne 0) { throw 'Mihomo HAP integration check failed' }
+  }
   Write-Output "HAP contents check passed: $hapPath"
   exit 0
 } finally {

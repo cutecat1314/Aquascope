@@ -120,3 +120,13 @@ test('a share panel that fails to open releases the lock', async () => {
   s.controllers.at(-1).handlers.dismiss();
   assert.deepEqual(await retry, { status: 'dismissed', target: '' });
 });
+
+test('missing syscaps report the localized capability errors instead of calling the API', async () => {
+  const s = setup();
+  s.f.unsupportedSyscaps.add('SystemCapability.Multimedia.Scan.ScanBarcode');
+  await assert.rejects(s.services.scanCode(), /scan_unavailable/);
+  await assert.rejects(s.services.scanImage('/data/a.png'), /scan_unavailable/);
+  s.f.unsupportedSyscaps.clear();
+  s.f.unsupportedSyscaps.add('SystemCapability.Collaboration.SystemShare');
+  await assert.rejects(s.services.share('text', 'title', false, []), /share_unavailable/);
+});

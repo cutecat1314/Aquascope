@@ -482,7 +482,7 @@ export class NativeUiStore {
     NativeUiStore.stack.push(route);
   }
   static navigate(screen: string): void {
-    if (!['capture', 'config', 'tools'].includes(screen)) throw new Error('invalid_section');
+    if (!['capture', 'config', 'tools', 'requests'].includes(screen)) throw new Error('invalid_section');
     if (AppStorage.get<string>('nativeUiScreen') === 'detail') NativeUiStore.perform('releaseDetail');
     NativeUiStore.perform('releaseLibrary');
     NativeUiStore.stack = [];
@@ -511,6 +511,11 @@ export class NativeUiStore {
     AppStorage.set<string>('nativeUiTool', tool);
     AppStorage.set<string>('nativeUiScreen', 'tool');
   }
+  /** Opens the native configuration page (library, rule switches, hosts, environment). */
+  static openNativeConfig(): void {
+    NativeUiStore.push();
+    AppStorage.set<string>('nativeUiScreen', 'nativeConfig');
+  }
   static openFeature(feature: string, requestId: string = '', target: string = ''): void {
     if (!NativeAdvancedCodec.features.includes(feature)) throw new Error('unknown_native_feature');
     NativeUiStore.push();
@@ -530,7 +535,7 @@ export class NativeUiStore {
     const route = NativeUiStore.stack.pop();
     if (AppStorage.get<string>('nativeUiScreen') === 'detail') NativeUiStore.perform('releaseDetail');
     if (route === undefined) { NativeUiStore.navigate('capture'); return; }
-    if (['capture','config','tools'].includes(route.screen)) NativeUiStore.perform('releaseLibrary');
+    if (['capture','config','tools','requests'].includes(route.screen)) NativeUiStore.perform('releaseLibrary');
     AppStorage.set<string>('nativeUiScreen', route.screen);
     AppStorage.set<string>('nativeUiDetailId', route.detailId);
     AppStorage.set<string>('nativeUiTool', route.tool);
@@ -739,4 +744,3 @@ export class NativeUiStore {
     });
   }
 }
-

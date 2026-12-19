@@ -17,6 +17,14 @@
       "value": "全部功能"
     },
     {
+      "name": "native_mihomo_title",
+      "value": "mihomo 内核"
+    },
+    {
+      "name": "native_mihomo_hint",
+      "value": "实时连接 · MITM · 脚本 · 插件包"
+    },
+    {
       "name": "native_running",
       "value": "运行中"
     },
@@ -89,16 +97,32 @@
       "value": "最近 %d 条 / 共 %d 条"
     },
     {
-      "name": "native_toolbox",
-      "value": "工具箱"
-    },
-    {
       "name": "native_config",
       "value": "配置"
     },
     {
       "name": "native_settings",
       "value": "设置"
+    },
+    {
+      "name": "native_nav_dashboard",
+      "value": "仪表"
+    },
+    {
+      "name": "native_nav_policy",
+      "value": "策略"
+    },
+    {
+      "name": "native_nav_requests",
+      "value": "请求"
+    },
+    {
+      "name": "native_entry_native_config_title",
+      "value": "原生配置"
+    },
+    {
+      "name": "native_entry_native_config_hint",
+      "value": "资料库、规则开关、Hosts 与环境"
     },
     {
       "name": "native_start",
@@ -521,10 +545,6 @@
       "value": "预览远程源码"
     },
     {
-      "name": "native_nav_capture",
-      "value": "抓包"
-    },
-    {
       "name": "native_group_traffic",
       "value": "流量与记录"
     },
@@ -545,20 +565,8 @@
       "value": "搜索功能、规则或工具"
     },
     {
-      "name": "native_tool_search",
-      "value": "搜索工具"
-    },
-    {
-      "name": "native_tools_hint",
-      "value": "编码转换、请求调试与文本处理"
-    },
-    {
       "name": "native_tools_basic",
       "value": "编码与常用工具"
-    },
-    {
-      "name": "native_tools_advanced",
-      "value": "请求与高级工具"
     },
     {
       "name": "native_summary_search",
@@ -2059,10 +2067,6 @@
     {
       "name": "native_replay_empty_hint",
       "value": "在这里新建请求，或从抓包详情选择“重放”。"
-    },
-    {
-      "name": "native_tool_search_empty_hint",
-      "value": "尝试工具名称、协议或功能关键词。"
     },
     {
       "name": "native_request_open_hint",

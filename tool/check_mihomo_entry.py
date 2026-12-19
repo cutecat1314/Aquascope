@@ -1,0 +1,152 @@
+"""Check the actual entry inputs or HAP; never reads signing profiles."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import struct
+from zipfile import ZipFile
+
+from api26_adaptation_check import load_json5
+
+ROOT = Path(__file__).resolve().parents[1]
+KERNEL_EXPORTS = {
+    'mihomo_version', 'mihomo_build_info', 'mihomo_init', 'mihomo_start',
+    'mihomo_stop', 'mihomo_is_running', 'mihomo_last_error',
+    'mihomo_free_string', 'mihomo_set_log_level',
+}
+LIBS = ('libmihomo.so', 'libmihomo_napi.so')
+ENGINE_RAW = 'resources/rawfile/engine/libmihomo_script.so'
+ENGINE_EXPORTS = (b'MihomoScriptExecJSON', b'MihomoScriptFreeString')
+PAGE = 'mihomo/pages/MihomoIndex'
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def check_elf(data: bytes, name: str) -> None:
+    require(data[:6] == b'\x7fELF\x02\x01' and len(data) >= 64, f'{name}: not ELF64 LE')
+    require(struct.unpack_from('<HH', data, 16) == (3, 183), f'{name}: not AArch64 DYN')
+    offset = struct.unpack_from('<Q', data, 40)[0]
+    size, count, strings_index = struct.unpack_from('<HHH', data, 58)
+    require(size == 64 and count > 0 and strings_index < count, f'{name}: missing sections')
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, offset + i * size) for i in range(count)]
+
+    def body(section: tuple) -> bytes:
+        return data[section[4]:section[4] + section[5]]
+
+    def string(table: bytes, index: int) -> str:
+        return table[index:table.index(b'\0', index)].decode('utf-8')
+
+    names = body(sections[strings_index])
+    require(any(string(names, s[0]) == '.init_array' and s[5] >= 8 for s in sections),
+            f'{name}: missing loader constructors')
+    exports, imports, needed, relocations = set(), set(), set(), set()
+    for section in sections:
+        section_data = body(section)
+        if section[1] == 4:  # SHT_RELA
+            for pos in range(0, section[5], section[9]):
+                _, info, _ = struct.unpack_from('<QQq', section_data, pos)
+                relocations.add(info & 0xffffffff)
+        if section[1] == 11:  # SHT_DYNSYM
+            table = body(sections[section[6]])
+            for pos in range(0, section[5], section[9]):
+                index, info, other, shndx, _, _ = struct.unpack_from('<IBBHQQ', section_data, pos)
+                symbol = string(table, index)
+                if shndx == 0:
+                    imports.add(symbol)
+                elif info >> 4 in (1, 2) and other & 3 == 0:
+                    exports.add(symbol)
+        if section[1] == 6:  # SHT_DYNAMIC
+            table = body(sections[section[6]])
+            for pos in range(0, section[5], 16):
+                tag, value = struct.unpack_from('<qQ', section_data, pos)
+                if tag == 1:
+                    needed.add(string(table, value))
+    allowed = {'libc.so', 'libdl.so', 'libm.so'}
+    if name == 'libmihomo.so':
+        require(1030 not in relocations, f'{name}: initial-exec TLS cannot be dlopened on OHOS')
+        require(1031 in relocations, f'{name}: missing general-dynamic TLSDESC relocation')
+        require(not (KERNEL_EXPORTS - exports), f'{name}: missing C ABI {KERNEL_EXPORTS - exports}')
+        require(len(data) > 5 * 1024 * 1024, f'{name}: kernel is a stub')
+        require(b'v1.19.35' in data, f'{name}: missing pinned kernel version')
+    else:
+        allowed |= {'libc++_shared.so', 'libace_napi.z.so'}
+        require({'libc++_shared.so', 'libace_napi.z.so'} <= needed, f'{name}: missing runtime dependency')
+        require({'napi_module_register', 'dlopen', 'dlsym'} <= imports, f'{name}: missing registration/dlopen')
+        require(b'mihomo_napi\0' in data, f'{name}: NAPI name must match the ArkTS import')
+        require(all(symbol.encode() + b'\0' in data for symbol in KERNEL_EXPORTS),
+                f'{name}: missing kernel symbol lookup')
+    require(not (needed - allowed), f'{name}: unexpected DT_NEEDED {needed - allowed}')
+
+
+def check_module(module: dict, pages: dict) -> None:
+    require(module['mainElement'] == 'EntryAbility', 'native entry changed')
+    require(module['pages'] == '$profile:main_pages', 'main_pages profile not linked')
+    extensions = module.get('extensionAbilities', [])
+    matches = [item for item in extensions if item['name'] == 'MihomoVpnAbility']
+    require(len(matches) == 1, 'MihomoVpnAbility must be declared exactly once')
+    ability = matches[0]
+    require(ability.get('type') == 'vpn' and ability.get('exported') is False and
+            ability.get('srcEntry') == './ets/mihomo/vpn/MihomoVpnAbility.ets',
+            'invalid/private MihomoVpnAbility declaration')
+    require(all(item['name'] != 'VpnTunnelAbility' for item in extensions),
+            'legacy capture VPN must stay removed')
+    require({'pages/Index', PAGE} <= set(pages['src']), 'missing native or mihomo page route')
+
+
+def check_entry(root: Path = ROOT) -> None:
+    entry = root / 'ohos/entry'
+    check_module(load_json5(entry / 'src/main/module.json5')['module'],
+                 json.loads((entry / 'src/main/resources/base/profile/main_pages.json').read_text()))
+    canonical = root / 'mihomo/core/config/config.min.yaml'
+    require((entry / 'src/main/resources/rawfile/config.min.yaml').read_bytes() == canonical.read_bytes(),
+            'shipped config differs from mihomo template')
+    for name in LIBS:
+        check_elf((entry / 'libs/arm64-v8a' / name).read_bytes(), name)
+    bundled = entry / 'src/main/resources/rawfile/engine/libmihomo_script.so'
+    require(bundled.is_file() and bundled.stat().st_size > 1024 * 1024,
+            'bundled script engine missing from rawfile (run mihomo/core/build_so.ps1)')
+    for path in (root / 'mihomo/app/ets').rglob('*.ets'):
+        target = entry / 'src/main/ets/mihomo' / path.relative_to(root / 'mihomo/app/ets')
+        require(target.read_bytes() == path.read_bytes(), f'ArkTS copy drift: {target.name}')
+    package = load_json5(entry / 'oh-package.json5')
+    require(package['dependencies'].get('libmihomo_napi.so') ==
+            'file:./src/main/cpp/types/libmihomo_napi', 'missing native type package')
+    types = entry / 'src/main/cpp/types/libmihomo_napi'
+    require(load_json5(types / 'oh-package.json5')['name'] == 'libmihomo_napi.so', 'wrong type package name')
+    require((types / 'index.d.ts').is_file(), 'missing NAPI type declarations')
+
+
+def check_hap(hap: Path, root: Path = ROOT) -> None:
+    with ZipFile(hap) as package:
+        names = package.namelist()
+        check_module(json.loads(package.read('module.json'))['module'],
+                     json.loads(package.read('resources/base/profile/main_pages.json')))
+        require(package.read('resources/rawfile/config.min.yaml') ==
+                (root / 'mihomo/core/config/config.min.yaml').read_bytes(), 'HAP config differs from template')
+        require('libs/arm64-v8a/libc++_shared.so' in package.namelist(), 'HAP lacks C++ runtime')
+        for name in LIBS:
+            check_elf(package.read('libs/arm64-v8a/' + name), name)
+        require(ENGINE_RAW in names, 'HAP lacks the bundled script engine')
+        engine = package.read(ENGINE_RAW)
+        require(len(engine) > 1024 * 1024, 'bundled script engine is a stub')
+        require(all(symbol in engine for symbol in ENGINE_EXPORTS),
+                'bundled script engine lacks its exports')
+        ark = package.read('ets/modules.abc')
+        for symbol in ('MihomoVpnAbility', 'MihomoController', 'MihomoBridge', 'MihomoApi', 'MihomoIndex',
+                       'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome'):
+            require(symbol.encode() in ark, f'{symbol} missing from compiled ArkTS')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--hap', type=Path)
+    args = parser.parse_args()
+    try:
+        check_hap(args.hap) if args.hap else check_entry()
+        print('MIHOMO_HAP_OK' if args.hap else 'MIHOMO_ENTRY_OK')
+    except (OSError, ValueError, KeyError, IndexError, struct.error) as error:
+        parser.exit(1, f'MIHOMO_CHECK_FAILED: {error}\n')
