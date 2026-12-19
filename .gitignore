@@ -49,9 +49,24 @@ docs/appstore/
 /dist/*
 !/dist/unsigned/
 
+# mcp TypeScript build output (dist/ is generated from src/ by `npm run build`)
+/mcp/dist/
+
 .claude/
 # Local agent/IDE state (not project source)
 /.workbuddy-ai/
 /.workbuddy/
 /.codeartsdoer/
 /.trae/
+
+# Root-level Go/OHOS toolchain cache (mihomo/.tools is ignored by mihomo/.gitignore).
+/.tools/
+
+# Native libraries and the bundled script engine are build outputs of
+# mihomo/core/build_so.ps1, mihomo/tools/build_mitm_so.ps1 and build_mitm_napi.ps1;
+# they are regenerated into the package inputs instead of being committed.
+/ohos/entry/libs/
+/ohos/entry/src/main/resources/rawfile/engine/
+
+# Local smoke-test config left at the repository root.
+/config.yaml
