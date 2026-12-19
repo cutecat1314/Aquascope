@@ -38,7 +38,7 @@
 - 上游 TLS 校验保持 fail-closed：没有可用根池时 `Start` 失败，源站握手失败回 502 并写记录，不放行；生产代码不得出现 `InsecureSkipVerify`。
 - 钩子内 `$httpClient` 保持默认禁用；敏感请求/响应头继续掩码 `***`；body 上限（捕获 1 MiB / 导出 512 KiB / Map Local 256 KiB 等）不得放宽。
 - ArkTS 禁止 `eval`/动态 import；不读 `.sign/**` 和根 `ohos/build-profile.json5`；不打印 secret、订阅 URL、节点凭证。
-- 契约冻结：23 方法 / 44 功能 / 13 操作 / 51 MCP 工具 / 24 存储路径 / 118 错误码；本任务不增删。
+- 契约冻结（2026-12-19 A3 收敛后）：23 方法 / 44 功能 / 13 操作 / **8 MCP 工具** / **26 存储路径** / 118 错误码；本任务不增删。旧 51 个抓包 MCP 工具已随内嵌捕获面退役，勿再按旧计数验收。
 - 测试只增不减；不删除、不跳过现有测试来“变绿”；每个缺陷修复与新增行为都要有“修复前失败、修复后通过”的自动化用例。
 - `mihomo/app/ets` 与 `ohos/entry/src/main/ets` 必须镜像一致（`python tool/check_mihomo_entry.py` → `MIHOMO_ENTRY_OK`）。
 - 无设备证据不得写“设备已验证/浏览器已信任”；`SKIPPED`/`BLOCKED` 不得记作通过；不为过门禁放宽断言。

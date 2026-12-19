@@ -20,8 +20,8 @@
 | UI 方法 | 23 |
 | 功能 | 44（新增 `surge`、`plugin`） |
 | 工具 operation | 13 |
-| MCP 工具 | 51（新增 6 个） |
-| 存储路径 | 24（新增 2 个） |
+| MCP 工具 | 8（旧 51 个抓包工具已下线；当前为 mihomo stdio server） |
+| 存储路径 | 26（新增 4 个） |
 | 错误码 | 118（未新增；复用 `invalid_argument` / `invalid_index` / `rules_changed` 等） |
 
 ## 2. 规则类型与匹配语义
@@ -109,22 +109,11 @@
 - 列表标题回退：`name` → `url` → `host` → surge 的 `type,value` → plugin 的 `id` → 序号；编辑保存沿用打开时的稳定 id，`RuleCrud::Update` 整条替换时保留原 id。
 - 新建默认值：surge 为 `DOMAIN-SUFFIX` + `DIRECT` 空值；plugin 为空 name/description/module 与空 `files`。
 
-## 6. MCP 工具
+## 6. MCP 工具（已随旧栈退役）
 
-新增 6 个工具（总数 45→51，全部参与 `expected_revision`，规则查询/写入工具合计 32 个）：
-
-| 工具 | 关键参数 | 备注 |
-| --- | --- | --- |
-| `create_surge_rule` | `type`、`value`、`policy` 必填；`name`、`noResolve`、`enabled` 可选 | 返回 `srg_…` id |
-| `update_surge_rule` | `id`/`index` + 待改字段，可选 `target_index`、`expected_revision` | 空 `type/value/policy` 返回 `invalid_argument` |
-| `remove_surge_rule` | `id`/`index` 或 `enabled:false` | 需要 `confirm:true` |
-| `create_plugin` | `name`、`module` 必填；`description`、`files`（字符串对象）、`enabled` 可选 | 返回 `plg_…` id |
-| `update_plugin` | `id`/`index` + 待改字段 | `files` 必须是字符串值对象 |
-| `remove_plugin` | `id`/`index` 或 `enabled:false` | 需要 `confirm:true` |
-
-- `list_rules` 新增 `surgeRules` 与 `plugins` 两组；plugin 摘要只回 `moduleBytes`/`files` 计数，不回模块正文，避免把整段脚本塞进列表。
-- `set_rules_enabled` 与 `sort_rules` 的 `kind` 枚举扩展为 7 类（block/breakpoint/map/rewrite/script/surge/plugin）；批量仍是一次提交、无部分成功。
-- 错误语义复用既有错误码：类型/字段非法 → `invalid_argument`；`id` 与 `index` 冲突或找不到 → 既有 `invalid_index`/`rule_not_found` 路径；缺 `confirm` → `confirmation_required`。
+- A2 裁决 4：旧抓包栈的 51 个 MCP 工具（含 6 个 surge/plugin 工具）**全部下线**；`contracts/mcp-surface.json` 现在只登记 `mcp/` 的 8 个 mihomo 工具（`list_proxies`、`get_version`、`get_recent_connections`、`get_traffic`、`select_proxy`、`test_delay`、`test_group_delay`、`update_subscription`），传输为 stdio，secret 来自环境变量。
+- 因此本文件的 Surge 兼容层现在只有 **UI + 规则文件** 入口：`FeatureRouter` / `NativeRulePage` / `request_surge.json` / `request_plugin.json`。不再提供 `create_surge_rule` 等 MCP 工具，也没有 `expected_revision` 的 32 个规则工具。
+- `list_rules` 中的 `surgeRules`/`plugins` 字段属于旧 native MCP 调试面，已不在当前 MCP 契约中；不要按旧 `SKILL.md` 调用。
 
 ## 7. 已知边界（不得当成已实现）
 
@@ -134,7 +123,7 @@
 4. `[Map Local]` 支持模块内嵌文件（内存直出）；未内嵌的路径仍只能读 SupportRoot 上已存在的文件。
 5. `[URL Rewrite]` 使用 `std::regex` 的捕获展开，命名捕获组、`%` 解码等 Surge 扩展未实现。
 6. 任何一条规则/模块格式错误都会使整份文档校验失败，进而阻止 `RuleEngine::Apply`——与既有规则一致，但对"导入社区模块"是硬失败而非跳过坏条目。校验发生在写事务之前（`NativeBackend::CommitDocuments`，`native-backend/src/runtime/native_backend.cpp`），而 `RuleEngine::Apply` 只有在全部表加载通过后才替换拦截链（`native-backend/src/runtime/rule_engine.cpp`）：坏导入不会推进 `revision`、不会改动已落盘的规则文件，已生效快照继续按原规则匹配。
-7. `$persistentStore` 写入的 `surge_store.json` 是脚本数据，不登记在 24 条存储路径内，也不参与事务/版本管理；外部直接改写不会被感知。
+7. `$persistentStore` 写入的 `surge_store.json` 是脚本数据，不登记在 26 条存储路径内，也不参与事务/版本管理；外部直接改写不会被感知。
 8. 跨进程/多实例同写仍由既有写租约限制（第二个实例初始化失败），本轮未扩展。
 9. 头部阶段提前应答（合成响应/REJECT）后仍在继续上传的 HTTP/2 客户端：该流被 `RST_STREAM` 关闭，后续 DATA 丢弃，但连接级流控信用按 RFC 9113 §6.9 归还（`native-backend/src/runtime/protocol.cpp` 的 `pending.end()` 与 `started` 分支），连接与其他流继续可用。HTTP/1.1 没有多路复用，提前应答后连接不可复用，未读正文随连接一起丢弃。头部阶段的**正文替换**不属此列：HTTP/1.1 会读完客户端正文并保持复用（`PRODUCTION.protocol` 有 keep-alive 复用用例），HTTP/2 丢弃后续 DATA 而转发替换正文。
 
@@ -144,7 +133,7 @@
 
 已执行并通过：
 
-- `python tool/contract_extract.py --check`、`python tool/storage_inventory.py --check`：退出 0，计数 23/44/13/51，存储路径 24。
+- `python tool/contract_extract.py --check`、`python tool/storage_inventory.py --check`：退出 0，计数 23/44/13/8，存储路径 26。
 - `tool/ci_native.ps1 -HostOnly`：退出 0；阶段 contracts / native-host / arkts-node / material-policy / api26-config / shadow-and-entry / audit 全部通过；`CI_TOTAL 44.28 s`。
 - CTest：**66/66 通过**，其中 `SURGE.rules` 覆盖规则解析、匹配、拒绝短路、插件模块解析、插件运行时的 URL Rewrite/Map Local/Header Rewrite/脚本/`$httpClient`/`$persistentStore`、`requires-body` 守卫（有/无正文两态）、`[MITM]` 并集与 `%APPEND%`/`-host` 归一化、`srg`/`plg` id、6 个 MCP 工具；`PRODUCTION.integration` 覆盖 `DecryptHostAllowed()` 的白名单/黑名单/模块加入/模块排除四种组合，以及 `get_ssl_proxying_list` 的 `moduleMitmHostnames`/`moduleMitmCount` 与"不写入 config.cnf"。
 - 变异验证：把 `requires-body` 守卫改成恒假后 `SURGE.rules` 失败；把 `[MITM]` 排除循环清空后 `PRODUCTION.integration` 失败；均已还原。
@@ -152,7 +141,7 @@
 
 - A3 原子性（2026-12-16）：`PRODUCTION.integration` 新增 `TestRejectedImportKeepsState`——好导入后 `revision==2` 且 `request_surge.json` 已落盘；提交含未知 `type` 的坏文档返回错误，`revision`、落盘字节、事务目录均不变；随后好导入仍可应用。`SURGE.rules` 新增 `TestRejectedSnapshotKeepsChain`——`RuleEngine` 应用 v2 后拒绝 v3，链上 `applied_version` 仍为 2 且旧规则继续命中，恢复导入 v3 才替换规则集。
 - A3 变异（2026-12-16）：把校验挪到写事务之后（`import-validate-last`）→ `FAIL: essential: a rejected import leaves the persisted bytes unchanged` 与 `FAIL: ... prepares no transaction on disk`，已还原。
-- A1 防漂移检查（2026-12-16）：`tool/check_surge_docs.py` 进入 `tool/ci_native.ps1` 的 `contracts` 阶段，先跑 `--self-test` 证明检查器自身能失败，再检查真实文档——契约计数（23/44/13/51、24 条存储路径）、`[MITM]`/`requires-body` 的"已接线"表述与 §7 已知边界必须与代码一致。篡改计数或把已知边界改写成"已实现"会被它拦下（自检内置这两类反例）。
+- A1 防漂移检查（2026-12-16）：`tool/check_surge_docs.py` 进入 `tool/ci_native.ps1` 的 `contracts` 阶段，先跑 `--self-test` 证明检查器自身能失败，再检查真实文档——契约计数（23/44/13/8、26 条存储路径）、`[MITM]`/`requires-body` 的"已接线"表述与 §7 已知边界必须与代码一致。篡改计数或把已知边界改写成"已实现"会被它拦下（自检内置这两类反例）。
 - A4 协议收口：`PRODUCTION.protocol` 新增两例。①HTTP/1.1 keep-alive：同一客户端连接先 `POST /rewrite-body`（声明 5 字节正文），上游只收到替换正文（`Content-Length: 18`，断言 `/rewrite-body|18`），随后 `GET /second` 在同一连接上被正确解析（断言 `/second|0`）。②HTTP/2 提前应答：流 1 只发 HEADERS 拿到 418 `h2-early` 后继续上传 32 KiB DATA，断言代理归还连接级流控信用（`WINDOW_UPDATE` stream 0），随后流 3 在同一连接上正常完成（`after-early`）。修的是真实缺陷：`pending.end()` 与 `started` 分支原先只回 `RST_STREAM`，不归还连接窗口。
 - A4 变异：去掉新增的 `connection.SendWindowUpdate(0, event.flow_control_bytes)` → `FAIL: DATA on a closed h2 stream returns connection-level credit`，已还原。
 - Node ArkTS 替代测试：**216/216 通过**，含新增 `surge rules and plugins expose structured native forms`；`NativeUiCatalog` 44 项断言同步。

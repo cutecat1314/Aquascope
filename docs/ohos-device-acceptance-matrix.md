@@ -9,10 +9,10 @@
 | 级别 | 含义 | 本矩阵条目 |
 | --- | --- | --- |
 | `auto` | 脚本可在授权设备上创建并清理唯一临时状态 | 5.4 |
-| `semi` | 脚本负责连接与断言，需要人先准备环境/操作页面 | 5.1、5.2、5.7、5.13、5.14 |
+| `semi` | 脚本负责连接与断言，需要人先准备环境/操作页面 | 5.1、5.2、5.7、5.13 |
 | `manual` | 依赖系统面板、系统证书信任、后台策略或人工判断，只能提交人工记录 | 5.3、5.5、5.6、5.10、5.16 |
 
-`5.14` 的 MCP 鉴权/确认/默认脱敏子项由 `--automated` 执行；其余远程与界面部分仍需人工确认。`5.4` 仅在 `--automated` 且用户授权临时规则时执行。
+`5.14` 的旧内嵌 MCP 服务已退役（返回 `blocked: retired`）；当前 8-tool mihomo MCP 由 `mihomo/tools/device/90-mcp-device.ps1` 自动验证。`5.4` 仅在 `--automated` 且用户授权临时规则时执行。
 
 ## 运行方式
 
@@ -116,13 +116,11 @@ python tool/device_acceptance.py --hdc <hdc> --device <target> --manual build/de
 - inconclusive：用户取消分享、目标应用不可用、系统面板失败或输入被输入法自动改写。
 - 清理：清除测试输入和临时脚本；不删除用户已有脚本。
 
-### 5.14 MCP、鉴权、确认与远程边界（semi，`--automated` 覆盖 MCP 子项）
+### 5.14 MCP 边界（已退役）
 
-- 前置：MCP 仅 loopback；通过 hdc fport 或受控转发访问；token 只在进程内存；使用合成参数。
-- 步骤：无 token 与错误 token 请求；`tools/list` 计数；无 `confirm` 的破坏性工具；默认 body 读取；审计内容；远程边界人工确认。
-- 通过：401/限流生效；工具数 43 且 `confirmationRequired` 齐全；无确认的 `send_request`/`clear_session` 被拒绝；`get_flow_body` 返回 `raw_content_redacted`；审计不含 token；loopback 之外不可直接访问；`remote_url` 不被当成已实现更新。
-- inconclusive：转发断开、设备休眠、token 无法由授权测试者取得或网络策略阻止反向连接。
-- 清理：移除 fport；不轮换用户 token（除非用户明确要求）；不执行 `clear_session`。
+- A2 裁决 4 已下线旧抓包栈的 51 个 MCP 工具与 App 内嵌 MCP 服务；`tool/device_acceptance.py --only 5.14` 现在返回 `blocked`（`retired`），不再连接旧 HTTP bearer 端点。
+- 当前 MCP 执行面是 `mcp/` 的 8 个 mihomo 工具（stdio + loopback controller）。设备链由 `mihomo/tools/device/90-mcp-device.ps1`（`run-all.ps1` 的 `mcp-device` 步骤）验证，覆盖控制器转发、8 个工具、参数校验与写操作回读。
+- 本项不再要求 token/确认/body 脱敏子项；那些语义属于已删除的抓包 MCP 契约，不得从旧报告复制为当前通过证据。
 
 ### 5.16 旧偏好/历史升级与兼容迁移（manual）
 
@@ -141,7 +139,7 @@ python tool/device_acceptance.py --hdc <hdc> --device <target> --manual build/de
 5. 识别并操作二维码/分享目标（5.13）。
 6. 提供可恢复的旧数据副本并确认覆盖安装（5.16）。
 7. 授权 `--automated` 在设备上临时创建/删除 map-local 规则（5.4）。
-8. 确认设备确实只允许 loopback MCP，且端口转发由授权测试者建立（5.14）。
+8. ~~确认设备确实只允许 loopback MCP，且端口转发由授权测试者建立（5.14）~~：旧内嵌 MCP 已退役；当前 8-tool mihomo MCP 由 `90-mcp-device.ps1` 自动验证。
 
 ## 与审计的关系
 
