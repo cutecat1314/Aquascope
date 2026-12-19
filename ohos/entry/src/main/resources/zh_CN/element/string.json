@@ -2077,14 +2077,6 @@
       "value": "在“全部记录”中打开请求，可将它加入收藏。"
     },
     {
-      "name": "native_paused_empty_hint",
-      "value": "启用断点规则后，被拦截的请求和响应会在这里等待处理。"
-    },
-    {
-      "name": "native_replay_empty_hint",
-      "value": "在这里新建请求，或从抓包详情选择“重放”。"
-    },
-    {
       "name": "native_request_open_hint",
       "value": "打开请求详情；长按可查看更多操作。"
     },

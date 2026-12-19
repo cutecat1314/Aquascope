@@ -2077,14 +2077,6 @@
       "value": "Open a request in All records to save it as a favorite."
     },
     {
-      "name": "native_paused_empty_hint",
-      "value": "Enable breakpoint rules. Intercepted requests and responses will wait here for your decision."
-    },
-    {
-      "name": "native_replay_empty_hint",
-      "value": "Create a request here, or choose Replay from a captured request's details."
-    },
-    {
       "name": "native_request_open_hint",
       "value": "Open request details. Touch and hold for more actions."
     },
