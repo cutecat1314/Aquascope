@@ -79,8 +79,8 @@ test('snapshot isolates scalars but shares the decoded arrays by contract', () =
 });
 
 test('every editor screen copies through snapshot instead of a JSON round-trip', () => {
-  const screens = ['NativeToolPages.ets', 'NativeScriptPages.ets', 'NativePausedPage.ets',
-    'NativeReplayPage.ets', 'NativeRulePage.ets', 'NativeMcpPage.ets',
+  const screens = ['NativeToolPages.ets', 'NativeScriptPages.ets',
+    'NativeRulePage.ets', 'NativeMcpPage.ets',
     'NativeDocumentPage.ets'];
   let seen = 0;
   for (const file of screens) {
@@ -97,7 +97,9 @@ test('every editor screen copies through snapshot instead of a JSON round-trip',
       index = source.indexOf('private copy(): NativeEditorResult {', index + body.length);
     }
   }
-  assert.equal(seen, 14);
+  // 12 after A3 removed the two legacy capture screens (NativePausedPage /
+  // NativeReplayPage); every remaining editor screen still copies by snapshot.
+  assert.equal(seen, 12);
 });
 
 test('Unicode direction switch clears a finished result and keeps the fields', () => {

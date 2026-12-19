@@ -12,8 +12,6 @@ import { NativeAdvancedPage } from './NativeAdvancedPage';
 import { NativeFeatureHub } from './NativeFeatureHub';
 import { NativeCertificatePage } from './NativeCertificatePage';
 import { NativeAboutPage } from './NativeAboutPage';
-import { NativePausedPage } from './NativePausedPage';
-import { NativeReplayPage } from './NativeReplayPage';
 import { NativeDocumentPage } from './NativeDocumentPage';
 import { NativeRulePage } from './NativeRulePage';
 import { NativeXmlPage, NativeTextPage, NativeUnicodePage, NativeCertificateHashPage, NativeJsonTreePage } from './NativeToolPages';
@@ -137,10 +135,6 @@ export struct NativeWorkspace {
               NativeAboutPage().width('100%').height('100%')
             } else if (this.feature === 'history') {
               MihomoHistoryPage().width('100%').height('100%')
-            } else if (this.feature === 'paused') {
-              NativePausedPage().width('100%').height('100%')
-            } else if (this.feature === 'replay') {
-              NativeReplayPage().width('100%').height('100%')
             } else if (this.feature === 'favorites') {
               MihomoFavoritesPage().width('100%').height('100%')
             } else if (this.feature === 'capture' || this.feature === 'records' || this.feature === 'requestActions') {

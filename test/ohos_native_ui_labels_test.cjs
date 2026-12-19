@@ -103,8 +103,6 @@ test('empty states and selection semantics offer a recovery action across list s
   const expected = {
     'NativeHistoryPage.ets': ['native_history_empty_title', "this.run('history_import')"],
     'NativeFavoritesPage.ets': ['native_favorites_empty_hint', "openFeature('records')"],
-    'NativePausedPage.ets': ['native_paused_empty_hint', "showAllFeatures()"],
-    'NativeReplayPage.ets': ['native_replay_empty_hint', "this.run('new')"],
     'NativeRulePage.ets': ['native_form_rules_empty', "this.run('new')"],
     'NativeFeatureHub.ets': ['native_search_empty_hint', "this.query = ''"]
   };
