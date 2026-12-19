@@ -1,0 +1,27 @@
+# Host-flavour configuration used only by tools/host_rest_check.ps1.
+#
+# It exists so the /version, /configs and /proxies response shapes can be
+# verified against the exact pinned kernel version on the development machine.
+# It is NOT the device configuration: no TUN, no VPN file descriptor, and the
+# secret is a fixed local value that never ships.
+
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+ipv6: false
+
+external-controller: 127.0.0.1:9090
+secret: "host-check-secret"
+
+proxies: []
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT
+
+rules:
+  - MATCH,DIRECT

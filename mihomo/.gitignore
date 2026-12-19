@@ -1,0 +1,11 @@
+# Generated only: toolchain, module cache, kernel source, build outputs, logs.
+# The build scripts recreate all of it; nothing here belongs in git.
+.tools/
+build/
+
+# Downloaded archives keep no place in the tree.
+*.zip
+*.tar.gz
+
+# Host harness binary built by the MITM verification scripts.
+mitm/mitm.exe

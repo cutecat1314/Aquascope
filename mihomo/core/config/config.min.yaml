@@ -1,0 +1,79 @@
+# P0 minimal kernel configuration (device flavour).
+#
+# Two placeholders are substituted by the ArkTS layer right before mihomo_start:
+#   __SECRET__  a non-empty random secret generated on first launch, stored in the
+#               app's secure storage, never committed and never logged
+#   __TUN_FD__  the file descriptor handed to VpnExtensionAbility
+#
+# MTU must stay <= 1500: VpnConnection.create() accepts [576,1500] only, and it is the
+# same number the virtual NIC gets, so the kernel must not disagree with it.
+#
+# Everything else is deliberately minimal: no geodata, no subscriptions, one
+# MATCH rule, so P0 verifies the transport path instead of rule parsing.
+
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+ipv6: false
+
+# P3 live list needs process attribution for every flow, not only direct ones:
+# `strict` resolves the process only when the destination is direct, `always`
+# resolves it for all connections (kernel config.go find-process-mode).
+find-process-mode: always
+
+# L2 capture (full hostnames) is opt-in because sniffer rewrites flow metadata;
+# L1 already gets destination IP/host/process through /connections.
+# sniffer:
+#   enable: true
+#   parse-pure-ip: true
+
+# Persist the node picked in a select group across restarts and supervisor
+# recoveries: the kernel writes it to cache.db under its home directory and
+# re-applies it in hub/executor updateProfile (cachefile SetSelected).
+profile:
+  store-selected: true
+
+# Shared base for /version, /configs, /proxies and every later phase.
+external-controller: 127.0.0.1:9090
+secret: "__SECRET__"
+external-controller-cors:
+  allow-private-network: true
+  # Explicit allow-list; the task book forbids "*" together with a secret.
+  allow-origins:
+    - "http://127.0.0.1"
+
+tun:
+  enable: true
+  # gVisor is mandatory on HarmonyOS: removing it drops TCP forwarding entirely.
+  stack: gvisor
+  mtu: 1400
+  file-descriptor: __TUN_FD__
+  # The VpnExtensionAbility does not own the route table, so no auto-route and no
+  # interface auto-detection here; ArkTS installs the routes and DNS.
+  auto-route: false
+  auto-detect-interface: false
+  dns-hijack:
+    - "any:53"
+
+dns:
+  enable: true
+  ipv6: false
+  listen: 127.0.0.1:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+
+proxies: []
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT
+
+rules:
+  - MATCH,DIRECT

@@ -1,0 +1,52 @@
+# Pinned toolchain and kernel versions for the mihomo HarmonyOS port.
+#
+# The build scripts hardcode these same values; if this file and a script ever
+# disagree that is a bug, not a preference. Nothing here is auto-fetched except by
+# core/build_so.ps1 on first use (Go zip + module zip), which is why the download
+# sources are recorded too.
+
+kernel.name    = mihomo
+kernel.module  = github.com/metacubex/mihomo
+kernel.version = v1.19.35
+kernel.source  = GOPROXY=https://goproxy.cn (module zip, unpacks to .tools/src/mihomo)
+
+go.bootstrap   = go1.23.11 (windows-amd64, under .tools/go; also used by Windows host checks)
+go.bootstrap.source = https://mirrors.aliyun.com/golang/go1.23.11.windows-amd64.zip
+go.version     = go1.24.5 (official OpenHarmony fork, built under .tools/go-ohos-src)
+go.source      = https://gitcode.com/openharmony-sig/ohos_golang_go.git
+go.revision    = 302a5306b6fad2f47196360b82561d1db1f954cf
+go.buildmode   = c-shared
+# The device loader rejects stock linux/arm64 initial-exec TLS. The fork
+# emits R_AARCH64_TLSDESC for dlopen; verify_so and the HAP gate require it.
+go.target      = GOOS=openharmony GOARCH=arm64 CGO_ENABLED=1
+go.target.abort = GOOS=linux (device dlopen rejects initial-exec TLS)
+go.target.abort = GOOS=android (fails: 'android/log.h' file not found)
+go.tags        = with_gvisor
+gvisor.version = v0.0.0-20260922041103-e2cbcd6e7400
+gvisor.ohos.overlay = tools/prepare_ohos_overlay.py (hash-pinned IsSocketFD fallback for VPN fd getattr denial)
+go.ldflags     = -w -s -buildid= -X github.com/metacubex/mihomo/constant.Version=v1.19.35
+
+ndk.name       = HarmonyOS NDK (OpenHarmony native)
+ndk.version    = OHOS (dev) clang version 15.0.4 (llvm-project 00dcd9ccdb86)
+ndk.triple     = aarch64-linux-ohos
+ndk.sdk.root   = %DEVECO_SDK_HOME%\default\openharmony\native
+ndk.sysroot    = %DEVECO_SDK_HOME%\default\openharmony\native\sysroot
+# Go splits CC on whitespace, and the default SDK path contains "DevEco Studio".
+# build_so.ps1 therefore creates .tools/ndk as a junction to the real NDK and
+# passes the junction path, so no quoted/space-containing path reaches cgo.
+ndk.path.rule  = junction at <project>/.tools/ndk, never the raw "DevEco Studio" path
+
+api.baseline   = HarmonyOS NEXT API 26 (compile) / minAPIVersion 60000020
+abi.shipped    = arm64-v8a only (verify_so.ps1 fails on a non-AArch64 artefact)
+
+# Historical stock-Go artifacts before device validation (not accepted delivery).
+# Reproducibility: two consecutive debug builds produce identical size
+# (71081352 bytes) and differ in exactly 2 bytes inside .rodata (offset
+# 0xA1F091), i.e. a Go-embedded build annotation. Structurally reproducible,
+# not byte-identical; scripts do not pin a hash.
+artifact.debug   = build/arm64/debug/libmihomo.so   71081352 bytes
+artifact.release = build/arm64/release/libmihomo.so 64092280 bytes
+artifact.napi    = build/arm64/libmihomo_napi.so    28400 bytes
+# Entry integration rebuild (2026-12-16): registration name matches libmihomo_napi.so.
+# HAP strip changes bytes/hashes; packaged fingerprints are recorded separately
+# by tool/artifact_hashes.py, including both mihomo libraries.
