@@ -1,4 +1,4 @@
-# 未完成 · 不完整项盘点（2026-12-18 12:00）
+# 未完成 · 不完整项盘点（2026-12-18 12:00，2026-12-19 更新）
 
 > 口径：只做静态盘点（文档 + 代码 + 已落盘的主机证据），**本轮不做实机验证**。
 > 依据：`mihomo/docs/TASK-BOOK-STATUS.md` 的 61 条矩阵行、`mihomo/docs/KNOWN-ISSUES-20261217.md` 的 K1–K33、`docs/P4-SCRIPT-ENGINE-20261217.md`、`mihomo/docs/SECURITY-GATES-20261217.md`，以及源码检索。
@@ -90,12 +90,12 @@
 
 ## 6. 只剩设备验证的项（本轮按要求不展开、不执行）
 
-- 矩阵里的 9 个 ⚠️：P1 #9（设备侧死锁 / 重复监听故障注入）、P2 #2 / #7（UI 交互与排序）、P3 #2（连接页 UI）、P3 #6 / P5 #8（MITM 证书向导、L3 报文 UI）、P3 #7（大流量内存与滚动流畅度）、P3 #9（设备断线注入 / ArkTS WebSocket 语义）、P4 #8 的合并结果。
+- 矩阵里的 11 个 ⚠️：P1 #9（设备侧死锁 / 重复监听故障注入）、P2 #2 / #7（UI 交互与排序）、P3 #2（连接页 UI）、P3 #6（MITM 设备链路——自动链已通过，D2 页面导出/D3 系统信任 CA/D5 浏览器查看待人工）、P3 #7（大流量内存与滚动流畅度）、P3 #9（设备断线注入 / ArkTS WebSocket 语义）、P4 #6（ArkWeb 页面内运行时仅前台，设备桥接未验）、P4 #8（配置级合并 + `[Host]`，偏差；设备未验）、P4 #11（双运行时契约一致、真机语义未对比）、P5 #8（L3 报文查看设备 UI）。
 - ~~`rerun-run-all`（设备 `5MT0226331013880` USB Offline）~~ 18:23 设备恢复在线后已重跑：**11/11 pass**，
   证据 `mihomo/build/device-evidence/20261218-182315-run-all`；注意 bundle 必须是 `com.aquascope.app`（不是 `com.example.mihomo`）。
 - K21、K22、K24、K25、K26、K27、K28、K29、K32、K33 的设备侧仍待逐项验证。
 - ~~**K38（新，阻塞 UI 验证）**~~：19:37 **已按用户选择接入原生 UI 并在真机验证**。入口在「设置 → mihomo」（`NativeFeatureHub` 注册）；`MihomoIndex` 的 5 个入口（高级面板 / 实时连接 / MITM 状态 / 脚本 / 插件包）真机逐一点击可达，系统的 Back 与「返回」按钮共 3 条返回路径均回到 hub。期间发现并修复：K40（网页面板桥接调 `registerJavaScriptProxy` 过早失效 → 改用声明式 `.javaScriptProxy` + `onPageEnd` 校验，修复后点「发送」得 HTTP 200）、K41（`MihomoIndex` 无滚动、下半页不可达 → 加 `Scroll`，滑到底部可读规则并点「读取规则」得 1/1）。设备证据见 `KNOWN-ISSUES-20261217.md` K38–K41 节。 **19:50 已按用户指令删除「高级面板」入口及其页面/桥/资产/测试；剩余 4 个业务入口与 hub Scroll 在 Debug r127 真机复验通过（见 TASK-BOOK-STATUS 19:50 节）。**
-- ~~**K39（新）**~~：20:09 已定位为旧抓包栈 `VpnTunnel.readLoop()` 的 EAGAIN 空读噪音；**20:41 用户决定「弃用旧抓包栈 使用新的」，旧栈（含 `VpnTunnel.ets`）已整体删除，K39 关闭**。新抓包页 `MihomoCaptureHome` 的真机启动/停止与连接列表尚未验证（设备本轮离线；CI r130 通过）。见 `KNOWN-ISSUES-20261217.md` 20:09 与 20:41 节。
+- ~~**K39（新）**~~：20:09 已定位为旧抓包栈 `VpnTunnel.readLoop()` 的 EAGAIN 空读噪音；**20:41 用户决定「弃用旧抓包栈 使用新的」，旧栈（含 `VpnTunnel.ets`）已整体删除，K39 关闭**。临时页面 `MihomoCaptureHome` 已在 21:1x 的 Loon 式五栏重构中删除，由 `MihomoDashboard` / `MihomoPolicy` / `MihomoRequests` / `MihomoConfigHome` 取代；见 `KNOWN-ISSUES-20261217.md` 20:09/20:41 节与 `TASK-BOOK-STATUS.md` 21:1x 节。
 - MITM 设备全链与 CA 信任仍需要用户在系统设置信任 CA。
 
 ## 7. 如果要继续做，建议的优先级

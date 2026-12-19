@@ -4,9 +4,10 @@ This is an evidence manifest for "which inputs produced these bytes", not a
 claim of reproducible builds: timestamps, SDK and linker order can change the
 hash. Output goes under build/ and is never used as a baseline comparison.
 
-The six required .so files are read from the HAP that CI verifies, so a
-manifest cannot mix Debug intermediates into a Release HAP (and vice versa).
-Intermediate .so files are only a fallback when no HAP is available.
+The eight required .so files and the bundled script engine are read from the
+HAP that CI verifies, so a manifest cannot mix Debug intermediates into a
+Release HAP (and vice versa). Intermediate .so files are only a fallback when
+no HAP is available.
 
 Exit codes: 0 complete manifest, 1 HAP or required libraries missing.
 """
@@ -32,6 +33,13 @@ REQUIRED_LIBS = [
     'libfastdev_quickjs_runtime.so',
     'libmihomo.so',
     'libmihomo_napi.so',
+    'libmihomo_mitm.so',
+    'libmihomo_mitm_napi.so',
+]
+# Bundled rawfile artefacts must be fingerprinted with the same HAP, otherwise a
+# manifest can describe a package whose goja engine differs from the sources.
+REQUIRED_ASSETS = [
+    'resources/rawfile/engine/libmihomo_script.so',
 ]
 MODULE_CANDIDATES = [
     ROOT / 'ohos/entry/build/default/intermediates/merge_profile/default/module.json',
@@ -144,6 +152,47 @@ def libraries_from_hap(hap: Path):
     return libraries
 
 
+def assets_from_hap(hap: Path):
+    assets = []
+    found = set()
+    with zipfile.ZipFile(hap) as archive:
+        for entry in REQUIRED_ASSETS:
+            try:
+                data = archive.read(entry)
+            except KeyError:
+                assets.append({'entry': entry, 'missing': True})
+                continue
+            assets.append({
+                'name': entry.rsplit('/', 1)[-1],
+                'entry': entry,
+                'bytes': len(data),
+                'sha256': sha256_bytes(data),
+                'source': f'hap:{hap.name}',
+            })
+            found.add(entry)
+    for entry in REQUIRED_ASSETS:
+        if entry not in found and not any(item.get('entry') == entry for item in assets):
+            assets.append({'entry': entry, 'missing': True})
+    return assets
+
+
+def assets_from_intermediates():
+    assets = []
+    for entry in REQUIRED_ASSETS:
+        path = ROOT / 'ohos/entry/src/main' / entry
+        if not path.is_file():
+            assets.append({'entry': entry, 'missing': True})
+            continue
+        assets.append({
+            'name': path.name,
+            'entry': entry,
+            'bytes': path.stat().st_size,
+            'sha256': sha256_file(path),
+            'source': 'intermediate (no HAP available; configuration ambiguous)',
+        })
+    return assets
+
+
 def libraries_from_intermediates():
     libraries = []
     for name in REQUIRED_LIBS:
@@ -187,15 +236,19 @@ def main() -> int:
         }
         try:
             libraries = libraries_from_hap(hap)
+            assets = assets_from_hap(hap)
         except (OSError, zipfile.BadZipFile) as exc:
             print(f'cannot read HAP {hap}: {exc}', file=sys.stderr)
             libraries = libraries_from_intermediates()
+            assets = assets_from_intermediates()
         module = module_from_hap(hap) or module_from_intermediates()
     else:
         libraries = libraries_from_intermediates()
+        assets = assets_from_intermediates()
         module = module_from_intermediates()
 
     missing = [item['name'] for item in libraries if item.get('missing')]
+    missing_assets = [item['entry'] for item in assets if item.get('missing')]
     result = {
         'schema': 1,
         'generated_at_utc': datetime.now(timezone.utc).isoformat(),
@@ -207,6 +260,8 @@ def main() -> int:
         'hap': hap_info,
         'libraries': sorted(libraries, key=lambda item: item['name']),
         'missing_libraries': missing,
+        'bundled_assets': sorted(assets, key=lambda item: item.get('entry', '')),
+        'missing_assets': missing_assets,
         'reproducibility_claim': (
             'fingerprint only; not byte-reproducible proof. Timestamps, SDK, '
             'link order and signing can change these hashes; do not use this '
@@ -233,7 +288,13 @@ def main() -> int:
         else:
             print(f"  {item['name']:<34} {item['sha256'][:16]}... "
                   f"{item['bytes']} bytes")
-    return 1 if missing or hap_info is None else 0
+    for item in result['bundled_assets']:
+        if item.get('missing'):
+            print(f"  MISSING {item['entry']}", file=sys.stderr)
+        else:
+            print(f"  {item['entry']:<47} {item['sha256'][:16]}... "
+                  f"{item['bytes']} bytes")
+    return 1 if missing or missing_assets or hap_info is None else 0
 
 
 if __name__ == '__main__':

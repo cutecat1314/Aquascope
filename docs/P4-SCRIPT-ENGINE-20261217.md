@@ -75,8 +75,8 @@ goja `Callable` 的第一个参数是 **this**，不是 err。曾把回调写成
 
 ## 6. 边界与后续
 
-- ~~**未接流量**：`scriptExec` 只是隔离试跑通道；`http-request/http-response` 钩子需要 MITM（决策已延后），任务书 P4 验收第 1 条（HTTPS body 改写）仍阻塞。~~ → **2026-12-18 已接**：`http-request`/`http-response` 钩子由 `mihomo/mitm` 通过 `scriptExec` 执行，`body` 改写已主机验证（`MITM_HOST_OK`，`mihomo/docs/MITM-PLAN.md` §9/§10）；远程 `script-path` 仍不支持。
-- **cron 执行**已接引擎（见 §7）：本地脚本读取 → `scriptExec` → 结果回显；远程 `script-path` 仍不支持。
+- ~~**未接流量**：`scriptExec` 只是隔离试跑通道；`http-request/http-response` 钩子需要 MITM（决策已延后），任务书 P4 验收第 1 条（HTTPS body 改写）仍阻塞。~~ → **2026-12-18 已接**：`http-request`/`http-response` 钩子由 `mihomo/mitm` 通过 `scriptExec` 执行，`body` 改写已主机验证（`MITM_HOST_OK`，`mihomo/docs/MITM-PLAN.md` §9/§10）；远程 `script-path` 已于 2026-12-18 14:5x 支持（`ScriptRemote.ets`，仅 https，下载到 `script-cache/`，失败回退缓存）。
+- **cron 执行**已接引擎（见 §7）：本地脚本读取 → `scriptExec` → 结果回显；远程 `script-path` 已由 `ScriptRemote.ets` 支持（仅 https，本地缓存，失败回退）。
 - **设备 `[Empty]`**（2026-12-17 12:53 复核）：无可执行实机验证；Go 契约测试与 CI 是当前全部证据。
 - 未提交、未推送；HAP 与内核产物在 `build/`/`mihomo/build/`，不进入源码改动。
 
@@ -93,7 +93,7 @@ goja `Callable` 的第一个参数是 **this**，不是 err。曾把回调写成
 
 边界：
 
-- `script-path` 相对 `<kernelHome>/`（即 `<filesDir>/mihomo/`），`/` 开头为绝对路径；`http(s)://` 明确报“远程 script-path 暂不支持”，不静默失败。
+- `script-path` 相对 `<kernelHome>/`（即 `<filesDir>/mihomo/`），`/` 开头为绝对路径；`https://` 由 `ScriptRemote.ets` 下载到 `script-cache/`（失败回退缓存，无缓存则报错），`http://` 明确报错不静默失败。
 - `$httpClient` 仍禁用（试跑通道 NopHost 语义）：脚本若调用会得到“httpClient disabled”错误，而不是绕过隧道发请求。
 - `$persistentStore` 经 preferences 往返；脚本失败时已发生的写入仍会回传并落盘（与 Surge 一致：副作用不因结尾错误撤销）。
 - cron 页面执行是同步调用 NAPI，超时由引擎 1000ms 上限保护；大脚本读取本身没有额外大小上限（后续可加）。
