@@ -172,7 +172,7 @@ test('every catalog feature reaches a dedicated native screen', () => {
   for (const feature of rules) routed.add(feature);
   for (const feature of documents) routed.add(feature);
   const hidden = hiddenCatalogFeatures();
-  assert.deepEqual([...hidden].sort(), ['breakpoint', 'crypto', 'mcp']);
+  assert.deepEqual([...hidden].sort(), ['breakpoint', 'crypto', 'mcp', 'media', 'paused', 'replay']);
   const missing = [...catalogFeatures()].filter((feature) => !hidden.has(feature) && !routed.has(feature)).sort();
   assert.deepEqual(missing, [], 'features without a dedicated screen: ' + missing.join(', '));
 });

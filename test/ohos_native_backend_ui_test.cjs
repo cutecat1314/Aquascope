@@ -555,11 +555,17 @@ test('A2 hides rule families without a mihomo execution surface while keeping th
   assert.equal(NativeUiCatalog.find('breakpoint').hidden, true);
   assert.equal(NativeUiCatalog.find('crypto').hidden, true);
   assert.equal(NativeUiCatalog.find('mcp').hidden, true);
+  assert.equal(NativeUiCatalog.find('paused').hidden, true);
+  assert.equal(NativeUiCatalog.find('media').hidden, true);
+  assert.equal(NativeUiCatalog.find('replay').hidden, true);
   assert.deepEqual(NativeUiCatalog.visibleFeatures().map(item => item.id).sort(),
-    NativeUiCatalog.features.filter(item => !['breakpoint', 'crypto', 'mcp'].includes(item.id)).map(item => item.id).sort());
+    NativeUiCatalog.features.filter(item => !['breakpoint', 'crypto', 'mcp', 'paused', 'media', 'replay'].includes(item.id)).map(item => item.id).sort());
   assert.equal(NativeUiCatalog.visible('breakpoint'), false);
   assert.equal(NativeUiCatalog.visible('crypto'), false);
   assert.equal(NativeUiCatalog.visible('mcp'), false);
+  assert.equal(NativeUiCatalog.visible('paused'), false);
+  assert.equal(NativeUiCatalog.visible('media'), false);
+  assert.equal(NativeUiCatalog.visible('replay'), false);
   assert.equal(NativeUiCatalog.visible('block'), true);
   const choices = (feature, id) => NativeFormSchemas.specs(feature).find(spec => spec.id === id).choices;
   assert.deepEqual(choices('block', 'type'), ['blockRequest']);
