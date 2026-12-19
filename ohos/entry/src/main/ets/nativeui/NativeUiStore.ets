@@ -39,7 +39,7 @@ export class NativeTrafficItem extends NativeRawRequest {
     this.update(raw);
   }
 
-  /** Avoid observable row writes when a 500 ms snapshot only changed totals. */
+  /** Avoid observable row writes when a snapshot only changed totals. */
   sameSummary(raw: NativeRawRequest): boolean {
     return this.id === raw.id && this.method === raw.method && this.host === raw.host &&
       this.path === raw.path && this.url === raw.url && this.status === raw.status &&
@@ -114,7 +114,7 @@ export class NativeUiStore {
   private static platformBusy: boolean = false;
   static bindPlatform(ports: NativeUiPorts | null): void { NativeUiStore.platform = ports; }
   // AppStorage notifies every linked component on set(), even for an equal
-  // value. A 500 ms snapshot usually repeats almost all UI state, so an
+    // value. A snapshot usually repeats almost all UI state, so an
   // unguarded set would rebuild each screen twice a second while idle.
   private static writeBool(key: string, value: boolean): void {
     if (AppStorage.get<boolean>(key) !== value) AppStorage.set<boolean>(key, value);
@@ -134,7 +134,6 @@ export class NativeUiStore {
   private static generation: number = 0;
   private static navigating: boolean = false;
   private static uiContext: UIContext | null = null;
-  private static timer: number = -1;
   private static foreground: boolean = true;
   private static supportRoot: string = '';
   private static selection: Set<string> = new Set<string>();
@@ -177,7 +176,6 @@ export class NativeUiStore {
   }
 
   static start(supportRoot: string): void {
-    NativeUiStore.stopTimer();
     NativeUiStore.supportRoot = supportRoot;
     NativeUiStore.initialize();
     NativeUiStore.rows.clear();
@@ -200,25 +198,17 @@ export class NativeUiStore {
       NativeUiStore.handlePlatformCommand(command.id, command.enabled);
     });
     NativeUiStore.refresh();
-    NativeUiStore.startPolling();
   }
 
   static onForeground(): void {
     const changed: boolean = !NativeUiStore.foreground;
     NativeUiStore.foreground = true;
-    if (!NativeCore.available()) return;
-    if (changed) {
-      NativeUiStore.stopTimer();
-      NativeUiStore.refresh();
-    }
-    NativeUiStore.startPolling();
+    if (!changed || !NativeCore.available()) return;
+    NativeUiStore.refresh();
   }
 
   static onBackground(): void {
-    const changed: boolean = NativeUiStore.foreground;
     NativeUiStore.foreground = false;
-    if (changed) NativeUiStore.stopTimer();
-    NativeUiStore.startPolling();
   }
 
   /** Retry native initialization after a transient file/service failure. */
@@ -227,7 +217,6 @@ export class NativeUiStore {
   }
 
   static stop(): void {
-    NativeUiStore.stopTimer();
     NativeUiStore.generation++;
     NativeUiStore.navigating = false;
     NativeCore.setCommandListener(null);
@@ -243,21 +232,11 @@ export class NativeUiStore {
     NativeUiStore.stop();
   }
 
-  private static startPolling(): void {
-    if (!NativeCore.available() || NativeUiStore.timer >= 0) return;
-    // getSnapshot also drains MCP platform commands, so background polling
-    // must slow down rather than stop and leave native requests unanswered.
-    const interval: number = NativeUiStore.foreground ? 500 : 2000;
-    NativeUiStore.timer = setInterval(() => NativeUiStore.refresh(), interval);
-  }
-
-  private static stopTimer(): void {
-    if (NativeUiStore.timer >= 0) {
-      clearInterval(NativeUiStore.timer);
-      NativeUiStore.timer = -1;
-    }
-  }
-
+  /**
+   * Reads one snapshot. Startup and a foreground transition call this; there is
+   * no timer polling because mihomo owns the live traffic data plane and pushes
+   * platform commands through the command listener.
+   */
   private static refresh(): void {
     const generation: number = NativeUiStore.generation;
     const result: NativeDispatchResult = NativeCore.invoke('getSnapshot', '');
@@ -351,7 +330,7 @@ export class NativeUiStore {
       if (pruned) AppStorage.set<number>('nativeUiSelectionCount', NativeUiStore.selection.size);
     }
     // Unchanged rows must not trigger filtering and a full LazyForEach reload
-    // on every 500 ms snapshot while a request is streaming or idle.
+    // on every snapshot while a request is streaming or idle.
     if (itemsChanged) AppStorage.set<NativeTrafficItem[]>('nativeUiItems', items);
     NativeUiStore.writeBool('nativeUiRunning', state.running);
     NativeUiStore.writeBool('nativeUiBusy', state.busy || NativeUiStore.capturePending);

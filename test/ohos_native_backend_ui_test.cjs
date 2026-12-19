@@ -86,34 +86,26 @@ test('failed native startup stops polling and retryStart recovers without duplic
     f.calls.push(['initialize-attempt', root]);
     return JSON.stringify(ready ? { ok: true } : { ok: false, error: 'spool_directory_unavailable' });
   };
-  const intervals = [];
-  const originalSetInterval = global.setInterval;
-  const originalClearInterval = global.clearInterval;
-  global.setInterval = (callback, delay) => { intervals.push({ callback, delay, cleared: false }); return intervals.length; };
-  global.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; };
+  const snapshots = () => f.calls.filter(call => call[0] === 'getSnapshot').length;
   try {
     f.ui.start('/sandbox-retry');
     assert.equal(f.storage.get('nativeUiReady'), false);
     assert.equal(f.storage.get('nativeUiError'), 'spool_directory_unavailable');
-    assert.equal(intervals.length, 0, 'failed initialization must not poll');
+    assert.equal(snapshots(), 0, 'failed initialization performs no snapshot read');
     ready = true;
     f.ui.retryStart();
     assert.equal(f.core.available(), true);
-    assert.equal(intervals.length, 1, 'successful retry starts exactly one polling timer');
-    assert.equal(intervals[0].cleared, false);
+    assert.equal(snapshots(), 1, 'successful retry reads one snapshot');
     f.ui.retryStart();
-    assert.equal(intervals[0].cleared, true, 'restart clears the previous timer');
-    assert.equal(intervals.length, 2);
+    assert.equal(snapshots(), 2, 'restart reads a fresh snapshot instead of polling');
     f.ui.stop();
   } finally {
-    global.setInterval = originalSetInterval;
-    global.clearInterval = originalClearInterval;
+    f.ui.stop();
   }
 });
 
-test('background polling slows without dropping MCP commands and foreground restores 500ms', async () => {
+test('foreground refresh replaces polling and still drains platform commands', async () => {
   const f = setup();
-  const intervals = [];
   const receipts = [];
   const commandHandled = deferredReceipt();
   let stops = 0;
@@ -123,72 +115,39 @@ test('background polling slows without dropping MCP commands and foreground rest
     stopCapture: async () => { stops++; return true; },
   });
   const originalDispatch = f.native.dispatch;
+  let withCommand = false;
+  let snapshotReads = 0;
   f.native.dispatch = (method, payload) => {
     if (method === 'platformState') {
       const receipt = JSON.parse(payload);
       receipts.push(receipt);
       if (receipt.id === 7) commandHandled.resolve();
     }
+    if (method === 'getSnapshot') {
+      snapshotReads++;
+      const state = withCommand ? { ...snapshot(), platformCommand: { id: 7, enabled: false } } : snapshot();
+      return JSON.stringify({ ok: true, output: JSON.stringify(state), error: '' });
+    }
     return originalDispatch(method, payload);
   };
-  const originalSetInterval = global.setInterval;
-  const originalClearInterval = global.clearInterval;
-  global.setInterval = (callback, delay) => {
-    const id = intervals.length + 1;
-    intervals.push({ id, callback, delay, cleared: false });
-    return id;
-  };
-  global.clearInterval = (id) => {
-    const interval = intervals.find(item => item.id === id);
-    if (interval) interval.cleared = true;
-  };
-  try {
-    f.ui.start('/sandbox-foreground');
-    assert.equal(intervals.length, 1);
-    assert.equal(intervals[0].delay, 500);
-    const first = intervals[0];
-    f.ui.onBackground();
-    assert.equal(first.cleared, true);
-    assert.equal(intervals.length, 2);
-    assert.equal(intervals[1].delay, 2000);
-    f.ui.onBackground();
-    assert.equal(intervals.length, 2, 'duplicate background events do not create timers');
-
-    f.native.dispatch = (method, payload) => {
-      if (method === 'getSnapshot') {
-        const state = { ...snapshot(), platformCommand: { id: 7, enabled: false } };
-        return JSON.stringify({ ok: true, output: JSON.stringify(state), error: '' });
-      }
-      if (method === 'platformState') {
-        const receipt = JSON.parse(payload);
-        receipts.push(receipt);
-        if (receipt.id === 7) commandHandled.resolve();
-      }
-      return originalDispatch(method, payload);
-    };
-    intervals[1].callback();
-    await commandHandled.promise;
-    assert.equal(stops, 1, 'background MCP capture command still reaches platform');
-    assert.equal(receipts.some(item => item.id === 7 && item.error === ''), true,
-      JSON.stringify(receipts));
-
-    f.ui.onForeground();
-    assert.equal(intervals.length, 3);
-    assert.equal(intervals[2].delay, 500);
-    assert.equal(intervals[1].cleared, true);
-    f.ui.onForeground();
-    assert.equal(intervals.length, 3, 'duplicate foreground events do not duplicate polling');
-    f.ui.stop();
-    assert.equal(intervals[2].cleared, true);
-  } finally {
-    f.ui.onForeground();
-    f.ui.stop();
-    global.setInterval = originalSetInterval;
-    global.clearInterval = originalClearInterval;
-  }
+  f.ui.start('/sandbox-foreground');
+  assert.equal(snapshotReads, 1, 'startup reads one snapshot');
+  f.ui.onBackground();
+  f.ui.onBackground();
+  assert.equal(snapshotReads, 1, 'background never polls');
+  withCommand = true;
+  f.ui.onForeground();
+  await commandHandled.promise;
+  assert.equal(stops, 1, 'foreground refresh still drains a pending platform command');
+  assert.equal(receipts.some(item => item.id === 7 && item.error === ''), true,
+    JSON.stringify(receipts));
+  assert.equal(snapshotReads, 2, 'foreground refresh reads exactly one snapshot');
+  f.ui.onForeground();
+  assert.equal(snapshotReads, 2, 'duplicate foreground events do not refresh again');
+  f.ui.stop();
 });
 
-test('pushed platform command is deduplicated against the snapshot poll', async () => {
+test('pushed platform command is deduplicated against a manual snapshot drain', async () => {
   const f = setup();
   const receipts = [];
   let listener = null;
@@ -284,7 +243,8 @@ test('capture receipts carry the command terminal state instead of a lagging pla
       return originalDispatch(method, payload);
     };
     f.ui.start('/sandbox-terminal-state');
-    intervals[0].callback();
+    f.ui.onBackground();
+    f.ui.onForeground();
     await handled.promise;
     await tick();
     const stopReceipt = receipts.find(item => item.id === 11);
@@ -296,7 +256,8 @@ test('capture receipts carry the command terminal state instead of a lagging pla
     commandId = 12;
     commandEnabled = true;
     platformRunning = false; // lagging read again: the tunnel is not listed yet
-    intervals[0].callback();
+    f.ui.onBackground();
+    f.ui.onForeground();
     await handled.promise;
     await tick();
     const startReceipt = receipts.find(item => item.id === 12);
@@ -367,7 +328,7 @@ test('unchanged snapshots do not republish the observed traffic list', () => {
   f.storage.set = originalSet;
 });
 
-test('a polling snapshot is parsed once for UI state and platform commands', () => {
+test('a refreshed snapshot is parsed once for UI state and platform commands', () => {
   const f = setup();
   const payload = JSON.stringify(snapshot());
   const intervals = [];
@@ -392,7 +353,8 @@ test('a polling snapshot is parsed once for UI state and platform commands', () 
       }
       return JSON.stringify({ ok: true, output: '', error: '' });
     };
-    intervals[0].callback();
+    f.ui.onBackground();
+    f.ui.onForeground();
     assert.equal(snapshotParses, 1);
     assert.equal(f.storage.get('nativeUiTotal'), 1);
   } finally {
