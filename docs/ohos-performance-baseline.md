@@ -4,11 +4,11 @@
 
 ## 入口与运行
 
-- 基准程序：`build/native-host/aquascope_test_perf.exe`（CTest `PERF.p2`）与 `aquascope_test_perf_p3.exe`（`PERF.p3`）。
+- 基准程序：`build/native-host/aquascope_test_perf.exe`（CTest `PERF.p2`）、`aquascope_test_perf_p3.exe`（`PERF.p3`）与 `aquascope_test_perf_surge.exe`（`PERF.surge`，R17 新增）。
 - 采集脚本：`tool/bench_native.py`，默认 5 次、丢弃一次预热，输出 `build/perf/<YYYYMMDD>/host-<suite>.json`，包含每个指标的 median/P95 与全部样本。
-- 首次基线：`tool/perf_baseline.json`（仅记录；`p2`/`p3` 两套件）。
+- 首次基线：`tool/perf_baseline.json`（仅记录；`p2`/`p3` 两套件，R17 增加 `surge`）。
 - 可选回归检查：`python tool/bench_native.py --suite p2 --check`（或 `p3`/`all`）。仅当最佳样本同时超过基线的 2 倍且绝对差大于阈值才判回归；`ms` 绝对门槛 5 ms，`us` 为 0。吞吐类 `req/s`、`MiB/s` 与字节数指标不参与“变差”判定，字节数变化视为固定负载被改动。
-- 门禁集成：`tool/ci_native.ps1 -Perf` 依次非阻断运行 `p2`、`p3`；`-PerfCheck` 才因回归失败。默认完整门禁不运行基准。
+- 门禁集成：`tool/ci_native.ps1 -Perf` 依次非阻断运行 `p2`、`p3`、`p3x`、`surge`；`-PerfCheck` 才因回归失败。默认完整门禁不运行基准。
 
 ## 覆盖
 
@@ -135,6 +135,36 @@ P3 参考区间（同机三次采样的 median；共享主机负载会让 `total
 
 **不纳入阻断**：`flush1MiB`、`accept200`、所有 `req/s`/`MiB/s`/峰值 WS/字节数（字节负载变化仍应单独断言）、100k 规模与 64 MiB 内存（运行时间和机器内存差异大）。共享 CI 主机的误报风险来自杀毒/Windows Defender、MSYS2 调度、CPU 节能与并行 HAP 构建；建议 runner 独占 benchmark 步骤、固定电源模式、至少 5 次采样，并保留人工重跑证据。`p3x` 只以 `-Perf` 非阻断输出，等 5 次以上稳定样本后再决定白名单。
 
+### 7. Surge 模块热路径（R17 新增，5 次采样）
+
+新套件 `surge`（`native-backend/tests/test_perf_surge.cpp` → `build/native-host/aquascope_test_perf_surge.exe`）补上此前缺失的 Surge 规则/插件路径基准。采样命令：
+
+```
+python tool/bench_native.py --suite surge --iterations 5 \
+  --out build/perf/2026-12-16/host-surge.json --write-baseline
+```
+
+5 次采样 + 1 次丢弃预热，JSON 含每次 `samples[]` 与 `min/median/p95`；`tool/perf_baseline.json` 同时写入 `surge` 套件的 median（`min`/`median` 两列，P95 只在报告 JSON 中）。表中数字取同一天第二次 5 次采样（两次采样 median 相差 <2%），与 `tool/perf_baseline.json` 记录的是同一批样本。
+
+| 用例 | 负载 | min | median | P95 |
+| --- | --- | ---: | ---: | ---: |
+| `P7-PERF-01.load` | 4096 条混合规则 + 4 个插件（含改写/Map Local/Header/Script/MITM 段）一次性加载 | 15.279 ms | 15.387 ms | 15.579 ms |
+| `P7-PERF-02.hitNearEnd` | 命中倒数第二条规则的 200 次查询（≈全表扫描） | 198.367 ms | 200.164 ms | 201.893 ms |
+| `P7-PERF-02.missFullScan` | 无命中、走完全部 4096 条（含 128 条 URL-REGEX）的 200 次查询 | 216.230 ms | 218.138 ms | 218.502 ms |
+| `P7-PERF-02.perQueryHit` / `perQueryMiss` | 上面两项的单次查询成本 | 0.992 / 1.081 ms | 1.001 / 1.091 ms | 1.009 / 1.093 ms |
+| `P7-PERF-03.match` | 512 条 URL-REGEX 规则 × 200 次匹配（每次命中不同规则，平均扫一半） | 90.083 ms | 90.841 ms | 96.979 ms |
+| `P7-PERF-03.perQuery` | 单次 URL-REGEX 查询成本 | 0.450 ms | 0.454 ms | 0.485 ms |
+
+读法（主机 Debug 构建、24 线程、loopback 无关）：
+
+- 加载 4096 条规则 + 4 个插件约 15 ms，属于可接受的配置变更成本；但它是**一次性**成本，不是每请求成本。
+- 每请求约 1.0–1.1 ms 的规则扫描发生在**单线程请求路径**上，其中约 0.46 ms/次来自 URL-REGEX（512 条规则全量）；混合表 4096 条里只有 128 条正则时约 1 ms。全表未命中比命中倒数第二条只贵约 9%，说明成本主要随“规则条数 × 正则条数”走，而不是随命中位置走。
+- 这是 **Debug（`-g`、无优化）** 主机数字，Release 会显著更低；不得据此推断设备耗时，也不得把 Debug 数字当作回归阈值。
+
+**为什么没有新增 h2 SSE 长连接指标**：§5 已有 60 秒真实墙钟空闲边界与 200 事件 loopback 逐事件延迟（P95 0.197 ms），长连接指标的关键量（空闲超时、事件延迟）已被覆盖；再补一个“连接存活时长的吞吐”指标需要真实时钟与设备侧网络条件，主机 loopback 重复测只会得到一个与流量无关的数字，因此本轮不新增，缺口仍在 §覆盖缺口 中登记。
+
+**只记录、不阻断**：该套件已加入 `tool/ci_native.ps1` 的 `-Perf`/`-PerfCheck` 循环（与 `p2`/`p3`/`p3x` 并列，3 次采样输出 `build/perf/ci/host-surge.json`），`-PerfCheck` 默认关闭且本轮未改默认；`surge` 基线只写入 median，不作为通过条件。用例内的 `ok` 只是 5000 ms/20000 ms 级别的“明显失控”护栏，不是性能门槛。
+
 ## API 26 落点（本轮未改 ArkTS）
 
 - 没有使用 `appMemoryOptimizer.evictFilePages/evictModuleFilePages`：主机测量不能证明设备主要占用来自自身 `.so/.hap/.hsp` 文件页；该 API 又只接受这些类型、不能回收导出文件页。只有设备 `hidumper`/Profiler 证明文件页是主因后才评估，并处理 `16000163/16000164`。
@@ -149,6 +179,7 @@ P3 参考区间（同机三次采样的 median；共享主机负载会让 `total
 - zip writer、1k/10k HAR/zip、2k/20k/100k 历史、1/8 MiB 文本/二进制解压已有主机数字；尚未做 ≥5 次稳定基线，因此 `perf_baseline.json` 未加入这些新指标，也未据此开启阻断。
 - h2 SSE 60 秒主机空闲边界、200 事件 loopback 延迟与 64 MiB 流式峰值已测；设备后台/系统取消/弱网、真实 TLS 网络延迟与客户端提前断连的设备侧计时仍未覆盖。
 - `capture_.bytes` 的 BodyStore 预算在 `NativeBackend` 为 64 MiB，超出后 spill；但多连接总磁盘/内存、BreakpointQueue 与事件桥的叠加峰值未在本轮做多连接压力测试。
+- Surge 基准目前只覆盖“表加载 + 规则扫描 + URL-REGEX”三段；插件改写（Header/Map Local/URL Rewrite）与 QuickJS 脚本执行的每请求开销**未测量**，因此不能据此宣称插件路径已达标。设备侧同项亦未测。
 
 ## 已标记的隐患（未做未经验证的优化）
 

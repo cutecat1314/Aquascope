@@ -12,7 +12,7 @@
 | `ohos/entry/src/main/ets/nativeui` | 原生页面、数据模型/校验、表单、代码编辑器和导航 |
 | `NativeFormSchemas.ets` / `NativeFormLabels.ets` | 统一的表单字段定义及本地化标签 |
 | `NativeFormCodec.ets` / `NativeDocumentForm.ets` | 表单读写、校验、未知字段保留与控件呈现 |
-| `ohos/entry/src/main/ets/backend` | 原生运行时生命周期、适配和数据兼容 |
+| `ohos/entry/src/main/ets/backend` | 原生 N-API 包装（`NativeCore`）与运行时状态（`CoreRuntime`）；旧的服务/存储适配层因零引用已于 2026-12-19 删除 |
 | `ohos/entry/src/main/ets/vpn` | VPN 扩展、隧道、会话与状态同步 |
 | `ohos/entry/src/main/cpp` | N-API 边界和原生模块构建 |
 | `native-backend/src/runtime` | 生产服务接线、协议入口、编辑器和平台分派 |

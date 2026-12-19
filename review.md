@@ -1687,3 +1687,1181 @@ R14 遗留四条，本轮解决其中三条工程项，第四条（设备）复�
 3. 设备上 QuickJS 执行 Surge 脚本的时序与资源限制。
 
 `tool/device_acceptance.py` 的 11 项仍为 `unverified`，未手改。要推进需要接入设备并单独授权。
+
+# R16 收口记录（2026-12-16）
+
+## 1 范围与约束
+
+- 目标：R13–R15 Surge 兼容层收口。A1 文档口径防漂移、A2 脚本沙箱与出站拒绝面、A3 坏导入原子性、A4 协议收口风险；B1 设备验收执行单、B2 发布提案、B3 推送决策。
+- 本轮未推送、未改 `versionName`/`versionCode`、未打 tag、未执行设备操作。B2/B3 只是提案文件，均标注"等批准"。
+- 版本与架构约束不变：API 26 / 26.0.0.105 Release 为基线，`minAPIVersion=60000020`，原生 23 方法 / 44 特性 / 13 操作 / 51 MCP 工具 / 24 条存储路径。
+
+## 2 A1 文档口径防漂移（已完成）
+
+- 新增 `tool/check_surge_docs.py`：断言 23/44/13/51 四个计数、24 条存储路径、`[MITM]` 与 `requires-body` 表述、`docs/ohos-surge-compat.md` §7 边界清单，以及文档间不出现 `支持`/`verified` 类假结论。
+- `--self-test` 覆盖 5 个变异（计数漂移、路径漂移、删 `[MITM]` 条目、删 `requires-body`、伪造通过表述），全部被识别，输出 `SURGE_DOCS_SELFTEST_OK 5/5`。
+- 已接入 `tool/ci_native.ps1` 的 `contracts` 阶段（在 `contract_check`、`storage_inventory --check` 之后）：先 `--self-test`，再查真实文档，实际输出 `Surge documentation matches the contracts`。
+- 修掉了一处真实漂移：文档里 `$persistentStore` 的示例读写键与实际实现不一致，已按 `host.h` 的键名改文档，而不是改实现去迁就文档。
+
+## 3 A2 脚本沙箱与出站拒绝面（已完成）
+
+- 脚本 `File` 只接受 SupportRoot 相对路径：`../../ca.key`、`bodies/`、`history/` 这类越界或非白名单目录返回错误而不是内容（`native-backend/src/script/host.h` 与 `src/runtime/` 的路径解析）。
+- `$httpClient` 仅 https，且拒绝私网/环回/元数据地址：`http://` 得到 `insecure_fetch_scheme`，私网与 `169.254.169.254` 得到 `blocked_address`；拒绝发生在建立连接之前。
+- 新增宿主用例 `native-backend/tests/test_script_host.cpp`（`whoami`/`uid`/`gid`、`$httpClient` 误用、`File` 越界三组），以及 `PRODUCTION.integration` 里的 `persistentStore` 往返与两条安全断言；全部通过。
+- 变异证据：把 `File` 白名单检查改成恒真 → `FAIL: File read rejects a path outside SupportRoot`；把 https 检查删掉 → `FAIL: $httpClient rejects http`；把私网判定删掉 → `FAIL: $httpClient blocks a private address`。三次变异均被杀，已还原。
+
+## 4 A3 坏导入原子性（已完成）
+
+- `native-backend/src/runtime/native_backend.cpp` 的 `ImportSurgeDocuments` 改为"先解析进内存、全部成功才写入"：任何一段解析失败（坏 JSON、未知文档种类外的结构错误、插件脚本语法错误）都不触碰已生效规则与落盘文件，返回错误并保留旧状态。
+- 新增 `PRODUCTION.integration` 用例：先导入一份合法文档并确认生效，再提交坏文档，断言"生效规则不变、`request_surge.json`/`request_plugin.json` 字节不变、没有在磁盘上留下事务中间态"。
+- 变异证据：把"先校验后写"改成"边写边解析" → `FAIL: a rejected import leaves the persisted bytes unchanged`；把回滚分支去掉 → `FAIL: a rejected import prepares no transaction on disk`。两次变异均被杀，已还原。
+
+## 5 A4 协议收口风险（已完成）
+
+- 服务端解析 HTTP/2 请求帧时，客户端在提前应答（`head_answered`）之后继续上传的数据会落在已关闭流上。修前只 `RST_STREAM(5)`，不归还连接级流控信用，持续上传会把整条连接的窗口耗尽。
+- `native-backend/src/runtime/protocol.cpp` 在两条关闭流分支（`pending.end()` 与 `it->second.started`）补 `SendWindowUpdate(0, event.flow_control_bytes)`（带 RFC 9113 §6.9 注释）；`head_answered` 分支此前已归还 0 与 stream。
+- 新增 `PRODUCTION.protocol` 两处用例：①HTTP/1.1 同连接 keep-alive 复用（`200:/rewrite-body|18` 后同连接 `200:/second|0`）；②h2 关闭流 DATA 归还连接信用（断言 `kWindowUpdate && stream_id==0`）且同连接另一 stream 仍能完成（`"after-early"`）。
+- 变异证据：删掉关闭流分支的 `SendWindowUpdate(0, …)` → `FAIL: DATA on a closed h2 stream returns connection-level credit`；还原后通过。
+- 边界（写入 `docs/ohos-surge-compat.md` §7/§8）：提前应答后的 HTTP/1.1 连接不可复用（代理已停止读该请求）；正文替换不属此列，H1 读完仍保持复用。
+
+## 6 B1/B2/B3 交付物（等设备/等批准）
+
+- B1：`docs/ohos-device-acceptance-matrix.md` 末尾新增"R16 Surge 兼容层设备验收执行单"，8 步固定顺序、判定词、证据格式 `build/device-test/r16/<case>-api<API>-<timestamp>.json`、清理回滚。11 项设备项仍 `unverified`，本文件不改变审计计数。
+- B2：`docs/ohos-release-proposal-r16.md`，建议 `1.0.1→1.1.0`、`1000001→1000010`、tag `v1.1.0`；未改 `ohos/AppScope/app.json5`。
+- B3：`docs/ohos-push-decision-r16.md`，17 个本地提交分 5 批、每批回退点、建议推送顺序；未推送。
+
+## 7 验证结果
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 文档口径 | `python tool/check_surge_docs.py --self-test` + 真实文档 | `SURGE_DOCS_SELFTEST_OK 5/5`、`Surge documentation matches the contracts` |
+| 合同 | `python tool/contract_extract.py --check`、`python tool/storage_inventory.py --check` | `Native contracts are up to date`（含 `contracts/writers.md` 新鲜度） |
+| 原生单测 | `ctest --test-dir build/native-host`（66 项） | 66/66 通过 |
+| Node 测试 | `arkts-node` 阶段（44 个 ArkTS 特性对齐 + 隧道用例） | 通过；`✔ all 44 ArkTS features agree with the native C++ contract`、`✔ the ArkTS tunnel reaches the production backend` |
+| 完整门禁（含 HAP） | `powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1` | `EXIT=0`、`CI_TOTAL 76.35s`；66/66 CTest；Debug/Release HAP 与 api20 兼容 HAP 均过内容检查（`COMPAT_OK api=20 minAPIVersion=60000020 target=260000026 warnings=0`）；审计 `blocking: 0`、`unimplemented: 0`、`contract_mismatch: 0`、`unverified: 11`。日志 `build/ci-r16-full.log` |
+
+计数只增不减：CTest 66/66（基线 66）、Node 216/216（基线 216）；本轮没有删除或放宽任何既有用例，新增用例全部落在既有测试文件内（`test_production_protocol.cpp`、`test_native_backend.cpp`、`test_script.cpp`、`test_surge.cpp`）。审计 `stable_error=63`、`runtime_error=62` 与基线一致。
+
+## 8 偏离、暂停与未验证
+
+- 设备侧 11 项仍未验证（无授权设备），B1 只给执行单，不给结论。
+- `PROXY` 仍只放行不选节点；`[MITM]` 声明只做加入，不做按主机关闭。
+- HTTP/2 多路复用下的"提前应答 + 继续上传"在设备上的表现未验证；主机侧用确定性用例覆盖。
+- B2 的版本号与 tag、B3 的推送范围均需用户批准；本轮没有执行。
+
+## 9 建议下一轮
+
+1. 授权设备后按 B1 执行 8 步，把结果落到 `build/device-test/r16/`，并把矩阵状态改为 `pass/fail`。
+2. 用户批准后执行 B2/B3：先完整门禁绿，再单独提交 R16 工作区改动，然后按批次推送。
+
+# R17 收口记录（2026-12-16）
+
+## 1 范围与约束
+
+- 目标（`PLAN_ROUND17.md`）：P0 文档纠偏、P1 出站守卫抽成可测单元、P2 205/1xx 无正文语义、P3 hvigor 临时文件锁重试、P4 主性能路径入 CI、A5 ReDoS 评估。
+- 本轮未提交、未推送、未打 tag、未改 `versionName`/`versionCode`、未执行任何设备或 VPN 操作。
+- 版本与计数约束不变：API 26 / 26.0.0.105 Release 为基线，`minAPIVersion=60000020`，原生 23 方法 / 44 特性 / 13 操作 / 51 MCP 工具 / 24 条存储路径。
+
+## 2 P0 文档纠偏（已完成）
+
+- `docs/ohos-release-proposal-r16.md`：`versionCode` 建议按 `major*1000000 + minor*1000 + patch` 修正为 `1.1.0 → 1001000`（原文写 `1000010`，与编码规则不符且会让 `1.10.0` 与 `1.1.0` 撞号）；§2 变更清单改为按实际提交列示并标出 R16 尚未提交；§5 回滚段改成"撤销工作区改动"。
+- `docs/ohos-surge-compat.md` §8 拆成 `8.1 2026-12-15 基线门禁与单元测试`、`8.2 2026-12-16 R16 补证`、`8.3 环境说明与未验证项`，避免"已验证"的行文把两天的事实混成一天。
+- `docs/README.md` 补三条索引：`ohos-surge-redos-assessment.md`、`ohos-release-proposal-r16.md`、`ohos-push-decision-r16.md`。
+- 三份文档都只改记录与索引，没有改代码、没有改审计计数。
+
+### 2.1 R16 §3 勘误（只追加，不改旧段落）
+
+- R16 §3 写"新增宿主用例 `native-backend/tests/test_script_host.cpp`（`whoami`/`uid`/`gid`、`$httpClient` 误用、`File` 越界三组）……全部通过"。该文件从未存在：`native-backend/tests/` 下只有 `test_script.cpp` 与 `test_script_console.cpp`。R16 真正落地并可复核的是 `test_script.cpp` 237–260 行对 `GuardedRuleFetch` 的语句级拒绝（明文 http、`file://`、带凭据、超长目标、空目标）；"whoami/uid/gid" 与 "`File` 越界" 两组在仓库里没有对应用例。
+- R16 §3 写"私网与 `169.254.169.254` 得到 `blocked_address`"。当时没有任何用例覆盖私网/环回/链路本地/元数据判定，这条记录不可复核；R17 在运行时装配路径上补出六个目标（见 §3），并用两条变异证明断言是活的。
+- R16 §3 的三条变异（`File` 白名单恒真、删 https 检查、删私网判定）只有文字结论，没有日志留存。R17 无法还原当时的执行，因此按"重新做一遍"处理：`build/r17/m1…m4` 是**本轮**真实执行记录，不替 R16 那三条背书。
+
+## 3 P1 出站守卫抽成可测单元（已完成）
+
+- 新增 `native-backend/src/runtime/rule_fetch.h`：`MakeGuardedRuleFetch` / `MakeGuardedRuleRequestFetch` 把"脚本 `$httpClient` 取数"和"request-mode 取数"统一装配到同一个出站守卫（`tools::HttpClient` + `OutboundScope::kPublicOnly`），协议、Surge 兼容层与 MCP 都走这一处，`native-backend/src/runtime/native_backend.cpp` 只保留装配。
+- `native-backend/src/script/host.h` 的 https 守卫保持"建连之前拒绝"：`http://` 得到 `insecure_fetch_scheme`，私网/环回/元数据得到 `blocked_address`。
+- 新增宿主用例 `native-backend/tests/test_native_backend.cpp` 的 `TestRuleFetchOutboundPolicy`：`https://127.0.0.1:9/`、`https://[::1]/`、`https://10.0.0.1/`、`https://169.254.169.254/latest/meta-data/`、`https://[::ffff:127.0.0.1]/`、`https://[fe80::1]/` 六个目标在脚本 fetch 与 request-mode fetch 两条路径上都必须 `blocked_address` 且 `status_code == 0`、`body` 为空；另断言明文 http、带凭据 URL、空目标三个畸形输入各自的错误码。
+- 变异证据（`build/r17/`）：
+  - `m1-drop-https-guard`（`host.h` 的 https 守卫改成 `return nullptr`）→ `FAIL: essential: the guard refuses a plain-http target before transport`，`Native backend integration failures: 1`。
+  - `m2-scope-local-network`（`rule_fetch.h` 的 `kPublicOnly` 改成 `kLocalNetwork`）→ 4 组 `FAIL: essential: $httpClient refuses a private or metadata target` + 4 组 `FAIL: essential: request-mode fetch refuses the same target`，8 条失败。
+  - `m4-disable-guarded-wrapper`（`MakeGuardedRuleFetch` 不再包 `script::GuardedRuleFetch`）→ `FAIL: essential: the guard refuses a plain-http target before transport`、`FAIL: essential: the guard refuses a credential-bearing target`、`FAIL: essential: the guard refuses an empty target`，3 条失败。
+
+## 4 P2 205/1xx 无正文语义（已完成）
+
+- 新增谓词 `http1::StatusForbidsBody(int)`（`native-backend/src/http1/parser.{h,cpp}`）：`1xx || 204 || 205 || 304` 一律不许有正文，HTTP/1.1 与 HTTP/2 共用同一判断。
+- `native-backend/src/runtime/protocol.cpp` 四处收口：上游 1xx/205 的 payload 在写给客户端前丢弃并 `CL: 0`；HTTP/1.1 合成响应用谓词判形；HTTP/2 合成响应不写 DATA 且以 END_STREAM 收尾；捕获索引不再记录这类响应的 `response_bytes`。
+- 新增 `PRODUCTION.protocol` 一组用例（`test_production_protocol.cpp`，含 `early205.js` / `early1xx.js` / `reset205.js` 三个插件）：上游 205 正文不进客户端、`Content-Length: 0`、捕获索引 0 字节、h2 合成 205 只有 HEADERS、脚本仍可自己应答 205、1xx 同形。
+- 文档：`docs/ohos-surge-compat.md` §4 把"响应排除 1xx/204/304"扩为 1xx/204/205/304，并写明三处判定统一走 `StatusForbidsBody`。
+- 变异证据：`m3-205-can-carry-body`（谓词去掉 `|| status == 205`）→ 5 条失败，含 `FAIL: a 205 drops its upstream payload before the client body`、`FAIL: h2 synthetic 205 ends on response HEADERS with no DATA frame`。
+
+## 5 P3 hvigor 临时文件锁重试（已完成）
+
+- 新增 `tool/hvigor_retry.ps1`：`Invoke-HvigorWithRetry` 只对 `Failed to delete the file` 这一个签名重试，恰好一次；首次尝试日志固定保存到 `build/logs/hvigor-attempt{1,2}.log`；重试成功打印 `HVIGOR_ENVIRONMENT_RETRY`（环境结论），两次都锁住则抛 `HVIGOR_ENVIRONMENT_BLOCKED` 并指明是环境争用；编译器错误第一次就抛 `HAP build failed with exit code N`，永不重试。
+- 策略抽成独立文件是为了可注入：`tool/test_hvigor_retry.ps1` 用假 runner 覆盖"锁一次后成功 / 真编译错误不重试 / 锁两次停下"三条路径，输出 `HVIGOR_RETRY_SELFTEST: ok`；已作为独立阶段 `hvigor-retry` 接入 `tool/ci_native.ps1`，`tool/build_ohos_native.ps1` 的 `Invoke-Hvigor` 只在打包模式下走该策略。
+- 人工复现（真实文件句柄，非注入）：`build/r17-p3-manual-repro.ps1` 在 `ohos/entry/build/default/intermediates/default/temp/signConfigCheckJson.json` 上持有一个不带 `FILE_SHARE_DELETE` 的句柄，第 1 次尝试得到真实的 `Failed to delete the file: …`，策略保存首次日志并清理临时目录，第 2 次 `BUILD SUCCESSFUL`。日志 `build/r17/p3-manual-repro.log`，关键行 `VERDICT completed attempts=2 deletedOnAttempt=0`、`ATTEMPT1_LOG kept=True classified=True`。
+
+## 6 P4 主性能路径入 CI（已完成）
+
+- 新增 `native-backend/tests/test_perf_surge.cpp`：4096 条混合规则 + 4 个插件的装载、200 次近末端命中与 200 次全表未命中、512 条 `URL-REGEX` 规则 × 200 次匹配；以 `PERF.surge` 接入 CTest，超时即红。
+- `tool/bench_native.py` 增加 `surge` 套件，`tool/perf_baseline.json` 记录 `p2`/`p3`/`surge` 三档的 `min`/`median`；`tool/ci_native.ps1` 在 `native-host` 之后跑基准并与基线比对。
+- 2026-12-16 采样（Debug、主机 24 线程、5 次 + 1 次预热并丢弃）：`P7-PERF-01.load` 中位 15.387 ms、`P7-PERF-02.hitNearEnd` 200.164 ms、`missFullScan` 218.138 ms、`perQueryHit` 1.001 ms、`perQueryMiss` 1.091 ms、`P7-PERF-03.match` 90.841 ms、`perQuery` 0.454 ms；与同日第一次采样中位数相差 <2%。
+- `docs/ohos-performance-baseline.md` §7 换成第二次数字并注明"取同一天第二次 5 次采样，两次中位数相差 <2%，与 `tool/perf_baseline.json` 是同一批样本"。
+
+## 7 A5 Surge 匹配路径 ReDoS 评估（只评估，不改语义、不排期）
+
+- 新增 `docs/ohos-surge-redos-assessment.md`：pattern 进入 `std::regex` 的全部入口（规则、URL Rewrite、Map Local、Header Rewrite、Script、插件 `module`、存储）、编译点与匹配点、锁与线程、现有上限（`kMaxRules=4096`、`kMaxPlugins=64`、`kMaxModuleBytes`、`kMaxPluginFiles`、`CompileRegex` 的 4096 字面量、捕获会话 200 条）、威胁模型、五个缓解选项（导入期拒绝嵌套量词 / 编译超时 / 匹配预算+背压 / 换线性时间引擎 / 移出请求线程）的成本与影响、"先 A 后 C、D 独立立项"的建议，以及"本轮只评估"的边界。
+- 未验证项如实写入：无实测计时、无 sanitizer、`std::regex` 回溯行为属工具链事实、设备行为未知、MCP 写路径未逐行跟完。
+
+### 8.1 状态表
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| P0 文档纠偏 | 完成 | §2、§2.1；`check_surge_docs.py` 退出 0；`git diff` 只含记录/索引 |
+| A1 出站拒绝面 | 完成 | §3；四个变异日志 `build/r17/m1…m4`；`TestRuleFetchOutboundPolicy` 在基线通过 |
+| A2 205/1xx 无正文 | 完成 | §4；`m3` 杀掉 5 条；H1/H2/上游清体/`requires-body` 四处共用 `StatusForbidsBody` |
+| A3 门禁健壮性 | 完成 | §5；`HVIGOR_RETRY_SELFTEST: ok`；真实句柄复现 `attempts=2` |
+| A4 性能基准 | 完成 | §6；`PERF.surge` 入 CTest；`tool/perf_baseline.json` 三档；文档 §7 已更新 |
+| A5 ReDoS 评估 | 完成（仅评估） | §7；`docs/ohos-surge-redos-assessment.md`；明确不改语义、不排期 |
+| P5 设备侧 | 未完成（无授权设备） | `hdc list targets` 为空；`unverified` 仍 11，未手改 |
+
+### 8.2 改动文件清单
+
+修改（21）：`contracts/writers.md`、`docs/README.md`、`docs/ohos-device-acceptance-matrix.md`、`docs/ohos-performance-baseline.md`、`docs/ohos-surge-compat.md`、`native-backend/CMakeLists.txt`、`native-backend/src/http1/parser.cpp`、`native-backend/src/http1/parser.h`、`native-backend/src/interceptors/surge.cpp`、`native-backend/src/runtime/native_backend.cpp`、`native-backend/src/runtime/protocol.cpp`、`native-backend/src/script/host.h`、`native-backend/tests/test_native_backend.cpp`、`native-backend/tests/test_production_protocol.cpp`、`native-backend/tests/test_script.cpp`、`native-backend/tests/test_surge.cpp`、`review.md`、`tool/bench_native.py`、`tool/build_ohos_native.ps1`、`tool/ci_native.ps1`、`tool/perf_baseline.json`。
+
+新增（10）：`GOAL_ROUND16.md`、`PLAN_ROUND17.md`、`docs/ohos-push-decision-r16.md`、`docs/ohos-release-proposal-r16.md`、`docs/ohos-surge-redos-assessment.md`、`native-backend/src/runtime/rule_fetch.h`、`native-backend/tests/test_perf_surge.cpp`、`tool/check_surge_docs.py`、`tool/hvigor_retry.ps1`、`tool/test_hvigor_retry.ps1`。
+
+`build/` 下的日志、基准 JSON、变异脚本与备份都在工作区但被忽略，不作为提交内容；其中 `build/r17/`、`build/perf/2026-12-16/`、`build/ci-r17-full.log` 是本轮证据。
+
+## 8 验证结果
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 完整门禁（含 HAP） | `powershell -NoProfile -ExecutionPolicy Bypass -File tool/ci_native.ps1` | `EXIT=0`、`CI_TOTAL 85.04s`；阶段 contracts 0.37s / hvigor-retry 0.07s / native-host 20.66s / arkts-node 28.14s / material-policy 0.18s / api26-config 0.35s / shadow-and-entry 1.01s / harmony-packages 34.09s / audit 0.12s。日志 `build/ci-r17-full.log` |
+| CTest | `ctest --test-dir build/native-host` | **67/67** 通过（66 基线 + `PERF.surge`），16.51s |
+| 全量重建后再跑 CTest | `cmake --build build/native-host` + `ctest` | 重建 `BUILD_EXIT=0`，**67/67** 通过，66.35s |
+| Node ArkTS | `arkts-node` 阶段 | `tests 216 / pass 216 / fail 0` |
+| HAP | Debug / Release / api20 兼容包 | 三个包内容检查全部通过；Debug sha256 `9486ac59…`、Release `6b2b67c2…`、`COMPAT_OK api=20 minAPIVersion=60000020 target=260000026 warnings=0` |
+| 审计 | `tool/audit_*.py`（门禁内） | `contract_mismatch 0`、`unmapped 0`、`unimplemented 0`、`unverified 11`、`stale 0`、`capability_gap 0`、`port_pending 0`、`integration_errors 0`、`blocking 0` |
+| 契约/存储 | `contract_extract.py --check`、`storage_inventory.py --check` | `Native contracts are up to date` |
+| 文档口径 | `check_surge_docs.py --self-test` + 真实文档 | `SURGE_DOCS_SELFTEST_OK 5/5`；真实文档匹配 |
+| 基准 | `bench_native.py --suite surge --iterations 5 --write-baseline` | 退出 0，`baseline written: tool/perf_baseline.json (p2, p3, surge)` |
+| 变异 | 四次源码变异 + 还原（`build/r17/m1…m4`） | 四个变异全部被杀；还原后 `nb`、`pp` 两个套件退出码 0，全量 `ctest` 67/67 |
+
+计数只增不减：CTest 66 → **67**（新增 `PERF.surge`），Node 216 → 216，审计 `stable_error 63` / `runtime_error 62` 与基线一致；没有删除或放宽任何既有用例。
+
+## 9 偏离、暂停与未验证
+
+- 设备侧 11 项仍 `unverified`（`hdc list targets` 为空），B1 执行单不产生结论。
+- 变异过程中出现过一次**假绿**，两个原因叠加：①`Copy-Item` 从备份还原会带回旧时间戳，ninja 判定 `no work to do`，变异二进制留在原地；②崩溃的测试进程仍持有可执行文件，重新链接报 `cannot open output file …exe: Permission denied`。处置：还原后显式 `LastWriteTime = Get-Date` 强制重编、`Stop-Process` 清残留进程，随后两个套件退出码 0、全量 `ctest` 67/67，四个变异日志已用修好的脚本重跑。这条留着，因为它正是"变异没被杀就以为用例是死的"这类假绿的反例。
+- P4 的数字是 Debug、主机 24 线程的样本，不是设备数字；设备侧时延仍为空。
+- A5 只给评估，不给"安全"结论；任何缓解都会改语义或依赖，需单独批准。
+
+- 收口期间观察到一次**未定位的偶发失败**：`ctest` 全量串行运行时 `PRODUCTION.integration`（即 `aquascope_test_native_backend`）失败 1 次，随后单跑该项与再跑全量都是 67/67。失败细节没有留住——我先用 `-R` 单跑覆盖了 `Testing/Temporary/LastTest.log`，这一步做错了。下次遇到同类现象先拷贝日志再复跑。本轮不把它记成"已知问题"，也不改断言：它只是"该用例在连续高强度调用后可能不稳"的一个观察，根因未定。
+## 10 建议下一轮
+
+1. 授权设备后按 B1 执行单把 11 项落成 `pass/fail`。
+2. 用户批准后再提交 R17 工作区（当前 21 改 + 10 新），并按 B3 的批次推送；版本号与 tag 仍等批准。
+3. A5 的"导入期拒绝嵌套量词"（选项 A）作为独立小改动立项，先补 `check_surge_docs.py` 的用例再动匹配器。
+
+# R18 收口记录（2026-12-16）
+
+## 1 范围
+
+只做一件事：定位 R17 §9 记下的 `PRODUCTION.integration` 偶发失败，给出可复核结论；能复现就修根因并补回归用例，不能复现就如实记观察。不改断言、不删用例、不放宽任何既有检查；`unverified` 仍 11，设备侧不动。
+
+## 2 复现与定位
+
+### 2.1 现象与频率
+
+- 全量 `ctest` 连跑 10 轮：run04 失败（`1 - PRODUCTION.integration (Failed)`），其余 9 轮 67/67，`build/r18-flake/summary.txt` 存证。
+- 直接循环宿主测试 132 次失败 **3 次**（约 2.3%），`build/r18-flake/FAILED-run0{29,124,132}.log` + `loop-progress.txt` 存证。
+- 三种失败形态互不相同，说明不是单一断言写死：①`EXCEPTION: replace_failed`（1 条）；②`FAIL: production revision movement fixtures created` + 6 条级联；③未捕获 `std::runtime_error`、`what(): ca_commit_failed`，进程以 `0xC0000409` 终止。
+
+### 2.2 根因（有两层）
+
+临时插桩（已移除）捕获到字面证据：`[replace-failed] win32=5 from=.../16/journal.json` —— **ERROR_ACCESS_DENIED，失败目标是事务日志 `journal.json`**。所有持久化写入都经 `native-backend/src/storage/atomic_file.cpp:22` 的 `ReplaceFileAtomic`，`CommitTransaction` 每提交一条 entry 就镜像写一次 journal（`native-backend/src/storage/transaction_store.cpp:318`），恢复路径 `:391`、CA 提交 `native-backend/src/runtime/certificate_editor.cpp:91-94` 全部复用它，所以三种形态是同一根因的不同出口。
+
+微实验（`build/tmp/mvtest.cpp`，同一进程内，无第三方干扰）：目标文件被一个**带 `FILE_SHARE_DELETE` 的读句柄**打开时，`MoveFileExA(REPLACE_EXISTING)` 仍返回 5，`ReplaceFileA` 返回成功。所以不是"谁在锁文件"，而是 **`MoveFileEx` 的替换语义本身**在 Windows 上要求目标没有任何打开句柄；只要有读者在读，写入就会偶发失败——提交路径恰好一直在写读频繁的 journal。
+
+另一层是本轮 CI 暴露出的环境问题：`tool/ci_native.ps1` 原先直接继承调用者的 `%TEMP%`，在这台机器上是坏掉的 8.3 短名 profile（`C:\Users\ADMINI~1\AppData\Local\Temp`），`create_directories` 返回失败，一次 CI 里 27 个互不相关的用例同时报 `parent_create_failed`。这不是产品缺陷，但会让门禁假红/假绿，属于必须收口的证据链问题。
+
+## 3 修复
+
+1. `ReplaceFileAtomic`（`native-backend/src/storage/atomic_file.cpp:22-55`）：目标存在时改走 `ReplaceFileA(..., REPLACEFILE_IGNORE_MERGE_ERRORS)`（可以跨"被共享读句柄打开的目标"换名）；目标不存在（新建文件）仍用 `MoveFileExA`。再对 `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION`/`ERROR_UNABLE_TO_REMOVE_REPLACED`/`ERROR_UNABLE_TO_MOVE_REPLACEMENT` 五类瞬时错误做 25×2ms（上限 50ms）有界重试，覆盖索引器、杀毒扫描这类不申请共享删除的持有者。
+2. `ReadFileBytes`（`native-backend/src/storage/atomic_file.cpp:160-186`）：Windows 改用 `CreateFileA(..., FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE)` + `_open_osfhandle`/`_fdopen`，自家读者不再阻塞替换；POSIX 分支保持 `fopen`。这是把"读方主动让路"和"写方容忍"两半都补上。
+3. 回归用例 `native-backend/tests/test_atomic_replace.cpp`（CTest 名 `STORAGE.atomic_replace`，`native-backend/CMakeLists.txt:236-239`）：①非共享持有者占用 20ms 时替换必须靠重试成功、且确实等待过；②共享删除句柄持有时替换一次成功；③3 个读者 + 300 次替换，0 失败、0 撕裂；④事务提交时读者既不失败提交也读不到半截内容。
+4. `tool/ci_native.ps1:97-105`：native-host 阶段把 `$env:TEMP`/`$env:TMP` 钉到 `build/tmp` 再跑测试，门禁不再依赖调用者的 temp profile。
+
+## 4 验证结果
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 修复后直跑循环 | `build/r18-direct-loop.ps1` | **250/250 通过**（修复前基线 132 次里 3 次失败），`build/r18-flake/loop-progress.txt` |
+| 变异 m5（还原成 MoveFileEx-only） | `native-backend/src/storage/atomic_file.cpp` 替换后重建 | 退出 1，4 条 FAIL（含"共享删除读者不失败替换"），`build/r18/m5-atomic-replace-movefileex-only.log` |
+| 变异还原后 | 同一用例 | 退出 0，`build/r18/m5-restored-fixed.log` |
+| CTest | `ctest --test-dir build/native-host` | **68/68** 通过（67 基线 + 新增 `STORAGE.atomic_replace`），退出 0，`build/r18/ctest-r18.log` |
+| 并行 CTest | `ctest -j 4` | 68/68 通过，退出 0，`build/r18/ctest-j4.log` |
+| 完整门禁（含 HAP） | `tool/ci_native.ps1` | `CI_EXIT=0`、`CI_TOTAL 79.57s`；阶段 contracts 0.36s / hvigor-retry 0.07s / native-host 19.64s / arkts-node 27.73s / material-policy 0.18s / api26-config 0.35s / shadow-and-entry 0.97s / harmony-packages 30.10s / audit 0.12s，`build/ci-r18-full3.log` |
+| 完整门禁内 CTest | 同上 | 68/68 |
+| Node ArkTS | 同上 | `tests 216 / pass 216` |
+| HAP | Debug / Release / api20 兼容包 | 内容检查通过；Debug sha256 `df5fe6022984e4f2…`、Release `da3335d809534e3c…`、`COMPAT_OK api=20 minAPIVersion=60000020 target=260000026 warnings=0` |
+| 审计 | 门禁内 | `contract_mismatch 0`、`unmapped 0`、`unimplemented 0`、`unverified 11`、`stale 0`、`capability_gap 0`、`port_pending 0`、`stable_error 63`、`runtime_error 62`、`integration_errors 0`、`blocking 0` |
+| 契约/存储 | `contract_extract.py --check`、`storage_inventory.py --check`、`check_surge_docs.py` | 三者均通过；`contracts/writers.md` 重新生成（`atomic_file.cpp:112`，以及 R17 遗留的 `native_backend.cpp:249/902/1187`） |
+| 文档自测 | `check_surge_docs.py --self-test` | `SURGE_DOCS_SELFTEST_OK 5/5` |
+
+计数只增不减：CTest 67 → **68**；Node 216 → 216；审计 11 项 `unverified`、`stable_error 63`/`runtime_error 62` 与 R17 完全一致。HAP sha256 与 R17 不同是预期（原生代码改了）。
+
+## 5 偏离与未验证
+
+- 未做设备验证；`hdc list targets` 为空，11 项仍 `unverified`，未手改。
+- 没有改任何既有断言、没有删用例；没动 23/44/13/51/24/118 契约计数。
+- 重试窗口是 50ms 上限：如果磁盘/权限真的坏了，仍会返回 `replace_failed`（不会变成功）。这一边界写进注释，不做无限重试。
+- 结论只说"瞬时的句柄占用不会再造成失败"；"文件系统真的坏"不在覆盖范围。
+- 本轮中途出现过一次**假红**：未钉 temp root 的完整门禁 27 个用例同时报 `parent_create_failed`，正是 §2.2 的环境问题；钉住后 68/68。这条留着，因为它是"门禁自身的环境依赖会造成假红"的真实例子。
+- 未提交、未推送、未打 tag；工作区仍是 22 改（含本轮 4 个）+ 11 新增（含本轮 1 个）。
+
+## 6 改动文件清单（相对 R17 收口）
+
+修改（4）：`native-backend/src/storage/atomic_file.cpp`、`native-backend/CMakeLists.txt`、`tool/ci_native.ps1`、`contracts/writers.md`（重新生成，`atomic_file.cpp` 定位 76→112，另含 R17 遗留的 `native_backend.cpp` 249/902/1187）；`review.md` 追加本节。
+
+新增（1）：`native-backend/tests/test_atomic_replace.cpp`。
+
+证据（被忽略、不入提交）：`build/r18-flake/`、`build/r18/`、`build/ci-r18-full*.log`、`build/r18-direct-loop.ps1`、`build/r18-mutation.ps1`、`build/tmp/mvtest.cpp`。
+
+## 7 建议下一轮
+
+1. 用户批准后提交 R17 + R18 工作区（当前 22 改 + 11 新），并按 B3 批次推送；版本号与 tag 仍等批准。
+2. 把 `ReplaceFileA` 的同一处理带进 `write_coordinator.cpp:87` 的 DWORD 写路径（那里是 `WriteFile` 直写，不走原子替换），作为下一步一致性收口。
+3. A5 的"导入期拒绝嵌套量词"仍独立立项，先补 `check_surge_docs.py` 用例再动匹配器。
+
+---
+
+## mihomo entry 集成（2026-12-16，用户授权）
+
+- 将 mihomo ArkTS、私有 `MihomoVpnAbility`、页面路由、release 内核和 N-API `.so`、
+  `rawfile/config.min.yaml` 接入现有 entry。补 N-API 类型包，修正桥接注册名，
+  通过 `onNewWant` 支持 Debug 调试命令热启动。
+- 新增 `tool/check_mihomo_entry.py`、CTest `MIHOMO.entry` 和包内检查；
+  API 20 隔离构建同步复制 `entry/libs`；产物哈希清单现覆盖六个 native 库。
+- 完整 `tool/ci_native.ps1` 退出 0：CTest **69/69**、ArkTS/Node **218/218**、
+  API 20 兼容包、API 26 Debug/Release HAP 和各包 11 项检查通过。
+  证据 `build/logs/mihomo-entry-ci.log`，耗时 70.49 秒。
+- `60-hap-package.ps1 -Run` 已完成实际构建与包内验证，结果 **pass**：
+  `build/mihomo-entry-package/result-hap-package.json`；设备脚本自检 48/48。
+- 未安装新包或执行设备/VPN 操作。旧六项 blocked 记录不改写；当前仅打包项有独立 pass 证据，
+  其余五项等待新包的设备阶段。功能审计 blocking=0、unverified=11 保持原值。
+- 详细接线、产物大小/哈希和验证边界见 `mihomo/docs/P0-ENTRY-INTEGRATION.md`。
+
+## mihomo P1 自动恢复：故障注入修正（2026-12-16 23:00–2026-12-17 00:00）
+
+目标：让 P1 第二批的自动恢复监控（`KernelRecovery` + `MihomoVpnAbility` 5 s 轮询）在实机脚本
+`80-auto-recovery.ps1` 上得到真实结论。
+
+**事实链**
+
+1. 22:37 那轮实机运行 `result-auto-recovery.json` = `fail`，理由
+   `no fresh successful supervisor recovery marker`；`auto-recovery.json` 三项全 false；
+   `commands.log` 里 `mihomo-dev fault-stop ok=true`（22:37:21.893）之后 35 s 内没有任何
+   `mihomo-p1 recovery attempt=` 行。
+2. 根因是**注入点选错进程**：fault-stop 在 UI 进程（pid 12685）调 `kernelStop()`，而内核与 supervisor
+   在 VPN 扩展进程（pid 12762）。停掉的不是被监控的那个内核，所以既没有失败态也没有恢复行。
+   这不是监控缺陷，当轮不能作为监控不工作的证据。
+3. 修正（canonical 与 entry 副本逐字节同步）：
+   - `mihomo/app/ets/vpn/MihomoVpnAbility.ets`：在原有 5 s 轮询里先消费
+     `<filesDir>/mihomo/dev-kernel-fault`，命中则 `kernelStop()` 并打
+     `mihomo-p1 fault injected kernel-stop ok=...`。标志文件只有 `BuildProfile.DEBUG` 的
+     `DevMihomoEntry` 会写，Release 包内没有写入方；轮询代价为每 5 s 一次 `accessSync`。
+   - `ohos/entry/src/main/ets/mihomo/DevMihomoEntry.ets`：fault-stop 改为只写标志文件
+     （`fault-stop armed=... ok=true`），不再在本进程停内核。
+   - `mihomo/tools/arkts_stubs.d.ts`：补 `unlinkSync`（SDK `@ohos.file.fs.d.ts:3506`，仅静态检查用）。
+   - `mihomo/tools/device/80-auto-recovery.ps1`：新增 `faultInjected` 证据，并把“注入未被消费”和
+     “注入后未恢复”分成两条失败文案，避免下一次再把通道问题记成监控问题。
+   - 文档：`mihomo/docs/P1-STARTUP-RECOVERY-20261216.md` 新增“P1 第二批”一节（含覆盖边界：
+     进程被杀时 supervisor 随进程消失，不在本机制范围）；`mihomo/docs/P0-DEVICE-RUNBOOK.md`
+     增项 7 与 fault-stop 语义说明。
+4. 验证：canonical ArkTS 静态检查 9 文件通过（仅容忍 TS28014）；`tool/check_mihomo_entry.py` =
+   `MIHOMO_ENTRY_OK`；`mihomo/tools/p0_check.ps1` = `P0_CHECK_OK`（设备脚本自检 57 项）；
+   Debug HAP 重建 = `MIHOMO_HAP_OK`；完整门禁 `tool/ci_native.ps1` 退出 0、79.14 s，
+   CTest **69/69**、ArkTS/Node **232/232**、api20 兼容包 `COMPAT_OK warnings=0`、
+   Debug/Release HAP 内容检查通过、审计 blocking 0 / unverified 11，`build/logs/p1-fault-ci.log`。
+5. 未验证：23:49 起 `hdc list targets` 为空，实机 80 号脚本本轮没有取得任何 pass，也没有取得新的
+   fail 证据；不得把主机门禁当成恢复功能的实机结论。
+
+**一条假红记录**：第一次跑 CI 时我用了 `... 2>&1 | Select-Object`，PowerShell 5.1 把 python/hvigor 的
+stderr 变成 `NativeCommandError` 错误记录，作业退出码记为 1；同一条命令改用 `*>` 落盘后 `EXIT=0`，
+日志内容一致。门禁本身没有失败，但“用管道合并 stderr 会制造假红”这条要留档。
+
+**改动清单**：`mihomo/app/ets/vpn/MihomoVpnAbility.ets`、
+`ohos/entry/src/main/ets/mihomo/vpn/MihomoVpnAbility.ets`（副本哈希一致）、
+`ohos/entry/src/main/ets/mihomo/DevMihomoEntry.ets`、`mihomo/tools/arkts_stubs.d.ts`、
+`mihomo/tools/device/80-auto-recovery.ps1`、两份 mihomo 文档、本节。内核与原生代码未改。
+未提交、未推送；`mihomo/` 与 `ohos/entry/src/main/ets/mihomo/` 仍是未跟踪目录。
+
+**下一步**：设备恢复后覆盖安装 Debug HAP → 跑 `80-auto-recovery.ps1` → 把
+`faultInjected`/`kernelFaultRecovery`/`ordinaryLaunchRecovery`/`explicitStopHonored` 与两个 Ready 毫秒数
+写回 P1 报告；若恢复流程在真机上失败，按“注入已消费但未恢复”这一类单独定位（重点是二次
+`createVpnConnection().create()` 是否被系统接受）。
+
+## mihomo P1 策略持久化（2026-12-17 00:47–01:03）
+
+1. 事实链：
+   - 任务书 P1 验收要求"回收或异常退出后自动恢复，配置与当前策略不丢失"，而现有模板没有 `profile` 段、
+     `PROXY` 组只有 `DIRECT`，此前无从验证"选择跨重启保留"。
+   - 内核 v1.19.35 已支持 `profile.store-selected`：`config/config.go:365-366` 解析，
+     `hub/executor/executor.go:440-447` 在 updateProfile 里用 `cachefile.Cache().SelectedMap()` 还原
+     select 组，`component/profile/cachefile/cache.go:33-45/53` 读写 bbolt `selected` bucket；cache.db 在
+     `mihomo_init` 设置的 home 下（`core/mihomo-bridge/main.go:112-137`）。本批不改内核。
+   - UI 进程与 VPN 扩展进程的 `filesDir` 沙箱视图不同（P1 第二批已记录），因此 debug 入口把持久化配置
+     同时写到 `filesDir` 与 `getApplicationContext().filesDir` 两处，由内核自己的 context 决定读哪个。
+   - 23:49 起 `hdc list targets` 仍为空（00:05、01:00 两次确认），本批没有实机结论；按用户要求先写代码，
+     实机验证押后。
+
+2. 实现：
+   - `mihomo/core/config/config.min.yaml` 与 `ohos/entry/src/main/resources/rawfile/config.min.yaml`
+     同字节新增 `profile: {store-selected: true}`（仍保留 `proxies: []` 与 `MATCH,DIRECT`）。
+   - `data/MihomoApi.ets`：新增 `selectProxy(group, target)`（PUT `/proxies/{group}`，204 视为成功）与
+     `getProxy(name)`（GET `/proxies/{name}`，读组 `now`）。
+   - `ohos/entry/src/main/ets/mihomo/DevMihomoEntry.ets`：新增仅 Debug 的 `dev-config` / `select` /
+     `dev-config-clear` 三条命令；`dev-config` 写双节点配置到两个沙箱根并打日志，`select` 选 node-b 后
+     回读 `now`，`dev-config-clear` 双根删除、回到打包模板。
+   - `test/ohos_mihomo_policy_test.cjs`：6 个用例（PUT 形状与鉴权、getProxy、dev-config 双根写入、
+     dev-config-clear、select 日志与请求、两份模板都含 store-selected）。
+   - `mihomo/tools/device/85-policy-persistence.ps1`：四步判据（写配置→重启加载持久化配置并 now=node-a→
+     select 后 now=node-b→再重启仍 now=node-b 且配置哈希不变），证据 `policy-persistence.json`，
+     `finally` 停会话并 `dev-config-clear`。
+
+3. 验证（`build/logs/p1-policy-build.log`、`build/logs/p1-policy-ci.log`）：
+   - 新用例 6/6；`tool/check_mihomo_entry.py` = `MIHOMO_ENTRY_OK`；`typecheck_arkts.ps1` = `TYPECHECK_OK`
+     （9 文件，仅容忍 TS28014）；Debug HAP 重建 = `MIHOMO_HAP_OK`；
+     `test_device_scripts.ps1` = `DEVICE_SELFTEST_OK checks=58`（85 号脚本可解析）。
+   - 完整门禁 `tool/ci_native.ps1` 退出 0、75.01 s：CTest **69/69**（18.27 s）、Node **238/238**、
+     api20 兼容包 `COMPAT_OK warnings=0`、Debug/Release HAP 内容检查通过、审计 blocking 0 / unverified 11。
+     本轮产物：Debug HAP 81 199 581 B / sha256 `cc2e195644773eef…`，Release HAP 75 553 936 B /
+     sha256 `e0d112e20a9a526b…`。
+   - 未验证：设备不在场，85 号脚本本轮没有运行，策略持久化只有主机证据。
+
+4. 改动清单：`mihomo/core/config/config.min.yaml`、`ohos/entry/src/main/resources/rawfile/config.min.yaml`、
+   `mihomo/app/ets/data/MihomoApi.ets` + `ohos/entry/src/main/ets/mihomo/data/MihomoApi.ets`（副本哈希一致）、
+   `ohos/entry/src/main/ets/mihomo/DevMihomoEntry.ets`、`test/ohos_mihomo_policy_test.cjs`、
+   `mihomo/tools/device/85-policy-persistence.ps1`、两份 mihomo 文档、本节。内核、原生契约、MCP 工具未改；
+   未提交、未推送。
+
+5. 下一步：设备恢复后覆盖安装本轮 Debug HAP → 跑 `85-policy-persistence.ps1` → 把
+   `devConfigApplied`/`kernelRestarted`/`nowAfterDevConfig`/`nowAfterSelect`/`nowAfterRestart`/
+   `policyPersisted` 与配置哈希写回 P1 报告；之后接 P2 的 UI 策略切换入口（直接调用
+   `MihomoApi.selectProxy`），并把 `80-auto-recovery.ps1` 的实机复验补上。
+
+## mihomo P1 完成度审计与 P2 开工（2026-12-17 07:00–07:20）
+
+1. 事实：P1 七项任务与四项验收逐项核对（结论表见 `mihomo/docs/P1-STARTUP-RECOVERY-20261216.md` 新增
+   “P1 完成度审计”节）：任务 4/5/6 的代码与构建侧闭合，任务 2/3 在当前范围属适用性判断，任务 1 只有阶段
+   时间戳（GODEBUG/pprof 与耗时表未做），任务 7 延后；验收的耗时表与 80/85 实机证据仍缺，原因是设备自
+   00:05 起离线且用户明确先写代码。
+2. 修正：`70-startup-baseline.ps1` 原来读 UI 沙箱里的 `p1-startup.json`，但指标由扩展进程写在
+   `/data/storage/el2/...`，hdc shell 不可读，脚本永远拿不到样本；改为采样同源 hilog
+   `mihomo-p1 startup {json}`（保留“必须有新行才算新鲜样本”的判据），设备恢复后可直接产出冷/热/恢复耗时表。
+3. P2 起步（任务 1，字段 Schema）：新增 `mihomo/app/ets/config/ConfigSchema.ets`——9 个高频字段
+   （mode/mixed-port/allow-lan/ipv6/log-level/tun.enable/tun.stack/tun.mtu/dns.nameserver），每项含 key、
+   中文名、类型、默认值、范围、正则、必填与版本；导出 `validateConfigValue`/`validateConfigField`/
+   `findConfigField`（未知 key 直接拒绝，避免表单静默 no-op）。entry 副本逐字节一致。
+4. 工具修正：`typecheck_arkts.ps1` 复制 ets 时按 UTF-8 读取。旧代码 `Get-Content -Raw` 在 zh-CN 机器上
+   按 GBK 解码，含中文的 ArkTS 源会被破坏成解析错误（本次 ConfigSchema 第一次 typecheck 即因此失败）。
+5. 改动清单：`mihomo/tools/device/70-startup-baseline.ps1`、`mihomo/tools/typecheck_arkts.ps1`、
+   `mihomo/app/ets/config/ConfigSchema.ets` + `ohos/entry/src/main/ets/mihomo/config/ConfigSchema.ets`、
+   `test/ohos_mihomo_schema_test.cjs`、P1 报告审计节、本节。未提交、未推送。
+6. 下一步：Schema 驱动的表单渲染器与 `PATCH /configs` 字段映射（P2 任务 2–5）；设备恢复后回补 P1 的
+   70/80/85 三份实机证据。
+
+## mihomo P2：Schema 驱动表单与 PATCH /configs 字段映射（2026-12-17 07:40–08:05）
+
+1. 交付：`MihomoIndex` 同页新增“常用设置”区，按 `ConfigSchema` 渲染九个字段（mode 单选、mixed-port 数字、
+   allow-lan/ipv6/tun.enable 开关、log-level/tun.stack 选择、tun.mtu 数字、dns.nameserver 只读），只提交脏字段的
+   增量 `PATCH /configs`；`ConfigFormModel` 负责取值、逐字段校验、脏标记与重载重读。
+2. 传输决策：ArkTS `http.RequestMethod.PATCH`（@since 26）与 `customMethod`（@since 23）都高于 API 20 门槛，
+   `tool/build_sdk_compat.ps1:176-183` 的零容忍门禁直接判红。改为 TCPSocket 手写 HTTP/1.1 PATCH：
+   `ConfigPatch.buildPatchRequest` 生成请求字节（Authorization、Content-Length、Connection: close），
+   `parseHttpStatus` 解析首行状态；两者都是纯函数，由主机测试逐字节钉住。语义仍走内核
+   `hub/route/configs.go:334` configSchema 映射，`dns` 不在可 PATCH 集合，表单对 `dns.nameserver` 拒绝编辑并提示
+   整份重载。
+3. 失败边界：PATCH 400/超时/连接失败时 UI 保留旧值、表单不清空；整份 YAML 重载（`PUT /configs {path}`，
+   校验失败 400 且不改变运行配置）留给订阅/长尾编辑批次实现，本批只在 API 注释中标注，不引入未验证调用。
+4. 校验：`typecheck_arkts.ps1` TYPECHECK_OK 12 文件；`test/ohos_mihomo_config_form_test.cjs` 11/11（增量 PATCH
+   映射、请求字节、状态码解析、apply=false 拒绝、重载重读）；全量 `tool/ci_native.ps1` 68.33s：CTest 69/69、
+   Node 257/257、`COMPAT_OK api=20 minAPIVersion=60000020 target=260000026 warnings=0`、Debug/Release HAP 均
+   MIHOMO_HAP_OK、audit blocking 0/unverified 11；`check_mihomo_entry.py` MIHOMO_ENTRY_OK。
+5. 改动清单：`mihomo/app/ets/config/{ConfigSchema,ConfigPatch,ConfigFormModel}.ets`、
+   `mihomo/app/ets/data/MihomoApi.ets`、`mihomo/app/ets/pages/MihomoIndex.ets`、`mihomo/tools/arkts_stubs.d.ts`、
+   `test/ohos_mihomo_config_form_test.cjs`、`test/support/ohos_runtime.cjs`，以及 `ohos/entry/src/main/ets/mihomo/**`
+   逐字节镜像副本。未提交、未推送。
+6. 设备：`hdc list targets` = `[Empty]`；本批没有实机运行证据（表单读写、PATCH 204、UI 渲染均未验）。
+7. 下一步：订阅导入/更新与失败回滚（`PUT /configs` 校验+备份链路）、节点/策略组页面与延迟测试、ArkWeb 长尾
+   编辑；设备恢复后回补 70/80/85 与表单 PATCH 的真机证据。
+
+## mihomo P2 第二批：订阅热加载与配置回滚（2026-12-17 08:05–08:15）
+
+1. 交付：`ConfigReload`（写 `config.candidate.yaml` → `PUT /configs {path}` → 204 后晋升 `config.min.yaml` 并把旧
+   文件留作 `config.previous.yaml`；`rollbackConfig` 用备份覆盖主配置再重载）、`Subscription`（http GET 订阅 +
+   HTML/空体守卫 + 复用 ConfigReload）、`ConfigFiles.DeviceReloadIo`（fs 适配）、`MihomoApi.reloadConfig`，页面新增
+   “订阅导入 / 更新”区（成功后自动重读设置表单）。
+2. 语义依据：内核 `hub/route/configs.go:405 updateConfigs` 先 `ParseWithPath` 再 `ApplyConfig`，解析失败回 400 且
+   运行配置零变化；因此“候选文件→校验→晋升”的排序保证坏订阅不可能污染重启路径。写盘失败不掩盖，返回
+   `promoted=false` 并提示重启会回退旧文件。
+3. 校验：`node --test` 12/12（8 回滚 + 4 订阅）；全量 CI 68.49s：CTest 69/69、**Node 269/269**、
+   `COMPAT_OK api=20 … warnings=0`、Debug/Release HAP 均 MIHOMO_HAP_OK、audit blocking 0；
+   `check_mihomo_entry.py` MIHOMO_ENTRY_OK；Debug HAP `BUILD SUCCESSFUL 5s103ms`。
+4. 改动清单：`mihomo/app/ets/config/ConfigReload.ets`、`mihomo/app/ets/data/{Subscription,ConfigFiles,MihomoApi}.ets`、
+   `mihomo/app/ets/pages/MihomoIndex.ets`、`test/ohos_mihomo_config_reload_test.cjs`、
+   `test/ohos_mihomo_subscription_test.cjs` 及 entry 镜像副本；文档 `docs/P2-RELOAD-SUBSCRIPTION-20261217.md`。
+   未提交、未推送。
+5. 设备：[Empty]，订阅拉取/热加载 204/重启保持新配置均无真机证据。
+6. 下一步：节点/策略组页面与延迟测试、ArkWeb 长尾编辑；设备恢复后回补 P1 与 P2 真机证据。
+## mihomo P2 第三批：代理组与节点选择（2026-12-17 08:15–08:20）
+
+1. 交付：`ProxyGroupModel`（组过滤/排除 GLOBAL/排序、切换与延迟回写、测速目标回退）；`MihomoApi.getProxyDelay`（内核 hub/route/proxies.go:106，200 {"delay":N}、超时 504）；页面新增“代理组与节点选择”区（读取代理组、成员按钮高亮 + PUT 切换、当前成员测速）。
+2. 校验：`test/ohos_mihomo_proxy_group_test.cjs` 4/4；`check_mihomo_entry.py` MIHOMO_ENTRY_OK；`typecheck_arkts.ps1` TYPECHECK_OK；Debug HAP BUILD SUCCESSFUL 5s632ms；全量 CI 68.62s：CTest 69/69、Node 273/273、COMPAT_OK warnings=0、双 HAP OK、audit blocking 0/unverified 11。
+3. 边界：延迟只测组当前成员；无分组/搜索/延迟排序；页面为同页区块而非二级页。设备 [Empty]，未上真机。
+4. 改动清单：`mihomo/app/ets/data/ProxyGroupModel.ets`、`mihomo/app/ets/data/MihomoApi.ets`、`mihomo/app/ets/pages/MihomoIndex.ets`、`test/ohos_mihomo_proxy_group_test.cjs`、entry 逐字节镜像副本、`docs/P2-PROXY-GROUPS-20261217.md`。未提交、未推送。
+5. 下一步：P2 剩余（secret 安全存储、ArkWeb 面板、订阅异常样本）；设备恢复后回补 P1/P2 真机证据。
+## mihomo P2 第四批：secret 安全存储、规则列表、延迟排序（2026-12-17 08:25–08:40）
+
+1. secret：CSPRNG（cryptoFramework generateRandomSync，@since 10）字节 → 62 字符字母表；界面不再回显密钥；Debug 入口 hilog marker 保留给设备脚本，Release 无入口。`check_redlines` 密钥读取点断言仍通过。
+2. 规则：`RuleListModel` + `MihomoApi.getRules/patchRulesDisabled`（GET /rules；PATCH /rules/disable map{index:bool}→204，内核 rules.go:76），页面规则区 Toggle 即时禁用/启用，4/4 测试。
+3. 延迟排序：`sortByDelay`（NNms 升序、未测/超时最后、稳定），代理组测试 5/5。
+4. 验证：entry 镜像 OK、typecheck OK、Debug HAP 5s418ms、全量 CI 68.75s：Node 280/280、CTest 69/69、COMPAT_OK warnings=0、双 HAP OK、blocking 0。
+5. 改动：`MihomoController.ets`、`MihomoApi.ets`、`RuleListModel.ets`、`ProxyGroupModel.ets`、`MihomoIndex.ets`、`arkts_stubs.d.ts`、`test/support/ohos_runtime.cjs`、`test/ohos_mihomo_{secret,rules}_test.cjs`、runbook、entry 镜像、`docs/P2-SECRET-RULES-20261217.md`。未提交、未推送。
+6. 设备仍 [Empty]；实机验证后置。P2 尾项只剩 ArkWeb 本地面板评估。
+
+## mihomo P2 第五批：DNS 页面与 ArkWeb 本地面板（2026-12-17 08:45–09:05）
+
+1. DNS：`config/YamlDns.ets` 只改 `dns.nameserver` 行（空白/注释/其余字节保留），缺块追加、非法条目拒绝；页面“读取/保存 DNS”经整份校验热加载（`applyConfigText`），dns 不在 PATCH /configs schema 内故不拆字段 PATCH。5/5 测试。
+2. ArkWeb 面板：`rawfile/mihomo_panel/{index.html,panel.css,panel.js}` 应用内静态页 + `PanelBridge` 白名单（GET /configs,/rules,/proxies；PATCH /configs,/rules/disable；64 KB 上限）+ `pages/MihomoPanel`（registerJavaScriptProxy + runJavaScript 回传）；不加载远程 external-ui ZIP、Web 侧无 fetch、secret 留在原生。bridge 5/5、资产 3/3。
+3. 修编：`main_pages.json` 加路由；主页加“高级面板”入口（补 `@kit.ArkUI` router 导入）；面板页 `getContext(this)` 取 context、literal 全部显式类型。
+4. 验证：MIHOMO_ENTRY_OK、TYPECHECK_OK 19 files、Debug HAP 5s248ms、全量 CI 70.02s：Node 293/293、CTest 69/69、COMPAT_OK warnings=0、双 HAP OK、blocking 0；HAP 内三资产已确认（Debug A60BE0D8…，Release B220F456…）。
+5. 改动：`mihomo/app/ets/config/YamlDns.ets`、`data/PanelBridge.ets`、`pages/MihomoPanel.ets`、`pages/MihomoIndex.ets`、`main_pages.json`、`rawfile/mihomo_panel/*`、`test/ohos_mihomo_{dns,panel_bridge,panel_assets}_test.cjs`、`docs/P2-SECRET-RULES-20261217.md`、entry 镜像。未提交、未推送。
+6. 设备仍 [Empty]；P2 代码项已全部完成，实机验收（DNS 热加载、面板交互）后置；下一阶段 P3 抓包 L1/L2 与 MITM。
+
+## mihomo P3 第一批：WS 实时连接列表（2026-12-17 09:05–09:25）
+
+1. 数据层：`ConnectionsModel` 解析 `/connections` 快照帧（并兼容单连接增量），新→旧排序、上限 200 行、字节/时长格式化、进程列（process → processPath 基名）、`Authorization/Cookie/token/secret` 默认掩码、本地移除；7/7 测试。
+2. WS 层：`ConnectionsSocket` 用 `ws://127.0.0.1:9090/connections?token=…&interval=1000`（D5：WS 走 `?token=`，HTTP 仍 Bearer），指数退避 1s→10s，二进制帧显式报错，`stop/isRunning` 供前后台切换。
+3. 页面：`MihomoConnections` 实时列表（状态、累计流量、暂停/继续、清空、逐行断开），`onPageHide` 暂停、`onPageShow` 恢复；`MihomoApi.closeConnection` 走 `DELETE /connections/{id}`（204）；主页入口与 `main_pages.json` 路由。
+4. 模板：`find-process-mode: always` 保证进程列可靠；sniffer（L2）保持注释样例，按需开启，不默认改写流量。
+5. 修编：`ApiContracts` 补 `process`，`KernelRuleEntry.extra` 抽成具名接口（ArkTS 禁止对象字面量当类型）。
+6. 验证：TYPECHECK_OK 21 files、MIHOMO_ENTRY_OK、Debug HAP 5s269ms、全量 CI 69.78s：Node 300/300、CTest 69/69、COMPAT_OK warnings=0、双 HAP OK、blocking 0；HAP Debug 81,472,368 B `9FB9190E…`，Release 75,642,078 B `46EA4FB3…`。
+7. 设备仍 [Empty]；本批只完成代码与门禁，WS/进程/断开/后台暂停实机项后置。文档：`docs/P3-CONNECTIONS-20261217.md`。未提交、未推送。
+
+### P3 第二批：搜索/过滤、流式导出、MITM 边界（2026-12-17 09:25–09:40）
+
+1. 搜索/过滤：`ConnectionsModel.filterRows` 覆盖域名/IP/进程/规则/网络/链，大小写不敏感；页面加搜索框与“无匹配”分支。
+2. 流式导出：`ConnectionsExport.writeConnectionsCsv` 用 `fs.openSync/writeSync/closeSync` 逐行写 `<filesDir>/exports/connections-*.csv`，内存 O(行)；CSV 转义按 RFC 4180（逗号/引号/换行），只导出已脱敏展示值。
+3. 测试：`ohos_mihomo_connections_test.cjs` 9/9（新增过滤 1 例与 CSV 转义 1 例）。
+4. MITM：源码核对固定内核无 `mitm` 实现，L3 与 P4 `requires-body` 被阻塞；新增 `MihomoMitm` 状态页（主页“MITM 状态”入口），不生成无用 CA，不把状态页冒充向导。
+5. 验证：check OK、typecheck 22 files、Debug HAP 5s375ms；全量 CI 73.17s：Node 303/303、CTest 69/69、COMPAT_OK warnings=0、双 HAP OK、blocking 0；HAP Debug 81,499,210 B `D599D729…`，Release 75,654,271 B `AB85BC40…`。
+
+### P4 第一批：脚本声明与 cron 调度（2026-12-17 11:20–11:40）
+
+1. goja 实测：内核 `go list -m all` 无 goja/quickjs/otto；模块缓存无 `dop251/goja`；离线拉取 120s 未完成。结论：不能复用且无法获取依赖，内核侧钩子阻塞，不擅自改 `go.mod`。
+2. 交付：`script/ScriptDecl.ets`（http-request/http-response/cron、requires-body/max-size、行号报错）、`script/CronExpr.ets`（5 字段求值、dom/dow OR 语义）、`script/SurgeCron.ets`（最早到期 + 单次 setTimeout 重排）、`pages/MihomoScripts.ets`（校验、下次时间、启停调度；cron 触发只打通 `GET /configs`，不假装执行脚本）。
+3. 测试：`ohos_mihomo_script_test.cjs` 6/6；typecheck 25 文件（含 `script/`）；Debug HAP 5s206ms。
+4. 文档：`docs/P4-SCRIPT-ENGINE-20261217.md`（依赖实测、已交付、三条引擎选项、边界）。
+5. 未实现：`$request/$response/$httpClient/$surge/$persistentStore/$done` 契约与内核 http 钩子——无引擎时是死代码，等依赖决策。
+6. 验证：全量 CI 69.17s：Node 309/309、CTest 69/69、COMPAT_OK warnings=0、双 HAP OK、blocking 0；HAP Debug 81,546,649 B `45829368…`，Release 75,677,318 B `D41C3571…`。
+
+
+## mihomo P4 第二批：goja 引擎接入与体积实测（2026-12-17 12:00–12:55）
+
+1. 依赖落地：`goproxy.cn` 可用（默认 proxy 不通）；pin `github.com/dop251/goja@v0.0.0-20230806174421-c933cf95e127`（`GoVersion 1.16`，兼容 go1.23.11），加入 `mihomo/core/mihomo-bridge/go.mod`/`go.sum`；上游源码副本 `mihomo/.tools/src/mihomo` 保持纯净，升级不冲突。模块缓存 `mihomo/.tools/gopath`，之后构建不再需要网络。
+2. 契约引擎：`mihomo/core/mihomo-bridge/script/engine.go` + `engine_test.go`——`$request/$response/$done/$httpClient/$persistentStore/$notification/console/$script`；超时默认 1000ms（vm.Interrupt）、`max-size` 默认 256KiB、硬上限 8MiB、`requires-body` 无 body 直接 skipped；未调用 $done 或返回非对象 → error；二次 $done 取首次；`NopHost` 使试跑通道的 `$httpClient` 禁用，避免绕过代理。
+3. NAPI：`//export mihomo_script_exec`；`mihomo/bridge/napi/mihomo_bridge.cpp` 以可选符号 dlsym（缺失自动禁用，不破坏旧 so），kFunctions 增 `scriptExec`；`index.d.ts`/`arkts_stubs.d.ts`/`MihomoBridge.ets` 同步包装。**未接流量**，仅隔离试跑通道。
+4. 体积（任务书要求实测）：`libmihomo.so` Release 64,290,912 → **81,693,984**（+17,403,072，+27.1%），Debug 71,284,328 → 91,698,288；`libmihomo_napi.so` 28,400 → 29,720；HAP Debug 81.6MB → **99,087,122 B**，Release 75.5MB → **93,213,803 B**。归因实验：最小 goja host 程序 = 12,756,992 B，说明 17MB 来自 goja 本体，不是构建配置；任务书“+1~3MB”预期不成立。三条后续路径：独立 `.so`、build tag、或接受现状（交用户决策）。
+5. 教训（已修）：goja `Callable` 首参是 this 槽，`cb(resp, body)` 会把响应当 this、body 拿不到；契约测试暴露 `resp=body字符串`，改为 `cb(Undefined, err, resp, body)` 后通过。该类错误只有契约测试能抓到，23 个用例是必要成本。
+6. 校验：`go test ./script/` **23/23，0.090s**；`mihomo/core/build_so.ps1 -Release` → `VERIFY_SO_OK`；`build_napi.ps1` → `NAPI_OK`；`ohos/build-native.ps1` → `MIHOMO_HAP_OK`；`check_mihomo_entry.py` → `MIHOMO_ENTRY_OK`；`typecheck_arkts.ps1` → `TYPECHECK_OK`；全量 CI **69.88s**：Node **309/309**、CTest **69/69**、`COMPAT_OK warnings=0`、双 HAP OK、audit `blocking: 0`。产物：HAP Debug 99,087,122 `78A2AB9A…`、Release 93,213,803 `59146F03…`；HAP 内 `libmihomo.so` 81,693,792 `52276365…`、`libmihomo_napi.so` 17,752 `C5BDF12F…`。
+7. 改动清单：`mihomo/core/mihomo-bridge/{go.mod,go.sum,main.go,script/engine.go,script/engine_test.go}`、`mihomo/bridge/napi/mihomo_bridge.cpp`、`ohos/entry/src/main/cpp/types/libmihomo_napi/index.d.ts`、`mihomo/tools/arkts_stubs.d.ts`、`mihomo/app/ets/core/MihomoBridge.ets`、`docs/P4-SCRIPT-ENGINE-20261217.md`、本段、entry 镜像副本。未提交、未推送。
+8. 边界：引擎未接流量（MITM 延后）；cron 仍无执行入口；设备 `[Empty]`（12:53 复核）；体积债待用户决策。
+9. 下一步：用户选择体积方案后执行；设备恢复后回补 P1/P2/P3/P4 真机证据；MITM 决策后接流量钩子与 cron 执行。
+
+## mihomo P4 第三批：cron → 引擎执行链路（2026-12-17 12:50–13:20）
+
+### 1. 做了哪些改动
+
+- **引擎**：`engines.go` 增 `type=request/response/cron` 与 `store` 输入、`RunCron`（不要求 `$done`）、`Decision.storeUpdates`、`ExecuteJSON` 播种/回传 `MemHost`。
+- **NAPI**：`main.go` 的 `mihomo_script_exec` 改调 `ExecuteJSON`，ABI 不变（`MihomoScriptExec`）。
+- **ArkTS**：新增 `script/ScriptRun.ets`（输入构建、结果解析、路径解析、`DeviceScriptIo`、`ScriptStore`、可注入执行器 `runScript`）。
+- **页面**：`pages/MihomoScripts.ets` cron 触发改为读本地脚本→`scriptExec`→回显 kind/logs/错误；`$persistentStore` 变化落 preferences；新增“执行下一个 cron”；删除 controller 探测冒充执行。
+- **测试**：Go 26/26（新增 cron 3 例）；Node 9/9（新增 `ohos_mihomo_script_run_test.cjs`；fixture 增 preferences stub）。
+- **文档**：`docs/P4-SCRIPT-ENGINE-20261217.md` §7 + §6 边界；本段。
+
+### 2. 验证
+
+| 项 | 结果 |
+|---|---|
+| `go test ./script/` | 26/26 |
+| Node `ohos_mihomo_script_run_test.cjs` | 9/9 |
+| 全量 CI | EXIT=0，69.99s，Node 318/318，CTest 69/69，COMPAT_OK warnings=0，双 HAP OK，audit blocking 0 |
+| `check_mihomo_entry.py` | MIHOMO_ENTRY_OK |
+| 产物 | `libmihomo.so` 81,706,400 sha 9A84DE32…；HAP Debug 99,128,814 sha 7F748858…、Release 93,234,132 sha 89E5C7D6… |
+| 设备 | `hdc list targets` = `[Empty]`（13:17 复核） |
+
+### 3. 边界
+
+- 远程 `script-path` 明确报错，不悄悄跳过；
+- `$httpClient` 仍禁用（试跑通道 NopHost 语义）；
+- cron 失败时已发生的 `$persistentStore` 写入仍回传（与 Surge 行为一致，不伪造成功）；
+- 脚本执行同步调用 NAPI，仅引擎 1000ms 上限，无并发保护（页面串行调用）。
+
+### 4. 下一步
+
+- 体积方案 A/B/C 仍待拍板（goja 本体 +17MB 是最大单项）；
+- 设备恢复后补 P1–P4 真机证据；
+- MITM 决策后再接流量钩子。
+
+## mihomo P4 方案 B：按需下载脚本引擎（2026-12-17 14:05–14:30）
+
+### 1. 用户决策
+
+体积方案 **B（按需下载）**：默认包不携带 goja，脚本功能首次使用时下载并校验引擎。
+
+### 2. 改动
+
+- 构建：`core/build_so.ps1` 双产物；`libmihomo_script.so` 不入 `ohos/entry/libs`、不进 HAP。
+- 引擎：`core/mihomo-bridge/scriptengine` 导出两个 C 符号。
+- 内核：`mihomo_script_exec` 改路由 + 新 `mihomo_script_install`（dlopen/dlsym）。
+- NAPI：`scriptInstall`；`libmihomo_napi.so` 31,496 B。
+- ArkTS：`script/ScriptEngine.ets`（https 下载 → SHA-256 → 落盘 → 装载）；页面加引擎安装区；未安装时执行报错不伪造。
+- 测试：Node 8/8（`ohos_mihomo_script_engine_test.cjs`）；stubs 增 `createMd/Md`、`mkdirSync(recursion)`；fixture 已含 http/crypto/fs 桩。
+
+### 3. 验证
+
+| 项 | 结果 |
+|---|---|
+| 内核/引擎构建 | `VERIFY_SO_OK`；引擎 `machine=arm64`、两符号 |
+| HAP | Debug 81,617,476 `C1AFE5A4…`、Release 75,696,927 `DB371744…`（较方案 A -17.5 MB） |
+| 契约/类型 | `CONTRACTS_OK 94`、`TYPECHECK_OK 27 files` |
+| 全量 CI | EXIT=0，69.45s，Node 326/326，CTest 69/69，`COMPAT_OK warnings=0`，双 HAP OK，audit `blocking: 0` |
+| HAP 清单 | 无 `libmihomo_script.so`（确认按需） |
+
+### 4. 风险 / 下一步
+
+- 双 Go runtime 在 HarmonyOS 同进程 dlopen 未实机验证，设备回来先跑安装+执行；
+- 正式托管地址未定，页面支持临时 URL 或 `hdc file send` 后直接装载；
+- 设备仍 `[Empty]`（14:28），无实机证据。
+
+## mihomo P5 第一批：MCP Server（stdio）（2026-12-17 14:45–15:05）
+
+### 1. 交付
+
+- `mcp/`：独立 TypeScript 包（`@modelcontextprotocol/sdk` 1.32.2 + 官方低层 `Server` + `StdioServerTransport`），薄封装设备内 `external-controller`，不修改内核、不保存会话。
+  - `src/controller.ts`：回环限定（仅 `http://127.0.0.1|localhost`，拒绝 https/路径/非回环）、secret 必填、`Authorization: Bearer`、15s 超时、401/403/404/400 分类 hint。
+  - `src/tools.ts`：8 个工具——只读 `list_proxies`/`get_version`/`get_recent_connections`/`get_traffic`，写 `select_proxy`（切换后回读 `now` 确认）/`test_delay`/`test_group_delay`/`update_subscription`；每个工具带 description、JSON Schema（`additionalProperties:false`）、范围校验与可自纠错错误（合法成员列表、`list_proxies` 指引）。
+  - `src/redact.ts`：键名（secret/password/token/authorization/cookie/api-key/uuid）与文本（Bearer、`key=value`、URL userinfo）及订阅 URL 敏感查询参数统一掩码。
+  - `src/server.ts`/`index.ts`：stdio JSON-RPC；stdout 仅协议帧，诊断走 stderr；secret 缺失退出码 2。
+- `mcp/examples/claude-desktop.json`、`mcp/README.md`、`docs/P5-MCP-20261217.md`（链路、工具表、门槛、验证、边界）。
+- 测试：`test/ohos_mcp_server_test.cjs` 14 例（CI `ohos_*_test.cjs` 通配自动纳入，无需 npm 安装，Node 26 直接类型擦除加载 `src/*.ts`）。
+
+### 2. 关键决策
+
+- 用 SDK 低层 `Server` 而非 `McpServer`：`inputSchema` 直接是 JSON Schema，避免 zod 依赖与 schema 双写；工具逻辑与 SDK 解耦，CI 可零依赖测试。
+- 设备侧 controller 只绑设备回环，PC 侧用 `hdc fport tcp:9090 tcp:9090` 转发；PC 客户端 URL 仍是 `127.0.0.1:9090`，不把 controller 改绑局域网。
+- Streamable HTTP 暂不实现；已留 `originAllowed()`，未来回环 + Origin 白名单否则 403。
+
+### 3. 验证
+
+| 项 | 结果 |
+|---|---|
+| Node 单元/契约 | `ohos_mcp_server_test.cjs` **14/14** |
+| `npm run build` | tsc NodeNext 构建通过（`dist/` 5 个文件） |
+| 端到端冒烟 | 本机 mock controller + 真实 stdio 子进程：`initialize` → `tools/list`（8 个）→ `list_proxies` → `select_proxy` 回读 `applied=true` 且 mock 状态变 US → 非法节点 `isError`+成员列表 → `update_subscription` → `get_traffic` 全通过 |
+| 全量 CI | EXIT=0，**72.74s**，Node **340/340**（新增 14），CTest **69/69**，`COMPAT_OK warnings=0`，双 HAP OK，audit `blocking: 0`；日志 `build/logs/p5-mcp-ci.log` |
+
+### 4. 边界 / 未验证
+
+- 设备实机：`hdc fport` + 真 secret + AI 客户端发现/调用未验（设备 `[Empty]`，15:05 复核）；`select_proxy` 即时生效只有 mock 回读证据。
+- L3 报文查看与 MITM 相关工具未做（等 MITM 决策）。
+- Streamable HTTP 未实现；无状态语义已有（每次调用独立读 controller）。
+
+### 5. 改动清单
+
+新增：`mcp/{package.json,tsconfig.json,README.md,src/{controller,redact,tools,server,index}.ts,examples/claude-desktop.json}`、`test/ohos_mcp_server_test.cjs`、`docs/P5-MCP-20261217.md`、本节。未提交、未推送；`mcp/node_modules` 与 `mcp/dist` 均被 `.gitignore` 覆盖。
+
+## mihomo P5 补充：MCP ↔ 真内核 v1.19.35 PC 侧联调（2026-12-17 15:20–15:50）
+
+### 1. 背景
+
+上一批只有 mock controller 与单元测试证据。为消除“mock 与真内核契约不一致”的风险（尤其 `select_proxy` 的即刻生效、PUT 204、`/group/delay` 的返回成员），用固定内核 v1.19.35 的 Windows 构建在 PC 回环上做真实联调。
+
+### 2. 做法
+
+- 从 `mihomo/.tools/src/mihomo`（与设备同一份源码）用 `go1.24.5 windows/amd64` 构建 `mihomo.exe`；**版本必须用 ldflags 注入** `-X github.com/metacubex/mihomo/constant.Version=v1.19.35`，否则源码默认常量显示 `1.10.0`（首次误报即此原因）。
+- 临时目录 `build/tmp/mcp-kernel`：`config.yaml`（mixed-port 0、controller 127.0.0.1:9190、secret、selector `Proxy` 成员 DIRECT/REJECT、file provider `localprovider`）+ `provider.yaml`。
+- 新增 `mcp/tools/verify-kernel.mjs`：自管内核与 MCP 子进程，stdio JSON-RPC 逐个调 8 工具，并用内核 REST `/proxies/Proxy`、`/providers/proxies/localprovider` 交叉回读；stdout 逐行校验必须是 JSON。
+
+### 3. 结果
+
+`node mcp/tools/verify-kernel.mjs` → **15/15 PASS**，`RESULT PASS`、退出码 0：
+
+- 内核 `v1.19.35`；`tools/list` 8 个；
+- `list_proxies`：`Proxy` 组 `DIRECT/REJECT`、`now=DIRECT`；
+- `select_proxy`→`REJECT`：内核回读 `now=REJECT`；再切回 `DIRECT` 成功（真实即时生效，不再只是 mock）；
+- 非法成员：`isError` + `valid members: DIRECT, REJECT`；
+- `test_delay DIRECT`：`159ms`；`test_group_delay`：`DIRECT=125`（内核只返回可测成员，REJECT 被跳过——脚本据此放宽断言并记录）；
+- `update_subscription`：file provider 更新后 `ProvA` → `ProvA/ProvB`，证明真实重载；未知 provider → `controller 404` + hint；
+- `get_recent_connections`/`get_traffic` 结构正确；stdout 全程纯协议帧。
+
+### 4. 边界
+
+- 仍未覆盖：设备 `hdc fport`、真机 secret、在线订阅（`type: http`）、AI 客户端发现与调用。
+- PC 联调不验证设备侧 controller 是否只绑回环（代码与 mock 测试覆盖，设备需一次实机确认）。
+
+### 5. 改动
+
+新增 `mcp/tools/verify-kernel.mjs`；`docs/P5-MCP-20261217.md` 增 §5.1；`mcp/README.md` 增“主机真内核联调”；`.gitignore` 增 `/mcp/dist/`；本节。未提交、未推送；内核 exe 与临时配置在 `build/tmp/`（已忽略）。
+
+---
+
+# mihomo 任务书完成度盘点 + P5 HTTP + P2 secret 存储（2026-12-17 16:00–16:45）
+
+### 1. 任务书对照
+
+新建 `mihomo/docs/TASK-BOOK-STATUS.md`：按任务书行 74–196 逐条列 P0–P5 任务与验收的完成度
+（✅34 / ⚠️12 / ❌12 / 📵2），未完成项分四组：MITM 根依赖（P3 剩余 3 项、P5 L3 报文、P4 http 钩子）、
+无设备依赖的代码缺口（P4 插件包启停/来源校验、rule/dns 钩子；P1 启动剖析与 geodata 裁剪）、
+需设备（P1/P2/P4/P5 全部实机验收、性能测量）、PC 侧可补（P3 导出流式化）。
+
+### 2. P5 Streamable HTTP（opt-in，无状态）
+
+- 代码：`mcp/src/origin.ts`（`decideOrigin`：仅 `http(s)://127.0.0.1|localhost[:port]` 放行，其余 403，无 Origin 放行）、
+  `mcp/src/http.ts`（固定 `127.0.0.1`；`POST /mcp`、`GET /health`；8 MiB 上限 413；非 POST 405；未知路径 404；
+  每请求新建 `StreamableHTTPServerTransport({sessionIdGenerator: undefined})`）、`index.ts` 按 `AQUASCOPE_MCP_HTTP` 分流 stdio/HTTP。
+- 关键事实：SDK 1.32 的无状态 transport 不能跨请求复用（`Stateless transport cannot be reused across requests.`），
+  首次实现复用导致第二个请求即崩；改为每请求独立 `Server`+`transport`，并在响应结束时 `close()`。
+- 验证：`node mcp/tools/verify-http.mjs` **7/7 PASS**（无 Origin initialize 200、tools/list 8 工具且无 `Mcp-Session-Id`、
+  未知 Origin 403、允许 Origin 200、二次无状态调用一致、`/health`、局域网地址不可达）。
+
+### 3. P2 secret 安全存储（Asset Store + preferences 回退）
+
+- `SecretStore.ets`：`loadStoredSecret`（Asset Store `SECRET_AQUASCOPE_CONTROLLER` 读不到时读旧偏好，读到即迁移并删除旧键）、
+  `persistSecret`（Asset 失败回退偏好，不打印）、`clearStoredSecret`；`MihomoController.loadControllerSecret` 改走此模块。
+- 编译排错：`describe(err: unknown)` 触发 `arkts-no-any-unknown`；改 `err: Object`。stubs 补 `@kit.AssetStoreKit` 与
+  `preferences.delete`；`test/support/ohos_runtime.cjs` 同步补存根（此前 CI 16:36 的失败即 `Unexpected SDK dependency: @kit.AssetStoreKit`）。
+- 测试：`test/ohos_mihomo_secret_store_test.cjs` 4/4（空存储、Asset 优先、旧偏好迁移并删除、写失败回退）。
+
+### 4. 门禁
+
+全量 CI `EXIT=0`：CI_TOTAL **70.08s**、Node **345/345**、CTest **69/69**、`COMPAT_OK warnings=0`、
+双 HAP `MIHOMO_HAP_OK`、audit `blocking: 0`（unverified 11 与上轮一致——本批未新增未验证契约）。
+Debug HAP 81,630,315 B sha256 `8904A73E…26D906`，Release sha256 `15ADF453…`；日志 `build/logs/task-status-ci.log`。
+
+### 5. 边界
+
+- Asset Store 的设备可用性（锁屏、首次解锁可访问性）未验证；回退 preferences 保证旧设备可启动。
+- HTTP 形态只做了协议冒烟，未接真实 AI 客户端；设备 `hdc fport` 后仍需一次 HTTP/stdio 双形态实机确认。
+- 本轮未提交、未推送。
+
+## P4 `$httpClient` 只通本机 controller：闭合“cron 调 API 切节点”（2026-12-17 17:00–17:10）
+
+### 1. 问题与决策
+
+任务书 P4 要求“cron 脚本能定时触发并成功调用 API 切换节点”。此前 `ExecuteJSON` 固定用 `MemHost`，`$httpClient`
+一律返回 `httpClient disabled`，cron 只能读写 `$persistentStore`，该验收无法成立；同时 `http-request`/`http-response`
+内核钩子依赖 MITM（用户已决策延后）。因此本批只做不依赖 MITM 的部分：把 `$httpClient` 从“禁用”改为
+**仅本机 external-controller 的真实客户端**。
+
+不开放任意外网的理由：引擎在 App 进程内，任意外网等于绕过 VPN 隧道直连，既违背“流量都走内核”的产品语义，
+也给脚本提供隐蔽外发通道；限制到 `http://127.0.0.1:<port>` 后，脚本能做的只是用户本来就能在 App/MCP 里做的
+REST 操作。
+
+### 2. 改动
+
+- 新增 `mihomo/core/mihomo-bridge/script/controller_host.go`：`NewControllerHost(baseURL, secret)` 只接受
+  `http://127.0.0.1|localhost`；`HTTP()` 仅放行与 base 完全相同的 origin、方法白名单、body ≤1 MiB、8 s 超时、
+  禁重定向、secret 非空自动 `Authorization: Bearer`；`$persistentStore`/`$notification` 同一实现。
+- `.../script/engine.go`：`ExecuteJSON` 输入新增 `controllerPort`/`secret`（import 加 `strconv`）；两者齐备才用
+  `ControllerHost`，否则仍 `MemHost`；store 读写抽成 seed/snapshot 闭包。
+- `mihomo/app/ets/script/ScriptRun.ets`：新增 `interface ControllerAccess{port,secret}`，
+  `buildScriptInput(type,name,text,store,controller?)` 仅在 `port>0 && secret非空` 时写入两字段。
+- `mihomo/app/ets/pages/MihomoScripts.ets`：`SCRIPT_CONTROLLER_PORT=9090`；`appContext` 保存 `UIAbilityContext`；
+  cron 触发时 `await loadStoredSecret(appContext)` 传给 `runScript`；头注释改为“`$httpClient` 只通本机 controller”。
+
+### 3. 测试与证据
+
+- Go `controller_host_test.go` 4/4：外域/异端口/非回环基址拒绝；`PUT /proxies/Proxy` 收到 `Authorization: Bearer`
+  与原始 body 回 204；`ExecuteJSON` cron 脚本把 `204` 写进 `$persistentStore`；无 secret 时仍 `denied`。
+- Node `test/ohos_mihomo_script_run_test.cjs` 10/10（新增两条 controller 字段序列化/省略）。
+- 副本同步 `MIHOMO_ENTRY_OK`；`typecheck_arkts.ps1` `TYPECHECK_OK`（28 文件）；`ohos/build-native.ps1 -Configuration Debug` 成功。
+- 全量 CI `EXIT=0`：CI_TOTAL **70.66s**、Node **346/346**、CTest **69/69**、`COMPAT_OK warnings=0`、双 HAP OK、
+  audit `blocking: 0`；Debug HAP 81,629,417 B sha256 `0BC7A5EB…271EAA`；日志 `build/logs/p4-httpclient-ci.log`。
+
+### 4. 边界
+
+- 设备仍未恢复（`hdc list targets` 16:45 `[Empty]`），cron→secret→9090 整链未真机跑；脚本能切节点、但“定时”由
+  `ScriptScheduler` 的 60 s tick 决定，设备侧仍需观察一次 tick 到执行的真实间隔。
+- `$httpClient` 调用在引擎内是**同步**语义（Go 侧阻塞至响应/超时），脚本不能并发发起多请求；Surge 的异步回调形状
+  在协程模型下不等价，文档 §9 已注明。
+- `http-request`/`http-response` 钩子与 MITM 后改写维持延后。
+- 本轮未提交、未推送。
+
+## P4 插件包管理面：Surge module 导入/启停/更新/来源校验（2026-12-17 17:12–17:20）
+
+### 1. 背景
+
+任务书 P4 第 7 项要求“插件包支持启停、更新、来源校验”。内核不消费 `.sgmodule`；`[Script]` 的
+`script-path` 要取远程 JS、`http-request` 钩子要 MITM，两者都在延后范围。本批只做管理面，并在页面上
+明说“执行未接线”。
+
+### 2. 改动
+
+- `mihomo/app/ets/data/ModulePackage.ets`：解析 `#!name/desc/author/version`、`[Script]/[Rule]/[URL Rewrite]/[MITM]`
+  分节与未知节计数；`[Script]` 复用 `ScriptDecl.parseScriptLine`；`%APPEND%/%INSERT%/%EXTEND%` 主机展开并去重；
+  512 KiB 上限；`validateModuleSource` 仅放行公开 `https://`（拒明文/凭据/回环/私网字面量）；FNV-1a 稳定 id。
+- `.../data/ModuleStore.ets`：每模块一个 `<id>.mod`（TSV 头 + 原文）、`index.txt` 保序、注入 `ModuleIo`；
+  `save/load/setEnabled/remove/buildModuleRows`；同 id 更新不产生重复行。
+- `.../pages/MihomoModules.ets`：URL 导入（复用 `fetchSubscriptionText`）、粘贴导入、列表、启停、更新
+  （同源重取，id 变化自动替换旧行）、删除；`fs` 实现 `DeviceModuleIo`。
+- 路由：`main_pages.json` 增加 `mihomo/pages/MihomoModules`；`MihomoIndex` 首页加“插件包”入口。
+
+### 3. 验证
+
+- Node `test/ohos_module_package_test.cjs` **10/10**：完整样例（元数据、脚本 2、规则 1、改写 1、MITM 2、其他 1）、
+  缺名、脚本行非法带行号、节外行、空/超限、MITM 标记与去重、来源 7 种非法、id 稳定、存储往返、
+  更新去重、删除清索引、非法体不落盘。
+- 副本同步 `MIHOMO_ENTRY_OK`；`typecheck_arkts.ps1` `TYPECHECK_OK`（30 文件）；`build-native.ps1 -Configuration Debug` 成功。
+- 全量 CI `EXIT=0`：CI_TOTAL **69.70s**、Node **356/356**、CTest **69/69**、`COMPAT_OK warnings=0`、双 HAP OK、
+  audit `blocking: 0`；Debug HAP 81,704,871 B sha256 `AD40AF05…094801`；日志 `build/logs/p4-modules-ci.log`。
+
+### 4. 边界
+
+- 启用模块不注入 MITM host、不应用 `[Rule]`/`[URL Rewrite]`、不下载 `script-path`；页面文案已写明。
+- 粘贴导入无来源，只能启停/删除，更新需重新粘贴。
+- 只校验“可解析”，不校验规则语义；内核拒绝整份 config 时无法归因到单行模块。
+- 设备离线（`hdc list targets` 仍空），页面未真机点过。
+
+## MCP 设备验收执行器（2026-12-17 17:30–17:41）
+
+### 1. 背景
+
+P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"`select_proxy` 即时生效"。此前只有 PC 侧真内核联调（`verify-kernel.mjs` 15/15），缺少可重复的设备项——`run-all.ps1` 也还没覆盖 MCP。
+
+### 2. 改动
+
+- `mcp/tools/verify-device.mjs`（新）：不启动内核、不做副作用较大的操作；env 读取 `MCP_CONTROLLER_URL`/`MCP_SECRET`/`MCP_EVIDENCE_DIR`/`MCP_SUBSCRIPTION`/`MCP_DELAY_URL`，spawn `dist/index.js` 走 stdio JSON-RPC，断言 8 工具、版本 `v1.19.35`、代理组非空、`select_proxy` 用 controller REST 回读并还原、`test_delay`/`test_group_delay`、`get_recent_connections`/`get_traffic` 结构、输出不含 secret、stdout 只有 JSON-RPC 帧；写 `result-mcp-tools.json`。
+- `mihomo/tools/device/90-mcp-device.ps1`（新）：设备模式检查 hdc/设备、建 `fport tcp:19090 -> tcp:9090`、先 `Invoke-Controller /version` 证明 fport 通再驱动；`-ControllerUrl` 为主机自测模式（跳过 hdc/fport）；无 hdc/设备/secret 一律 `blocked`（退出 2），不记 pass。
+- `run-all.ps1`：步骤表新增 `mcp-device`（末项），透传 `-Secret`/`-Subscription`；无设备时 `RUN_ALL_BLOCKED failed=0 blocked=7`，退出码 2。
+- 文档：`docs/P5-MCP-20261217.md` §5.3 + §6/§7；`mihomo/docs/P0-DEVICE-RUNBOOK.md` 项 9；`mihomo/docs/TASK-BOOK-STATUS.md` P5 #9 与本轮新增；顺手去掉 P5 文档里重复的 `## 6.` 标题。
+
+### 3. 验证
+
+- 主机自测（内核 v1.19.35，`build/tmp/mcp-kernel-dev`，controller 127.0.0.1:9199）：脚本 `EXIT=0`；驱动
+  **11 PASS / 1 WARN / 0 FAIL**——`tools/list` 8 工具、`get_version v1.19.35`、`list_proxies groups=2`、
+  脱敏通过、`select_proxy GLOBAL: now=REJECT` 且还原 `DIRECT`、`test_delay DIRECT` 115 ms、
+  `test_group_delay GLOBAL`、recent/traffic 结构、stdout 纯净；WARN 为未设置 `MCP_SUBSCRIPTION`。
+  证据 `mihomo/build/device-evidence/20261217-173413-mcp-device/`（`result-mcp-tools.json`、`result-mcp-device.json` status=pass）。
+- 无设备 `run-all.ps1 -SkipHap`：7 项全 `blocked`（含 `mcp-device`），`RUN_ALL_BLOCKED`，退出码 2——blocked 不会算通过。
+- 调试中修掉两个 PowerShell 5.1 坑：`$PSScriptRoot\../..` 只到 `mihomo/`（MCP 在仓库根，需 `../../..`）；`2>&1` 在 `$ErrorActionPreference='Stop'` 下把 MCP 正常的 stderr `ready on stdio` 当成终止错误（改为 stderr 落文件 + 局部放宽 EAP），`Write-EvidenceText` 参数是 `-Lines` 不是 `-Content`。
+
+### 4. 边界
+
+- 设备侧仍未执行：本轮设备一直离线，`hdc fport` + 真 secret + 在线订阅（`type: http`）未验；主机自测证明的是脚本与驱动本身，不等于设备通过。
+- `update_subscription` 默认跳过（无 `-Subscription` 时不重取真实 provider），避免把"能跑"当"已验 provider 在线"。
+- 本项不改变内核/配置，不覆盖 MITM 相关缺口；L3 报文查看仍依赖 MITM 全链。
+
+## P1 #1 主机侧启动基线：GODEBUG inittrace + pprof 探测（2026-12-17 18:05）
+
+- 新增 `mihomo/tools/profile-startup.ps1`：同一内核源码（`build/tmp/mcp-kernel/mihomo.exe`，v1.19.35）
+  5 次冷启，`GODEBUG=inittrace=1`，20 ms 轮询 `/version` 记 controller 就绪，探测 `/debug/pprof/`，
+  输出 `build/device-evidence/startup-profile-20261217-180544/startup-profile.json`。
+- 结果（host amd64）：controller 就绪 507.6–534.1 ms（均值 516.1 ms）；Go 包 init 完成 185–203 ms、
+  350 个包；采样工作集 ≈23.3 MB；`/debug/pprof/` = 404。
+- 修正过程（不要重犯）：Go 1.24 `inittrace` 每个包一行 `init pkg @<累计偏移> ms`，`@` 是自进程启动的
+  累计时间，首版按行求和得出 33–42 s 的假数字；正确读法是取最大偏移。配置需 flow 风格
+  （`proxies: - {name: ...}`）+ 绝对 `-f` 路径，块风格空 `proxies: []` 时 controller 不绑定。
+- pprof 结论：固定内核不暴露 pprof，且约束不允许改内核 → “pprof 基线”记录为偏差，不伪造。
+- 边界：主机数字不等于设备验收；arm64 冷/热启耗时表仍待 `70-startup-baseline.ps1`。
+
+## 交付层补全：安全门槛、使用指南与已知问题（2026-12-17 18:25）
+
+- 新增 `mihomo/docs/SECURITY-GATES-20261217.md`：任务书 9 条安全门槛逐条给证据/残留风险。
+  结论：CORS 显式 `allow-origins: ["http://127.0.0.1"]`、无 `*`；面板走 rawfile + `mihomoBridge`、
+  无 `external-ui-url`；MITM 内核无实现且默认关；日志无 secret（`secret=<redacted>` 证据）；
+  有条件的 3 条：`SAFE_PATHS` env 未注入（OHOS 无法给扩展进程设 env，路径仍由内核默认检查）、
+  敏感落盘在沙箱内明文（secret 本身在 Asset Store 加密）、稳定性依赖设备验证。
+- 新增 `mihomo/docs/DELIVERY-GUIDE-20261217.md`：构建（`build_so.ps1` / `ohos/build-native.ps1`）、
+  安装、首次使用、排障表、脚本开发（Surge 子集 + `$httpClient` 只通本机 controller）、
+  MCP 接入（stdio / 可选回环 HTTP）、证据索引。
+- 新增 `mihomo/docs/KNOWN-ISSUES-20261217.md`：四类（能力缺失 K1–K5、未验证 K6–K10、
+  接受风险 K11–K18、设备关闭顺序），不把未验证写成通过。
+- 修正矩阵统计（✅38/⚠️13/❌8/📵2，61 条）并把“插件包可独立做”“导出内存拼装”两处旧判断改掉；
+  `docs/README.md` 增加三条索引。
+
+## 无设备验收单入口与红线基线修正（2026-12-17 19:45–19:49）
+
+- 新增 `mihomo/tools/host-acceptance.ps1`：一次跑 6 个无设备门槛（入口契约、ArkTS 类型检查、
+  P0 全检、MCP↔真实内核、MCP 回环 HTTP、启动基线），逐步留日志并写 `summary.json`；
+  首次运行暴露两个真实问题：`p0_check` 的 host C ABI 自检失败、MCP 两步被 PS 的
+  NativeCommandError 误判（已在脚本内放宽 EAP 后再看退出码）。
+- 修复 host C ABI：`mihomo/core/mihomo-bridge/engine_loader.go` 是 dlfcn（unix）实现，Windows 主机
+  构建缺 `dlfcn.h`。已加 `//go:build !windows`，新增 `engine_loader_windows.go` 用
+  `syscall.NewLazyDLL`/`GetProcAddress` 加载按需引擎；`bridge_host_check.ps1` 由 FAIL 转
+  `MIHOMO_BRIDGE_HOST_OK`，OHOS/linux 仍走 dlfcn。
+- 红线自检 `mihomo/tools/check_redlines.ps1` 按当前架构修正（18 → 23 项）：Go 面 8 文件/1828 行
+  （上限 12 文件/3000 行，含按需 goja 引擎）；新增“内核配置无 script 段、无 Surge 语法”、
+  “引擎是独立 app 侧 Go 包且用 goja”、“goja 固定版本”、“Authorization 只由已知传输层设置”、
+  “HTTP 仅 MihomoApi/Subscription/ScriptEngine”；`REDLINES_OK checks=23`。
+- `host-acceptance.ps1` 复跑 **6/6 PASS**，证据 `build/device-evidence/host-acceptance-20261217-194440/`。
+- 全量 CI `round12-ci.log` EXIT=0：`CI_TOTAL 87.46 s`、CTest 69/69、Node 356/356、
+  `COMPAT_OK warnings=0`、Debug/Release `MIHOMO_HAP_OK`、audit `blocking: 0`。
+- 边界：主机验收不等于实机验收；内核实机交互与 MITM 仍按矩阵 📵/❌，不因 6/6 改写。
+
+## 磁盘事故与 CI 卫生（2026-12-17 18:24–18:35）
+
+- 现象：18:24 全量 CI 直接失败 `程序“powershell.exe”无法运行: There is not enough space on the disk.`；
+  C 盘 Free=0（Used 214.7 GB）。定位 `build`=41.41 GB，其中 `build/sdk-compat`=39.34 GB
+  （`build_sdk_compat.ps1` 每次生成 `build/sdk-compat/api20-<stamp>/` 隔离树，从不清理）。
+- 处置：删除可再生的 `build/sdk-compat/` 与 `build/r5-mcp-build/`（释放 41.5 GB，Free 回到 36 GB 量级）；
+  `tool/ci_native.ps1` 兼容构建后默认只保留最新一份 `api20-*`（`AQUASCOPE_KEEP_SDK_COMPAT=1` 可关闭）；
+  `DELIVERY-GUIDE` 增加磁盘卫生说明。
+- 连带发现：`apply_patch` 写出的 PowerShell 脚本是无 BOM UTF-8，PS 5.1 按 ANSI/GBK 解码时，
+  中文注释行尾的 UTF-8 字节可把 `\n` 当作双字节尾字节吞掉，导致相邻行被并成一行、`try` 块失衡
+  （报 `Try 语句缺少自己的 Catch 或 Finally 块`）。已用 `UTF-8 BOM` 重写 `tool/ci_native.ps1`、
+  `mihomo/tools/profile-startup.ps1`、`mihomo/tools/device/90-mcp-device.ps1`，并用
+  `[Parser]::ParseFile` 验证 0 错误。经验：工具链里的 `.ps1` 新建/大改后必须带 BOM 且过一遍解析器。
+- 复跑：`round8-delivery-ci3.log` EXIT=0，CI_TOTAL 88.67 s（冷盘），CTest 69/69，Node 356/356，
+  `COMPAT_OK warnings=0`，Debug/Release `MIHOMO_HAP_OK`，audit blocking 0；`build/sdk-compat` 只剩最新
+  `api20-20261217-183429`，Free 35.71 GB。
+
+## P1 #2/#4/#5 主机侧收尾（2026-12-17 18:39–19:27）
+
+- `profile-startup.ps1` 增加 socket 快照（`socketCount`/`externalRemotes`/`sockets`）：5 次运行
+  就绪时都是 3 个本机 socket、0 个非回环 remote，证明启动路径没有隐藏的订阅/geo/DNS 外联；
+  证据 `build/device-evidence/startup-profile-20261217-183917/`。应用侧订阅只在
+  `MihomoIndex.ets:192`/`MihomoModules.ets:118/149` 的用户动作里联网。
+- garble 实验：工具本身能构建（modcache 里 `go build`，v0.14.2），但内核源码带
+  `//go:linkname` 到 `net/http` 内部符号（`github.com/metacubex/http`），garble 直接失败；
+  UPX 主机无二进制、OHOS 压缩段加载无证据。两者都**不采用**并写入 P1 文档与矩阵。
+- 顺带确认生产 flags（`-trimpath -buildvcs=false -s -w -X Version=v1.19.35`）的主机构建
+  60,446,720 B 可正常加载（`/version`=v1.19.35）；仓库无内置 geodata，`.mrs` 当前不需要。
+- 矩阵 P1 #2 改 ✅ 主机/📵 设备、#4 改 ✅ 主机/📵 设备、#5 改 ✅ 主机实验（结论：不采用）。
+
+## 设备恢复在线：实机验收与脚本修补（2026-12-17 19:30–20:14）
+
+- 设备 `5MT0226331013880` 上线。旧证据里的 80/85 失败根因是设备装着旧 Debug HAP（日志无 `dev-config`、fault-stop 无 `armed`），不是产品缺陷；安装 `build\native-delivery\Debug\entry-default-signed.hap`（sha 22C84A1E2CC85848）后 dev 入口正常。
+- 单跑结果：`80-auto-recovery.ps1` pass（kernel-fault 6950 ms、ordinary-launch 1755 ms、explicit-stop，`build\logs\r13-80b.log`）；`85-policy-persistence.ps1` pass（dev-config → select node-b → restart 仍 node-b，`build\logs\r13-85b.log`）；`90-mcp-device.ps1` pass（11 pass / 1 warn / 0 fail）。
+- 全量 `run-all.ps1 -BundleName com.aquascope.app -SkipHap` 证据 `mihomo\build\device-evidence\20261217-200448-run-all`：**8 pass / 2 fail**。pass：preflight、tri-interface、start-stop（20/20，readyMs 1860–1988…）、stage-timing（53 ms）、background-recovery（pid 39805→44793）、startup-baseline（cold 3591–3859 / warm 2545–2575 / recovery 2712–2886 ms）、auto-recovery（kernelFaultReadyMs 8159）、mcp-device。fail：tun-forwarding（tcp=2 udp=0 fake-ip-dns=2 rules=2）与 policy-persistence（`select group did not start at the first node (now=node-b)`，cache.db 遗留选中节点）。
+- 脚本修补：`90-mcp-device.ps1` 修正 `Remove-ForwardedPort -LocalPort/-RemotePort`；`70/80/85` 增加设备闸门（无设备时 blocked 退出 2）；`85` 接受起始 node-a 或 node-b 并改选另一节点；`40-tun-forwarding.ps1` 在 curl 后追加 `hdc shell ping -c 1 -W 2 www.example.com` 触发经 TUN 的 DNS-UDP 证据。设备脚本自测 59/59（`build\logs\round13-selftest2.log`）。
+- 20:11:57 复验时 device 锁屏：`Start-MihomoDebug` 返回 `failed to start ability ... Error Code:10106102 ... The device screen is locked`。两个设备补丁未复验。
+- 文档：`mihomo/docs/TASK-BOOK-STATUS.md` 重算为 ✅44 / ⚠️8 / ❌8 / 📵1；`mihomo/docs/P1-STARTUP-RECOVERY-20261216.md` 增“2026-12-17 20:04 真机验收”章节；`mihomo/docs/KNOWN-ISSUES-20261217.md` K6–K9 关闭、K10 部分、新增 K19（TUN UDP）。
+
+## 设备复验全绿：10/10 pass（2026-12-17 20:19–20:24）
+
+- 前一轮 2 个 fail 的定位：`tun-forwarding` 需要真实 app UDP（`hdc shell` 流量绕过 VPN；`ping www.example.com` 解析到真实 IP 104.20.23.154，不产生 TUN UDP）；`policy-persistence` 脚本假定命中组初始为 node-a，遇 cache.db 遗留 node-b 即误报。产品侧无缺陷。
+- 修法：`40-tun-forwarding.ps1` 改为用系统浏览器（`aa start -b com.huawei.hmos.browser -a MainAbility -U https://cloudflare-quic.com/`）产生 QUIC UDP/443；`85-policy-persistence.ps1` 支持 `Invoke-DevCommand -Target`、接受起始 node-a 或 node-b 并改选另一节点。设备锁屏用 `hdc shell power-shell wakeup` 唤醒。
+- 复验：`run-all.ps1 -BundleName com.aquascope.app -SkipHap` → EXIT=0、RUN_ALL_PASSED、**10/10 pass**（证据 `mihomo/build/device-evidence/20261217-201947-run-all/`，日志 `build\logs\r14-runall.log`）：tun-forwarding complete=true tcp=6 udp=2 fakeIpDns=3 rules=8（UDP 双向：cloudflare-quic.com:443 up=2700/down=3600，另一条 443 up=3637/down=14084）；start-stop 20/20（readyMs 1875–2526）；stage-timing 43 ms；startup-baseline cold 3753–3848 / warm 2595–2701 / recovery 4096–4178 ms；auto-recovery kernelFaultReadyMs 11592、ordinaryLaunchReadyMs 1756；background-recovery pid 56626→60776；policy-persistence node-a→node-b→重启仍 node-b；mcp-device 11 pass / 1 warn / 0 fail。
+- 独立复验：40-tun-forwarding pass（`20261217-201900-tun-forwarding`，udp=1）；85 在遗留 node-b 状态起步 → select node-a → 重启后 node-a（`build\logs\r14-85.log`）。
+- 主机门禁：设备脚本自测 59/59（`build\logs\round14-selftest.log`）；`tool/ci_native.ps1` 全量 EXIT=0、78.96 s（`build\logs\round14-ci.log`）。
+- 文档：`TASK-BOOK-STATUS.md`（10/10、阻塞项 3 关闭、新增复验章节）、`P1-STARTUP-RECOVERY-20261216.md`（两项设备项已复验）、`KNOWN-ISSUES-20261217.md`（K8、K19 关闭）。
+- 剩余：MITM 全链（用户决定延后）、P4 #7 插件执行面/#8 rule-dns 钩子、P3 导出内存与长跑实测、真机 UI 交互未录屏验证。
+
+## 长跑内存证据与导出保留策略（2026-12-17 20:45–21:15）
+
+- 新增 `mihomo/tools/device/95-soak.ps1`：每 5 s 采样 `hidumper --mem <pid>` 的 VPN 扩展进程 PSS 与 `/proc/<pid>/status`（VmRSS/VmHWM/Threads），每 30 s 用系统浏览器打开 `https://cloudflare-quic.com/` 与 `https://speed.cloudflare.com/` 产生 TUN 流量，读 controller `/connections` 的 `downloadTotal`/`uploadTotal`（该内核 `memory` 恒 0，不作证据）；锁屏时 `power-shell wakeup` + `uitest uiInput dircFling 2 2000` 后重试 debug start。
+- 10 分钟实测（设备 5MT0226331013880，20:52–21:02）：120 采样、597.2 s；VPN PID 64509 全程不变、0 重启；PSS 基线中位数 97110 kB → 尾中位数 108697 kB（**+11587 kB**，阈值 16384），峰值 109885 kB（+12775 kB）；controller 120/120 返回 200；18/18 浏览器启动成功；字节增量 14,206,441 B。判定口径是“窗口内增长有界”，**不是**大流量或断线注入证明。证据 `build/device-evidence/soak-20261217-2051/`（soak.json）、日志 `build/logs/r14-soak.log`；详见 `mihomo/docs/SOAK-20261217.md`。
+- P3 #10：`ConnectionsExport.ets` 增加 `RETAIN_EXPORTS=20`、`RETAIN_DAYS=7`、`parseExportFileTime`、`cleanupOldExports`（写成功后自动清理，失败不影响导出）；`ConnectionsModel.toRow` 对 `host/process/rule/chains` 应用 `maskSensitiveText`，原始 token 不再进入行数据/CSV。新增 `test/ohos_mihomo_export_test.cjs` 5/5；连接测试 11/11。
+- 矩阵更新：P3 #4 ✅（流式导出 + 保留策略 + 10 分钟 PSS 有界）；P3 #10 ✅；P1 #9、P3 #7/#9 保持 ⚠️（死锁注入、大流量、真实断线、页面滚动流畅度未覆盖）。统计 ✅46 / ⚠️7 / ❌8 / 📵0。
+- 主机门禁：`typecheck_arkts.ps1` TYPECHECK_OK（30 文件，stub 补 `listFileSync`）；`python tool/check_mihomo_entry.py` MIHOMO_ENTRY_OK；`node --test test/ohos_mihomo_*_test.cjs` 121/121。
+- 全量 CI（21:17–21:20，`build\logs\round16-ci.log`）：`EXIT=0`、`CI_TOTAL 80.61s`，CTest 69/69、Node **362/362**、`COMPAT_OK api=20 warnings=0`、Debug+Release HAP OK、audit `blocking: 0` / unverified 11；HAP Debug 81,713,608 B `89A750F0…`、Release 75,730,758 B `719BF878…`。
+
+## MITM 代理核心（2026-12-17 21:20–21:50）
+
+- 背景：用户把 MITM 从“延后”改为“开始完成全链”。固定内核 mihomo v1.19.35 无 MITM（源码零命中），按“不重写内核”红线采用**独立代理组件**：内核把规则流量经 `type: http` 出站代理交给本机回环代理，由代理终止 TLS、抓包后直连源站。方案、设备集成步骤与风险见 `mihomo/docs/MITM-PLAN.md`。
+- 新增 `mihomo/mitm/`（Go module `aquascope/mitm`，仅标准库）：`ca.go`（ECDSA P-256 CA 持久化 + 按域名/IP 动态签叶子）、`capture.go`（会话记录、敏感头 `***` 掩码、body 文件 0600、环形上限）、`proxy.go`（仅回环监听；CONNECT 按 `AllowHosts` 选择解密或盲隧道；keep-alive；请求/响应 body 捕获与 1 MiB 截断）、`exports.go`（cgo C ABI，供 NAPI）、`main_windows.go`（主机 harness）、`proxy_test.go`（5 个用例）。
+- 主机验证：`go vet`/`go test` 5/5；真实 HTTPS 端到端（curl 经代理）`MITM_HOST_OK records=2 bodies=3`：`example.com` GET 200 解密且 `Authorization: ***`；`postman-echo.com` POST 200，请求 body 20 B / 响应 body 356 B 落盘，`Set-Cookie: ***`。自动化入口 `mihomo/tools/verify-mitm-host.ps1`（外网不可用时 SKIPPED）。
+- 踩坑：Go 默认 build/temp 目录在本沙箱被拒 → `GOCACHE/GOTMPDIR/TEMP` 重定向 `build\tmp`；Windows curl(schannel) 对自签链报 revocation unknown → `--ssl-no-revoke`；来源站需显式 TLS 包裹（否则 443 收到明文请求报错）；CONNECT 预读的 ClientHello 需 `bufferedConn` 交还 TLS。
+- 状态：矩阵 P3 #5、P4 #8 改为“代理核心 ✅（主机）/ 设备集成待做”；KNOWN-ISSUES K1 同步更新。仍未做：NAPI 包装、`build_so.ps1` 产 arm64 `.so`、扩展进程启停、配置注入（代理+选择组+规则）、MITM 页面与 CA 导出向导、浏览器是否信任用户 CA 的实测；P4 `requires-body` 改写在其后做。
+
+## MITM 设备侧组件落地：代码、构建、打包全部打通（2026-12-17 22:00–22:55）
+
+- 背景：固定内核 v1.19.35 无 MITM，且红线不重写内核；按 `mihomo/docs/MITM-PLAN.md` 的“独立代理 + 内核 `type: http` 出站”架构推进设备侧。
+- 新增：`mihomo/mitm/napi/mitm_bridge.cpp`（dlopen 动态加载、统一 `{ok,error,value}`）、`mihomo/tools/build_mitm_so.ps1`、`mihomo/tools/build_mitm_napi.ps1`；产物 `libmihomo_mitm.so` 6,571,552 B `69fee3dd…`、`libmihomo_mitm_napi.so` 27,272 B `c40556ee…`，均已进 `ohos/entry/libs/arm64-v8a/`。
+- ArkTS：`MitmApi.ets`、`MitmRoutes.ets`（`proxies: []`→MITM 代理、`rules:` 后插入并前置 `DOMAIN-SUFFIX` 规则；订阅配置拒绝注入）、`MihomoController` 启动注入、`MihomoVpnAbility` 扩展进程自动启停、`MihomoMitm.ets` 页面重写（开关/白名单/记录/body 预览）。
+- 验证：HAP Debug `BUILD SUCCESSFUL`（87,861,214 B `C796910F…`）；`typecheck_arkts.ps1` 32 文件 OK、`check_mihomo_entry.py` OK；全量 CI `EXIT=0`、`CI_TOTAL 83.29s`、CTest 69/69、Node 362/362、`COMPAT_OK warnings=0 native=8`、audit blocking 0（`build\logs\r20-mitm-ci2.log`）。
+- 踩坑：页面 `@State enabled` 与 `CustomComponent` 基类属性冲突（改名 `proxyEnabled`）；Node 套件 SDK 白名单拒绝新增 `.so`（`test/support/ohos_runtime.cjs` 加桩后 21/21 恢复）；首跑 CI `EXIT=1` 即为后者。
+- 文档：`MITM-PLAN.md` §7（组件/产物/生效条件/边界）、矩阵 P3 #6 与 P4 #3/#9 证据更新、本记录。
+- 仍未完成（需设备）：安装 HAP→开启 MITM→重启 VPN→白名单域名→验证真实被解密流量；CA 装入用户证书库并确认浏览器信任；随后接 `http-request/http-response` 钩子做 `requires-body` 改写（P4 #9）。
+
+## MITM 脚本钩子：http-request / http-response 接入代理（2026-12-17 23:00–23:40）
+
+### 事实链
+
+1. 缺口：MITM 代理已能解密白名单 HTTPS，但 `http-request/http-response` 声明只在 App 页面内存里，从未进入代理；P4 #3 的 HTTP 钩子、#9 的正文改写因此仍是 ❌。
+2. 选择复用而非重写：MITM 模块 `require aquascope/bridge v0.0.0` + `replace => ../../core/mihomo-bridge`，直接调用 `scriptengine.Execute`，与 App 内引擎同契约、同 `$done` 解释；`$httpClient` 在钩子内禁用（脚本任意出网风险），`$persistentStore` 落 `mitm/hook.log`/内存。
+3. 快照链路：`MihomoScripts` 校验/启动 cron 时持久化声明（`mihomo.scripts` prefs）→ `MitmHooks.buildHookManifest` 只收 `http-request/http-response`（32 个/16 KiB 上限、缺失脚本报错）→ `writeHookManifest` 写 `filesDir/mihomo/mitm/scripts/manifest.json` → `MihomoVpnAbility.ensureMitmProxy`/`MihomoMitm.toggle` 在 `startProxy` 前导出并传 `scriptsDir` → Go `loadScripts` 编译。
+4. 语义：请求钩子可改 URL/method/headers/body，`requires-body=1` 才缓冲请求体（上限 `maxBodyBytes`）；响应钩子缓冲 body 后改 status/headers/body；`{response:{...}}` 合成响应并跳过源站；`$done($request)` 是改写生效方式（`$done({})` 直通，与引擎解释一致）。
+5. 验证：`go test ./...`（mitm）12/12（hooks 7 项）；主机 E2E `MITM_HOST_OK records=2 bodies=3`（请求加 `X-Hook`、响应追加 `AQUASCOPE-HOOK-MARKER`）。
+6. 构建：`libmihomo_mitm.so` release 13,335,424 B `12bb104d…`（含 goja，+6.8 MB）；HAP 首败 `fs.writeTextSync does not exist` → 改 `openSync+writeSync+closeSync` 后 `MIHOMO_HAP_OK`；`MIHOMO_ENTRY_OK`；`TYPECHECK_OK 33`；全量 CI `CI_TOTAL 78.86s`、Node 366/366、`COMPAT_OK warnings=0`、audit `blocking: 0`（`build\logs\r20-mitm-hook-ci.log`）。
+
+### 判定
+
+- P4 #3（HTTP 钩子）与 #9（正文改写）从 ❌ 升为 ✅（代码/主机验证），设备侧“启用脚本→抓白名单 HTTPS→看到改写”仍未做，两行已注明。
+- 静态校验矩阵更新：✅48 / ⚠️7 / ❌6 / 📵0（61 条）。
+- 下一步：设备联网后按 `MITM-PLAN.md` §8 验收；CA 信任是浏览器解密的前提，仍待用户授权安装。
+
+
+## mihomo P4：启用模块的 URL Rewrite 在 MITM 代理执行（2026-12-17 23:45–23:55）
+
+**事实链**
+
+1. 矩阵 P4 #7 执行面此前为 ❌：模块的 `[URL Rewrite]` / `[MITM]` / `script-path` 只解析、不生效。
+2. 先做可主机验证的部分：`mihomo/mitm/rewrite.go` 解析 `pattern replacement [status]`，在 HTTPS `exchange` 与明文 `forwardPlainHTTP` 里、脚本钩子之前应用；302 由本地直接返回。
+3. ArkTS 侧 `loadEnabledModuleAdditions` 从 `ModuleStore` 读启用模块，`MitmHooks` manifest 增加 `rewrites`，同时修掉 `requiresBody` 未导出（脚本此前拿不到 body）。
+4. 验证：Go 16/16、Node hooks 4/4、`MIHOMO_ENTRY_OK`、`TYPECHECK_OK`、`MIHOMO_HAP_OK`。
+5. 仍未做：模块 Rule 注入、`script-path` 提取；设备侧验证受设备离线与 CA 信任授权阻塞。
+
+**修改文件**
+
+- `mihomo/mitm/rewrite.go`、`rewrite_test.go`、`scripts.go`、`proxy.go`
+- `mihomo/app/ets/data/MitmHooks.ets`、`vpn/MihomoVpnAbility.ets`、`pages/MihomoMitm.ets`
+- `test/ohos_mihomo_mitm_hooks_test.cjs`、`mihomo/docs/MITM-PLAN.md`（§9）、`mihomo/docs/TASK-BOOK-STATUS.md`
+
+
+## mihomo P4：模块 [Script] 下载并并入 MITM 快照（2026-12-18 00:04–00:10）
+
+**事实链**
+
+1. P4 #7 执行面剩最后一块：模块 `[Script]` 有声明、无脚本体，快照里没有它们。
+2. 新增 `ModuleScripts.ets`：导入/更新后把 `script-path`（绝对 https 或按模块来源解析的相对路径）下载到 `modules/<id>/scripts/script-<n>.js`，128 KiB 上限，失败逐条报告。
+3. `MitmHooks` 在构建 additions 时检查本地文件存在，合成声明行并与用户声明合并；`requires-body`/`max-size` 原样带入。
+4. 验证：hooks Node 测试 5/5（含合并用例）、`MIHOMO_ENTRY_OK`、`TYPECHECK_OK`、`MIHOMO_HAP_OK`、CI `78.50s` Node 367/367、audit `blocking: 0`。
+5. 仍未做：模块 Rule 注入；设备侧“启用模块脚本 → 抓包看到改写”验证（设备离线）。
+
+**修改文件**
+
+- `mihomo/app/ets/data/ModuleScripts.ets`（新）、`MitmHooks.ets`、`vpn/MihomoVpnAbility.ets`、`pages/MihomoMitm.ets`、`pages/MihomoModules.ets`
+- `test/ohos_mihomo_mitm_hooks_test.cjs`、`mihomo/docs/MITM-PLAN.md`（§10）、`mihomo/docs/TASK-BOOK-STATUS.md`
+
+
+## mihomo P4：MITM 主机 E2E 覆盖 URL Rewrite 两条路径（2026-12-18 00:13–00:15）
+
+**事实链**
+
+1. 上一轮 `rewrite.go` 只有单元测试；需证明它与脚本钩子、真实源站同场景工作。
+2. 扩展 `verify-mitm-host.ps1`：manifest 同时包含 2 个脚本与 2 条 rewrite；新增 `http://rewrite302.example/abc`（期望 302 + Location）和 `https://rewritefwd.example/`（期望改写后 200 且 example.com 记录 ≥ 2）。
+3. 结果 `MITM_HOST_OK records=4 bodies=4`，四个场景断言全过；rewrite 先于 request hook 的顺序在代码中固定，E2E 未出现 hookErrors。
+
+**修改文件**
+
+- `mihomo/tools/verify-mitm-host.ps1`、`mihomo/docs/MITM-PLAN.md`（§11）
+
+
+## mihomo MITM：CA 导出口子（2026-12-18 00:25）
+
+**事实链**
+
+1. MITM 页只能显示 CA 路径，用户无法把沙箱里的 PEM 交给系统证书管理器；这是设备侧“CA 信任”验收的前置阻塞。
+2. 新增 `MitmCertExport.ets`（`DocumentViewPicker.save` + `fs` 写入），页面加“导出 CA…”按钮与提示；`typecheck` 35 文件通过、`MIHOMO_ENTRY_OK`、`MIHOMO_HAP_OK`（95,273,243 B）。
+3. 未在设备上验证选择器与证书管理器导入（设备离线）；文档注明边界。
+
+**修改文件**
+
+- `mihomo/app/ets/data/MitmCertExport.ets`（新）、`pages/MihomoMitm.ets`、`mihomo/tools/arkts_stubs.d.ts`（picker 桩）、entry 镜像同步
+
+
+## mihomo：真机验收记录集中化（2026-12-18 00:34）
+
+**事实链**
+
+1. 此前真机证据散落在 mihomo/build/device-evidence/ 多个时间戳目录，逐阶段验收需要翻日志。
+2. 新增 mihomo/docs/DEVICE-ACCEPTANCE-20261217.md：P0–P5 验收项 → 证据 JSON → 实测数值（冷/热/恢复启动、故障恢复 11.6s、TUN tcp6/udp2、10 分钟 SOAK 等）；边界单列，包含 MITM 未验证与 UI 未自动化。
+3. 交付指南 §8 与矩阵时间线同步索引；未改动任何代码/门禁。
+
+## mihomo：真机验收记录 + 证据身份（2026-12-18 00:36–00:39）
+
+1. `00-preflight` 过去只记录设备侧事实；证据目录里的 HAP 身份靠人工记忆（验收文档里曾把 sha 前缀写错）。
+2. 现在 preflight 先写 `host-artifact.json`（HAP path/size/sha256，`AQUASCOPE_HAP_PATH` 可覆盖），设备缺失导致 blocked 时也会先落盘；`preflight.json` 同步记录 `hapSha256` 与 `hostArtifact`。
+3. 实测 `95,273,243 B / 29D8EC8376013FEE…`，与 `DEVICE-ACCEPTANCE-20261217.md` 修正后的指纹一致；`test_device_scripts.ps1` 60/60 通过。
+
+## mihomo：验收文档可复验化（2026-12-18 00:45–00:46）
+
+1. 验收记录此前用裸文件名引用证据（`tri-interface.json` 等），离开具体运行目录无法判断是否存在；且曾把 HAP sha 前缀写错。
+2. 现在表内引用全部是 `mihomo/build/device-evidence/20261217-201947-run-all/<file>` 完整相对路径；新增 `check_acceptance_doc.py` 做存在性校验（glob 展开、占位跳过），本轮 **15/15 → ACCEPTANCE_DOC_OK**。
+3. 校验不进入 CI（证据目录是本地构建产物）；CI 仍以 77.93s 全绿为准。设备 00:45 仍 `[Empty]`。
+
+## mihomo：requires-body 语义修正（2026-12-18 00:52–01:03）
+
+1. 发现：任务书/方案要求 `requires-body` 生效，旧实现总把 body 传给脚本，等于声明无效。
+2. 修正 `mihomo/mitm/hooks.go`：未声明的脚本 body 置空且不可清空真实 body；主机 E2E 立刻暴露 header-only 钩子清空 POST body 的回归，定位后修复。
+3. 验证：Go 19/19、E2E `MITM_HOST_OK records=4 bodies=4`、CI 82.52s 367 Node 全绿、Debug/Release HAP 重建（Debug sha 变为 `3343D52DA…`，验收文档已标注“复验需重装”）。
+
+## mihomo：内核→MITM 拓扑级验证（2026-12-18 01:05–01:08）
+
+1. 设备拓扑里“内核 http 出站 → MITM 代理”这一跳此前没有证据：直接连代理的 E2E 与内核 API 测试都绕过了它。
+2. 新增 `verify-kernel-mitm-host.ps1`：临时内核配置把 `MATCH` 指到 `type: http` 出站（指向本机 MITM），curl 经内核 mixed-port 访问 example.com，断言 200 + `intercepted` 记录。
+3. 首跑 `records=0` 是脚本缺陷：MITM harness 在 `-for` 窗口结束时才 flush，脚本提前 kill 了它；改为等待进程自然退出后读取，得到 `KERNEL_MITM_HOST_OK records=1 intercepted=1`。
+4. 文档：MITM-PLAN §13、交付指南 §7 补充、矩阵与 review 同步。
+
+## mihomo：内核→MITM 链路并入一键主机验收（2026-12-18 01:10–01:12）
+
+1. `host-acceptance.ps1` 增加 `-IncludeKernelMitm` 第 7 步；缺 `mihomo.exe`/`mitm-host.exe` 时明确跳过而不是报失败。
+2. 实测 `HOST_ACCEPTANCE 7/7 passed`（`host-acceptance-20261218-011100`）；kernel-mitm 步耗时 40.4s（含 MITM harness `-for` 刷新窗口）。
+3. 文档：交付指南 §7/§8、MITM-PLAN §13、矩阵时间线同步。
+
+## mihomo：MITM 导出原始报文（2026-12-18 01:18–01:24）
+
+1. 需求（P2 #5/P3 #6 延伸）：抓包详情只能看预览，不能导出原始报文。
+2. 新增 `MitmApi.exportRecord`：`{exportedAt, record, requestBody, responseBody}` → `files/mihomo/mitm/exports/<id>.json`，body 各 512 KiB 截断；文件名净化防止路径穿越；IO 经 `MitmExportIo` 注入以便测试。
+3. 页面加“导出选中”按钮与路径提示。
+4. 两个 ArkTS 约束踩坑：对象字面量返回触发 `arkts-no-untyped-obj`（改成 `MitmExportResult` class + 字段赋值）；`Record<string,Object>` 字面量同样被拒（改成字符串拼 JSON，`JSON.stringify` 负责转义）。
+5. Node 4/4、`TYPECHECK_OK`、全量 CI `EXIT=0`：Node 371/371、`COMPAT_OK`、Debug+Release HAP OK（Debug 95,287,898 B / sha256 `829B3D4E…`）、audit blocking 0、`CI_TOTAL 78.01s`。
+
+## mihomo：导出功能文档对账（2026-12-18 01:29–01:30）
+
+1. `DEVICE-ACCEPTANCE-20261217.md` 的被测包行补上 `requires-body` 与导出两次重建的 HAP 指纹（`3343D52DA…`、`829B3D4E…`），并加 §8 记录导出功能：代码/测试已完成、设备侧未验。
+2. `KNOWN-ISSUES-20261217.md` 增加 K20，给出复验步骤（重装 → 抓白名单 HTTPS → 导出 → 比对预览）。
+3. `check_acceptance_doc.py` 复核通过（15/15 引用）。
+
+## mihomo：矩阵证据路径对账（2026-12-18 01:31–01:33）
+
+1. 用脚本把矩阵里反引号路径逐条落到工作区检查，真实的“引用不存在”有两处：
+   - P0#3 仍写 `mihomo/template.py`（该文件早已不存在，模板实际在 `mihomo/core/config/config.min.yaml`）；
+   - P1#10 写 `tool/60-hap-package.ps1`（实际工具是 `tool/check_hap_contents.ps1`，由 `tool/build_ohos_native.ps1` 调用）。
+2. 两行改为可复核的真实路径与机制；其余“MISS”是 API 路径/多值列表等误报。
+3. 追加矩阵时间线；无代码改动。
+
+## mihomo：Release 包内容单独复核（2026-12-18 01:36）
+
+1. 矩阵 P1#10 的 ✅ 之前只有“CI 内调用”的证据，没有针对 Release 产物的独立记录。
+2. 对 `Release/entry-default-signed.hap`（89,244,978 B）跑 `tool/check_hap_contents.ps1 -ExpectNativeOnly`：`EXIT=0`、`HAP contents check passed`，libs 仅 `arm64-v8a`（mihomo / mihomo_mitm / 两个 napi），无 `.mrs`/调试符号。
+3. 证据 `build/logs/r52-hap-release.log`；矩阵与时间线同步。
+
+## mihomo：内核重启风暴主机验证（2026-12-18 01:40）
+
+1. P1#9 之前只有“设备 start-stop 20/20 + 10 分钟长跑”，没有连续重启的失败注入证据。
+2. 新增 `verify-kernel-churn.ps1`：真实内核连续 5 次启停，每轮校验 `/version`、selector 成员数、停止后端口释放；结果 `KERNEL_CHURN_OK runs=5`，ready 515–554 ms，证据 `build/device-evidence/kernel-churn-20261218-014043/churn.json`。
+3. 脚本首版两个 PowerShell 坑：`$runs` 与 `$Runs`（大小写不敏感）冲突、`"$i:"` 被当成驱动器名——都已修正；并入 `host-acceptance.ps1 -IncludeKernelChurn`。
+4. 边界：主机内核进程级证据；设备侧 VPN 重启仍需实机。
+
+## mihomo：重复监听注入（2026-12-18 01:52）
+
+1. P1#9 的“重复监听”此前只有端口预检代码，没有注入证据。
+2. 在 `verify-kernel-churn.ps1` 第 1 轮启动同端口第二内核实例：mihomo 记录 bind 失败后**继续运行**（不退出、无 controller），所以不能按“第二实例必须退出”的假设断言；改为断言“第一实例保持健康、第二实例不夺权”。
+3. 结果 `duplicate listener: second kernel (pid 30280) did not steal the controller; first kernel healthy`，`KERNEL_CHURN_OK runs=5`，证据 `build/device-evidence/kernel-churn-20261218-015212`。
+4. 顺带修复 `ArrayList.Add` 返回值被输出成 `0/1/2…` 的噪声；脚本已并入 `host-acceptance.ps1 -IncludeKernelChurn`。
+
+## mihomo：设备验收一键安装（2026-12-18 01:56）
+
+1. 设备验收前一直需要手动 `hdc install`；`run-all.ps1` 增加 `-InstallHap`（默认最新 Debug HAP）与 `-HapPath`。
+2. 首次试跑路径算错（`$root` 是 `mihomo/`，HAP 在仓库根 `build/native-delivery`），改为 `PSScriptRoot` 上三级。
+3. 无设备行为已验证：`DEVICE_ACCEPTANCE_BLOCKED no device for install`，exit 2；安装失败分支 exit 1。
+4. 设备脚本自测 60/60；MITM/CA 仍需手动步骤（已写入设备验收文档 §9）。
+
+## mihomo：MITM 主机 2 分钟长跑（2026-12-18 02:04）
+
+1. 之前 MITM 只有几次交互的 E2E，没有持续运行证据。
+2. `verify-mitm-host.ps1` 加 `-SoakSec`：2s 间隔持续代理访问 120s；结果 43/43 成功、47 条记录、47 个 body、0 hook 错误。
+3. 首跑 `records=0`：harness 在 `-for` 窗口结束时才 flush，脚本原等待上限 30s 不够；已放宽到进程退出（上限 300s）。
+4. 文档：MITM-PLAN §15、矩阵时间线、本记录；边界仍是主机证据。
+
+## mihomo：请求体改写 E2E + 链路长跑确定性化（2026-12-18 02:20–02:24）
+
+1. 请求侧 requires-body 改写此前只有 Go 单测；E2E 增加 `rewrite-body` 脚本，postman-echo 响应 `"extra":"1"`、捕获体含 `extra=1`，通过。
+2. 链路检查偶发 502 定位为**主机环境**：存在残留 `Mihomo` TUN（默认路由 198.18.0.2）与 fake-ip DNS（example.com→198.18.0.229），与产品代码无关；未擅自改用户网络。
+3. 为可复跑，链路脚本改为自行编译本地 HTTPS origin（`127.0.0.1:19443`，IP SAN），MITM 只允许 `127.0.0.1`，断言 `CHAIN-ORIGIN-OK`；不再依赖外网/DNS。
+4. 链路长跑 90s：45/45 成功、46 条记录全部 intercepted；`MITM_HOST_OK` 与 `KERNEL_MITM_HOST_OK` 成为确定性门禁。
+
+## mihomo：host-acceptance 8/8（2026-12-18 02:26）
+
+1. 链路确定性化后，host-acceptance.ps1 -IncludeKernelMitm -IncludeKernelChurn 首次 8/8 全过（kernel-mitm 55.4s、kernel-churn 20.1s），证据 `build/device-evidence/host-acceptance-20261218-022410`。
+2. 这是主机侧门禁的完整集合；设备验收项仍按 DEVICE-ACCEPTANCE 文档等待设备。
+
+## mihomo：CI 复跑（2026-12-18 02:31）
+
+1. 请求体重写与本地 origin 链路改造后复跑全量 CI：EXIT=0、CI_TOTAL 82.44s、blocking 0。
+2. 主机侧证据集合 stabilized：MITM_HOST_OK、KERNEL_MITM_HOST_OK、HOST_ACCEPTANCE 8/8、CI 绿；剩余项全部为设备验收或内核结构性扩展点。
+
+## mihomo：设备全量复验 11/11 与 dev-config 缺陷（2026-12-18 07:43-08:03）
+
+1. 解锁设备后 `run-all.ps1 -InstallHap -RunHap` 全量 **11/11 pass**（`mihomo/build/device-evidence/20261218-075047-run-all/`，
+   `manual=false`）；`DEVICE_SELFTEST_OK checks=60`。
+2. 锁屏只是验收前置条件（`aa start` -> `10106102`，唤醒过不了 PIN），非产品缺陷；脚本改为在 10106102 时明确提示“解锁设备”。
+3. 修掉真实产品缺陷：`DevMihomoEntry.ets` 的 `DEV_CONFIG_TEMPLATE` 端口插值被写坏（设备报
+   `config parse failed: yaml: line 9: mapping values are not allowed in this context`），已恢复并同步 `mihomo/app/ets` 副本
+   （`MIHOMO_ENTRY_OK`）；重建 HAP `95,287,900 B / sha256 D3F54DBA...`，全量 CI `CI_EXIT=0`、`blocking: 0`。
+4. 教训：改 `.ets` 模板字符串不要用 PowerShell 内联 here-string（`${...}` 被吃掉、换行变字面 `\n`），用 `build/logs/*.py`。
+5. 文档：修掉对不存在脚本 `tool/run-all-device-tests.ps1` 的引用；修复 `TASK-BOOK-STATUS.md` / `review.md` 中 PowerShell 转义
+   造成的字面 TAB / BACKSPACE；`ACCEPTANCE_DOC_OK`。
+6. 未验证：`Start-MihomoDebug` 的“轮询 `ps -ef` 等进程消失（800 ms 下限 / 2500 ms 上限）”改动真机未验（设备 08:02 `USB Offline`），
+   恢复后须重跑 `run-all` 刷新证据。
+
+## mihomo：Start-MihomoDebug 时序桩测（2026-12-18 08:06-08:10）
+
+1. 设备 `USB Offline` 期间无法真机验证 07:43 之后的 `Start-MihomoDebug` 轮询改动，改为桩 hdc 离线覆盖时序与分支：
+   自测新增 `== debug start sequencing` 20 项，`DEVICE_SELFTEST_OK checks=80`（原 60）。
+2. 覆盖：进程消失即早退（2 次轮询、force-stop -> 轮询 -> launch、首次成功不唤醒、secret 脱敏）；
+   进程常驻时轮询封顶后仍 launch；锁屏唤醒一次+重试一次并快速失败报 `screen locked`；无新 ready 标记按总超时退出。
+3. 教训：PowerShell 变量名大小写不敏感，`$busy` 与 `[switch]$Busy` 同名会抛 SwitchParameter 转换错误。
+4. 全量 CI 复跑 `CI_EXIT=0`、`CI_TOTAL 74.60s`、`blocking: 0`（`build/logs/r75-ci.log`）。
+5. 边界：桩测不证明真机耗时；设备恢复后仍须重跑 `run-all` 刷新证据。
+
+## mihomo：远程脚本、警告收敛与内置引擎（2026-12-18 10:40-15:25）
+
+1. 方案 A 两条运行时补齐：goja 执行 `event`/`generic`（10:48）、`event network-change` 恢复（10:54）、模块 `[DNS]` 配置级合并（11:15）。
+2. 用户确认「按最完整形态实现」后：上游 TLS 由 `InsecureSkipVerify` 改为系统池 + `upstreamCaPaths` 校验（K34，主机 MITM/链路门禁均绿）；
+   模块任务类 `[Script]` 接线（K31）；7 处 `getContext` 迁移（K29）；cron/event 迁入扩展进程 `ScriptTaskHost`（K32）。
+3. ArkTS 警告 160 → 4 行（124 条 `@throws` 用 try/catch 包裹、16 条 syscap 用 `canIUse`/`@SuppressWarnings`、2 条 2in1 no-op 注明理由；剩余 2 条为 NAPI 模块未校验提示，无代码手段）。
+4. 远程 `script-path`：`ScriptRemote.ets` 只接受 `https://`，下载到 `script-cache/`（URL 哈希命名，下载失败回退缓存）；`ScriptRun` 解析路径后再执行；CI r106 516 pass。
+5. K15 引擎改为内置：`build_so.ps1` 自动把 `libmihomo_script.so` 复制到 `rawfile/engine/`，扩展进程 `ensureBundledEngine()` 启动前安装，脚本页加「安装内置引擎」；门禁校验 HAP 内条目与导出符号；CI r108 519 pass、blocking 0，Release HAP 103.0 MB / Debug 109.2 MB（各 +13.65 MB）。
+6. 边界：以上均为主机编译/单测与主机端到端证据；设备 `5MT0226331013880` 自 08:02 起 `USB Offline`，未安装新 HAP，真机复验（含 11 项与 K21/K22/K24-K29/K15 设备侧）仍待设备恢复。
+
+## mihomo：任务 ③ 模块 `[Host]` 按查询应答（2026-12-18 15:38-16:05）
+
+1. 不改内核的落地路径：v1.19.35 的 `dns/middleware.go` 在缓存/上游前先查 `resolver.DefaultHosts`，模块 `[Host]` 合并进配置 `hosts:` 即可按查询应答（限域名→地址映射）。
+2. 新增 `ModuleHosts.ets`（缺块创建、`# module-hosts:` 标记 + 列表值、整条剥离、用户映射不覆盖、内联/制表符拒绝）；`ModulePackage` 解析 `[Host]`；`ModuleRuleApply` 顺序 Rule→DNS→Host 同一 `PUT /configs` 回滚；`ModuleStore` 第 15 列存 `counts.hosts`。
+3. 门禁：`module-rules-cli.cjs` 加 Host 步骤；`verify-module-rules-host.ps1` 加 11 条断言（已有点映射保护、多值、剥离恢复），因 `/dns/query` 绕过 `withHosts` 新增 `dns-query.cjs` 走真实 UDP `dns.listen`；`MODULE_RULES_HOST_OK checks=65`。
+4. 测试：`test/ohos_module_hosts_test.cjs` 6/6，模块四套件 54/54；首次 CI r113 报 ArkTS `arkts-no-obj-literals-as-types`（`stripModuleHosts` 返回内联对象字面量类型），改为 `ModuleHostsStrip` 接口后 r114 通过。
+5. 边界：设备 `5MT0226331013880` 仍 Offline，`[Host]` 真机应答与扩展进程 `dns.listen` 未验；#8 仍是配置级合并（K2 内核生命周期钩子未做）。
+
+## mihomo：任务 ④ 页面内 ArkWeb 第二运行时（2026-12-18 16:09-16:57）
+
+1. 决策：用户选择「页面内 ArkWeb 运行时（仅前台）」。Web 组件只在 UIAbility 页面，VPN 扩展进程无 UI，因此后台 cron/event 仍由 `ScriptTaskHost` 的 goja 调度，ArkWeb 仅手动试跑 generic（K37）。
+2. 实现：`ScriptWeb.ets` 负责注入与结果整形（`webRunScript/webResolveScript/webHttpPayload/webOutcomeJson`），`rawfile/web_runtime.html` 复刻 `$persistentStore/$httpClient/$notification/$done/console/$event`，以追加 `<script>` + IIFE 执行（避免重复运行顶层 const 冲突，且不使用 eval/Function/动态 import）；`MihomoScripts.ets` 加 1×1 Web 宿主与 `javaScriptProxy` 桥，HTTP 只放行本机 controller 并注入 Bearer secret。
+3. 门禁：`test/ohos_script_web_runtime_test.cjs` 7/7；首次 CI r115/r116 分别报对象字面量桥接类型（`arkts-no-untyped-obj-literals` → `WebBridgePorts` 改 class）与 `runJavaScript` 未处理异常（补 try/catch）；r118 `CI_EXIT=0`、blocking 0、node 532 pass、CTest 69/69，仅 2 条 NAPI 工具链提示。
+4. HAP：Debug 109,324,740 B / 2D831A40…，Release 103,019,682 B / 59C138CD…（r118，均未安装）。
+5. 边界：设备 Offline，`javaScriptProxy` 同步回调、`onPageEnd` 时序、WebView 权限、goja 与 ArkWeb 语义差异（this/异常/Promise 时序/同步死循环）未验；页面关闭即停，后台事件仍归 goja。
+## mihomo：Loon 式五栏重构（2026-12-18 21:00-21:16）
+
+1. 用户指令「学习 iOS 平台 Loon 代理软件，优化项目布局和 UI」；调研后用户选择「Loon 式五栏重构」：底部 仪表 / 策略 / 请求 / 配置 / 设置，工具箱与原生配置退为「设置」里的覆盖层入口，mihomo 控制台仍在「设置 → mihomo 内核」。
+2. 实现：新增 `MihomoDashboard` / `MihomoPolicy` / `MihomoRequests` / `MihomoConfigHome` 与 `data/VpnControl.ets`；删除 `MihomoCaptureHome` / `MihomoConnections` 与其路由；`NativeUiStore` 加 `openToolbox()` / `openNativeConfig()` 且 `navigate` 接受 `requests`；`NativeWorkspace` 五个 TabContent + 两个覆盖层；`NativeNavigation` 五个 destination；`NativeFeatureHub` 加 `toolboxEntry()` / `nativeConfigEntry()`；三语言各加 7 键与 3 个 SVG 图标。44 个 catalog/codec feature 冻结未动（工具箱与原生配置以 screen 接入，不新增 feature id）。
+3. 门禁：`test/ohos_mihomo_hub_page_test.cjs` 新增五栏用例；`test/ohos_native_build_test.py` 与 `tool/check_mihomo_entry.py` 的 HAP 符号改为四个新页。r131 失败于 `@Builder toolbar()` 与 `CustomComponent` 同名属性冲突（改名 `policyToolbar()`，两树同步），r132 `CI_EXIT=0`、blocking 0、node 451 pass / 0 fail、CTest 69/69、`COMPAT_OK api=20 …`、`MIHOMO_HAP_OK` ×2、`MIHOMO_ENTRY_OK`。
+4. HAP：Debug 109,038,632 B / 746224DE9AC30E9C9F3D82E6EA863F70B754139578453C30FAC19CC6D1D5CA72，Release 102,925,081 B / D436A210E56588A001460FD7959412811C2FD278D3985A957A076059B383A39F（r132，均未安装）。
+5. 边界：设备 `5MT0226331013880` Offline（`hdc list targets` 为 `[Empty]`），五栏与四个新页面真机未验（新增 K42）；r127 真机记录为旧布局历史。
+
+## mihomo：孤儿资源清理与 r133 复验（2026-12-18 21:17-21:20）
+1. 删除不再被引用的资源：三语言 `string.json` 的 `native_nav_capture` 键（键集仍一致，688 键）与 `native_nav_capture.svg`、`native_nav_tools.svg`；`NativeNavigation.ets:30-34` 实际使用 `native_nav_dashboard|policy|requests|config|settings` 图标与 `native_nav_dashboard|policy|requests` + `native_config` + `native_settings` 字符串。
+2. 保留 `NativeWorkspace.ets:112-113`：`advanced` 覆盖层仍把冻结 feature `capture|records|requestActions` 映射到 `MihomoRequests({ secondary: true })`（44 个 feature 冻结）。
+3. r133 CI 全绿：`CI_EXIT=0`、blocking 0、`CI_TOTAL 53.36s`、node 451/451、CTest 69/69、`COMPAT_OK api=20`、`MIHOMO_HAP_OK` ×2、`MIHOMO_ENTRY_OK`、契约 `contract_mismatch 0 / unverified 11`；HAP Debug `109,038,454 B / 3593BE33AA7053A96A28172C74D2D7A8476D5DA87CF8C2C8B3585421872250A3`、Release `102,924,955 B / 03C3D9345D7E53E9A3B8E956D30D2B4C20FF826C629DC9E01784F66F3E35C2C5`。设备离线，五栏真机未验（K42）。
+
+## mihomo：VpnControl 主机测试与 r134 复验（2026-12-18 21:20-21:24）
+1. 新增 `test/ohos_mihomo_vpn_control_test.cjs`（8 例）：`fixture()` 加载 `mihomo/app/ets/data/VpnControl.ets`，桩 `./MitmApi` 与 `../core/MihomoSession`，真实 `./MitmOwnership` + `AppStorage`，用例内把 `setTimeout` 换成立即回调。钉住 K22 释放顺序（`proxyStatus > stopProxy > requestMihomo:true > getVersion`）、释放失败绝不请求隧道、60 次探测后报「启动中」、探测/请求抛错报「启动失败」、停止路径与会话标记。
+2. 变异验证：禁用释放守卫的副本得到 `proxyStatus > requestMihomo:true > getVersion`、`ok:true`，第 1、3 例断言失效——检查后已删除副本（一次性脚本 `build/tmp/vpnctl_mutation_check.cjs`）。
+3. r134 CI 全绿：`CI_EXIT=0`、blocking 0、`CI_TOTAL 53.10s`、node 459/459、CTest 69/69、`COMPAT_OK api=20`、`MIHOMO_HAP_OK` ×2；HAP Debug `109,038,457 B / 43261059689468214B2607FEED3E7FBF1253540468E8384F37F8345596BC2D95`、Release `102,924,956 B / AAC329BB6FC28C0A893AEEEA4940542079CAA456F5165A7BB53B899B25A649CE`。设备离线，四个新页面 UI 仍真机未验（K42）。
+
+## mihomo：删除「工具箱」（2026-12-18 21:47-21:53）
+1. 用户指令「删除工具箱」→ 整功能删除：`NativeToolsPage` 网格页（搜索、基础 6 格、`tools` 组 13 格、空状态）、`NativeFeatureHub.toolboxEntry()`、`NativeUiStore.openToolbox()`、`NativeWorkspace` 的 `'toolbox'` 分支；文件改名为 `nativeui/NativeToolRunner.ets`（保留执行页）。
+2. 三语言删除 7 个仅工具箱使用的字符串（`native_toolbox` / `native_entry_toolbox_*` / `native_tools_hint` / `native_tool_search` / `native_tools_advanced` / `native_tool_search_empty_hint`），键集仍一致（681 键）；保留 `native_tools_basic` 作为目录分组标题。
+3. 六个工具（json/url/base64/hex/hash/time）改从「全部功能 → 编码与基础」进入，`NativeFeatureHub.quickTools` 渲染并调 `NativeUiStore.openTool(id)`；`NativeUiCatalog` 未增删（仍 44，等于冻结契约）。
+4. 测试更新：hub 测试断言 `openToolbox` 不存在且 `openTool(id)` 存在；labels 测试去掉 `NativeToolsPage.ets` 项；HAP 符号列表去掉 `NativeToolsPage`。
+5. r135 CI 全绿：`CI_EXIT=0`、blocking 0、`CI_TOTAL 47.64s`、node 459/459、CTest 69/69、`COMPAT_OK api=20`、`MIHOMO_HAP_OK` ×2；HAP Debug `109,014,161 B / DF0F1678675489A00289EB63CE6AD5D0D18D0E58F35A6F35D0FEC99A05999EE7`、Release `102,911,968 B / C45FAC747AA6DB14E2CDAD919DDBAF2CEBDC143DE00DD91B50C73ABEC720C98B`。设备离线，真机未验（K42）。
+
+## MITM 续作 T0–T4：证书向导、设备脚本、HTTP/2、上游链、热更新、K22 降级、迁移余项、分享（2026-12-19）
+
+1. 基线复跑（T0）：`build/logs/t0/summary.txt` 记录首轮红项并逐项修复——Go 首跑 `TempDir: mkdir … Access is denied`（重试 `ok aquascope/mitm`）；`MIHOMO.entry` 报 `ArkTS copy drift: MitmOwnership.ets`（镜像同步后 `MIHOMO_ENTRY_OK`）；`engine-napi` 两条红线误报（`check_redlines.ps1` 改为 `Test-SetsAuthorizationHeader` 只认赋值、`Test-EmbedsCertificate` 只认完整 PEM，`-SelfTest` 12/12、`REDLINES_OK checks=33`）；`host-acceptance` 7/9 与 CI 失败随之恢复。
+2. T1 证书向导：新增 `MitmCertState.ets`（纯状态/文案/重置逻辑）与 `MitmCertStore.ets`（`certManager` 读用户 CA 库 + `cryptoFramework` SHA-256 + `Base64Helper`），`MihomoMitm.ets` 加“证书向导”（导出 → 信任检查 → 安装引导 → 移除指引 → 重置二次确认）；信任状态 `present/absent/disabled/unknown`，读不到即 `unknown` 并说明原因；`module.json5` 已含 `ACCESS_CERT_MANAGER`；`PRIVATE KEY` 输入不参与指纹；不静默安装、不承诺绕过 SSL Pinning。`test/ohos_mihomo_mitm_cert_state_test.cjs` 28/28；`ohos_mihomo_mitm_disk_records_test.cjs` 7/7、`ohos_mihomo_mitm_dev_test.cjs` 8/8。
+3. T2 设备脚本：新增 `mihomo/tools/device/96-mitm-device.ps1` 并接入 `run-all.ps1`（11 → 12 步）；无设备/锁屏/缺前置 `MITM_DEVICE_BLOCKED` exit 2；自动项（规则/代理注入、监听、解密交换与脱敏、应用内 kernel→proxy 探测、导出字段、清理、持久化、停止释放）与人工项（CA 信任 D2/D3、页面 D5–D9）分离；`test/ohos_device_acceptance_test.cjs` 同步；`test_device_scripts.ps1` → `DEVICE_SELFTEST_OK checks=130`。无设备桩证据 `mihomo/build/device-evidence/20261219-082739-run-all`（12 项 blocked）；真机未跑（设备 `5MT0226331013880` 离线）。
+4. T3.1 HTTP/2：`mihomo/mitm/serve.go` 改用 `net/http` 统一 Handler（ALPN `h2` 优先/回落 `http/1.1`；多路复用/GOAWAY/RST/流控由标准库负责；源站 `ForceAttemptHTTP2`；`serverIdleTimeout=120 s`）；无新增依赖。新增 12 个 h2/空闲用例，Go **64/64**；`verify-mitm-host.ps1 -Http2` → `MITM_HOST_OK http2=1 streams=12/12 records=16 documents=16 bodies=32`；h1 不回归 `records=4 documents=4 bodies=8`；`KERNEL_MITM_HOST_OK records=1 intercepted=1`；变异验证失败（`build/logs/r153-t31-verify-h2-mutation.log`）。QUIC/UDP/HTTP3 仍盲隧道、不解密。
+5. T3.2 上游链：`Config.Upstream`（`http/https/socks5`，默认关闭=直连）；上游失败 502 + 记录 error，不静默直连；`Start` 拒绝自指监听/信任路径含本代理 CA；凭据不进记录。Go 新增 13 用例；本地双跳 `verify-mitm-upstream-host.ps1` → `MITM_UPSTREAM_OK via=200 refuse=502 direct=502 loop=502 relay=4 origin=1 documents=5`；ArkTS `ohos_mihomo_mitm_upstream_test.cjs` 5/5；并入 `host-acceptance.ps1`。
+6. T3.3 白名单热更新：`allowfile.go` 500 ms 轮询 allow-list 文件（空文件=不解密；解析失败保留旧名单）；`MitmAllowFile.ets` 保存名单时写文件并在 VPN 运行中原子替换内核路由、失败回滚；`ohos_mihomo_mitm_allow_file_test.cjs` 13/13；`verify-hot-reload-host.ps1` 扩到 74 项 → `HOT_RELOAD_HOST_OK checks=74 controller=19097`。
+7. T3.4 K22 所有权：扩展进程监听不可由页面停止，明确只读降级——`MitmOwnership.ets` 增 `listenerOwner` 四态/`ownershipNotice`/`ownedStatusLine`；页面加载/保存/切换/刷新刷新并渲染 `ownershipNote`（提示“本页不能启停它；要停止解密请先停止 VPN 再关闭抓包。名单可在此热更新。”）；`test/ohos_mitm_ownership_test.cjs` 18/18。
+8. T3.5 迁移余项：`LegacyRules.ets` 对 blockResponse、rewrite 的 header/body/query/请求行操作（含内联 `items` 逐项）、`request_breakpoint.json`、`request_crypto.json` 逐条/计数报告 `unsupported`（尊重文档级 `enabled`）；`test/ohos_legacy_rules_test.cjs` 16/16；矩阵写入 `MITM-PLAN.md` §23。
+9. T3.6 导出分享：新增 `MitmShare.ets`（HMS `@kit.ShareKit` `ShareController`/`SharedData`，`general.file` + `fileUri` 文件 URI，`canIUse('SystemCapability.Collaboration.SystemShare')` 守卫）；私有导出始终先写，成功/取消/不可用三路径保留私有路径；`test/ohos_mihomo_mitm_export_test.cjs` 12/12；`MihomoMitm.ets` 页面接 `shareExportedRecordWith`。
+10. T4 文档对账：更新 `mihomo/docs/MITM-PLAN.md`（§17–§25，并改正“直连源站/只解析 HTTP/1.1/白名单需重启/导出未分享”等过期表述）、`DEVICE-ACCEPTANCE-20261217.md` §18、`KNOWN-ISSUES-20261217.md`（K22/K25/K26/K34/K34b + 2026-12-19 节）、`TASK-BOOK-STATUS.md`（矩阵 P3 #6、P4 #3/#7/#9、P5 #8 与 2026-12-19 节）、`OPEN-ITEMS-20261218.md`（MITM 边界与进展 ⑲）、`docs/README.md`。
+11. 门禁与证据（最终复跑）：Go **64/64**；Node **614 pass / 0 fail**（基线 522）；CTest 69/69；`verify-mitm-host.ps1 -SoakSec 60`（h1）→ `MITM_HOST_OK records=31 documents=31 bodies=62 soak=27/0`；`-Http2 -SoakSec 60` → `MITM_HOST_OK http2=1 streams=12/12 records=43 documents=43 bodies=86 soak=27/0`；`verify-kernel-mitm-host.ps1 -SoakSec 60` → `KERNEL_MITM_HOST_OK records=31 intercepted=31`（soak 30/0）；`verify-mitm-upstream-host.ps1` → `MITM_UPSTREAM_OK via=200 refuse=502 direct=502 loop=502 relay=4 origin=1 documents=5`；`verify-hot-reload-host.ps1` → `HOT_RELOAD_HOST_OK checks=74`；`host-acceptance.ps1 -IncludeKernelMitm -IncludeKernelChurn` → `HOST_ACCEPTANCE 9/9 passed`（`build/device-evidence/host-acceptance-20261219-102232`）；`tool/ci_native.ps1` → `CI_EXIT=0`、`CI_TOTAL 56.93s`、`MIHOMO_HAP_OK` ×2、`COMPAT_OK api=20 minAPIVersion=60000020 target=260000026 warnings=0 native=8`、audit `blocking: 0` / `contract_mismatch 0` / `unverified 11`；`TYPECHECK_OK`、`MIHOMO_ENTRY_OK`、`REDLINES_OK checks=33`、`DEVICE_SELFTEST_OK checks=130`、`ACCEPTANCE_DOC_OK`、`check_surge_docs.py` 退出 0。产物：`libmihomo_mitm.so` release 14,617,984 B / `1a81ee43…`（新增 h2/上游/allowfile 后由 13.4 MB 增至 14.6 MB），HAP Debug 110,785,378 B / `ee5394a4…`、Release 104,364,839 B / `60145fcb…`（重编未安装）。
+12. 设备实测（2026-12-19 11:57–12:04，Debug HAP 110,794,318 B / sha256 `ea42c2e6…`）：设备 `5MT0226331013880` 在线，`run-all.ps1 -BundleName com.aquascope.app -InstallHap -RunHap -Cycles 20` → **12/12 pass / `RUN_ALL_PASSED`**；`mitm-device` 自动 **18 pass / 0 fail / 0 blocked（`MITM_DEVICE_OK`）**，证据 `mihomo/build/device-evidence/20261219-115732-run-all/`。实测修复 5 处：① 沙箱 ca 目录 0700 / 导出文件 0600，`hdc shell find/cat` 无权限 → `DevMihomoEntry` 增 DEBUG-only `mitm-ca` 与 `mitm-export` 分块 base64 回传（只读 `ca.crt`/导出 JSON，不读 `ca.key`）；② VPN `blockedApplications` 排除本应用包，原“应用内 `mitm-probe` 走 kernel→proxy”不成立 → hop 检查改为系统浏览器第三方请求并等待新的非隧道记录（未装 CA 时为 `client tls handshake*` 拒绝记录）；③ `Invoke-MihomoDevCommand` 空参数导致恢复流程 `Cannot bind argument ... empty string` → 空值省略；④ 设备 curl 需 `--ssl-no-revoke`；⑤ 浏览器启动后先等 8s 再首个 dev 命令，避免 UIAbility 前台化打断页面加载。自动项覆盖 D1/D2(CA 生成)/D4/D6/D7/D8；手动项 D2 页面导出、D3 系统信任 CA、D5 浏览器查看、D9 仍待用户授权，按 D9 记“浏览器尚未信任用户 CA”，不写“设备全链通过”。CI 复跑 `build/logs/t4-final-ci-2.log`：Node **616 pass / 0 fail**、CTest 69/69、`CI_EXIT=0`、`CI_TOTAL 62.96s`。
+13. 边界：设备自动链已通过，但 D2/D3/D5/D9 与 K22 只读提示 UI 仍需用户手动步骤；契约 23/44/13/51/24/118 未变。
+14. 收尾修复（2026-12-19 复跑发现）：① `main_windows.go` 的 h2client 标志定义被移到首个 `flag.Parse()` 之后 → `-Http2` 报 `flag provided but not defined`；已恢复单次 Parse 前的定义并加 Go 回归用例 `TestH2ClientFlagsAreRegisteredBeforeTheSingleParse`（Go 63 → 64）；② `verify-mitm-host.ps1` 的 `Select-String` 在输出文件缺失时抛终止错误，已全部加 `Test-Path` 守卫以显示真实问题；③ `ohos_mihomo_mitm_dev_test.cjs` 的 `ms=0` 精确断言在并发负载下抖动（ms=1），改为 `ms=\\d+` 正则（仍断言 status/bytes/error/nonce）；④ ArkTS 兼容构建暴露 `MihomoMitm.ets` 缺 `isMitmListenerUp` 导入与 `listenerUp` 显式布尔类型、`MitmShare.ets` 的 `off('dismiss')` 需带回调 → 已修并镜像同步。

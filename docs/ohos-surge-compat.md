@@ -2,7 +2,7 @@
 
 本文件描述当前鸿蒙原生后端内的 Surge 兼容能力：数据位置、匹配语义、模块章节支持矩阵、脚本 API、UI/MCP 入口、并发与安全边界，以及已经执行/尚未执行的验证。
 
-结论先说清楚：**这是"Surge 语法子集 + 插件模块子集"的兼容层，不是 Surge 运行时等价物。** 未实现的章节会被忽略而不是猜测执行；`PROXY` 只表示放行，不会选择代理节点；`[MITM]` 主机名会被记录但不会触发 MITM；`requires-body` 会被记录但不改变脚本执行时机。设备侧验证仍为 0。
+结论先说清楚：**这是"Surge 语法子集 + 插件模块子集"的兼容层，不是 Surge 运行时等价物。** 未实现的章节会被忽略而不是猜测执行；`PROXY` 只表示放行，不会选择代理节点。已接线的是：`[MITM]` 主机名会扩展 TLS 解密范围（见 §4.1），`requires-body` 决定请求脚本在头部阶段还是缓冲阶段执行（见 §4）。仍然做不到的是：Surge 的节点选择、命名捕获组/`%` 解码、`[General]` 等章节，以及没有设备时的真机结论。设备侧验证仍为 0。
 
 ## 1. 数据与契约
 
@@ -78,6 +78,8 @@
 | `$notification.post(...)` | 仅写入脚本日志（`console.log`），不弹系统通知 |
 | `$httpClient.get/post/put/delete` | 走 `fetch` 的 public-only 通道（仅 https、拒绝 loopback/私网/链路本地/元数据地址、8 MiB 上限、1.5 s 预算、不跟随 3xx） |
 
+出站策略只有一个实现点：`native-backend/src/script/host.h` 的 `script::RuleFetchUrlError`，由 `script::GuardedRuleFetch` / `script::GuardedRuleRequestFetch` 包在 transport 外层（`native-backend/src/runtime/native_backend.cpp:218`、`:245`）。被拒的 URL 不会到达网络层，回调与脚本错误里拿到的是稳定 token：`insecure_fetch_scheme`（非 https）、`invalid_fetch_url`（URL 内含凭据、含 CR/LF、authority 为空）、`insufficient_fetch_target`（空串或超过 2048 字符）。loopback/私网/链路本地/元数据地址由 `tools::OutboundScope::kPublicOnly` 在传输层二次拒绝，token 为 `blocked_address`。
+
 `$done` 结果合并规则：
 
 - 请求侧脚本：`{method, url, headers, body}` 就地改写；若返回 `{response:{status,headers,body}}` 则生成合成响应并短路。
@@ -86,8 +88,8 @@
 - **请求脚本分两阶段**（`Hook::kOnRequestHead` / `kOnRequest`），**HTTP/1.1 与 HTTP/2 都覆盖**：
   - `requires-body=false`：在**头部阶段**执行，早于请求正文读取（H2 是在 HEADERS 帧到达、DATA 之前）。此时 `$request.body` 为空；脚本返回的 `method`/`url`/`headers`/`body` 与合成响应都生效。
   - 头部阶段返回的 `body` 记为**替换正文**（`request_body_replaced`）：客户端自己的字节仍会被读完（保持连接可用），但只有替换正文被转发，`Content-Length` 按替换正文重算。
-  - `requires-body=true`：在正文缓冲完成后执行，能看到完整 body。若消息声明了正文（`Content-Length > 0` 或非 identity `Transfer-Encoding`；响应排除 1xx/204/304）而正文为空，则跳过并写 trace `surge-plugin:requires-body-skip:<plugin>`。
-  - 两阶段互斥：`kOnRequestHead` 跑过的交换体会置 `request_head_intercepted`，`kOnRequest` 不会再跑同一脚本。HTTP/2 目前只有缓冲阶段，`requires-body=false` 脚本在那里退化为正文就绪后执行（行为正确，时序不提前）。
+  - `requires-body=true`：在正文缓冲完成后执行，能看到完整 body。若消息声明了正文（`Content-Length > 0` 或非 identity `Transfer-Encoding`；响应排除 1xx/204/205/304，判定统一走 `http1::StatusForbidsBody`：HTTP/1.1 与 HTTP/2 的合成响应、上游 205/1xx 的正文丢弃、捕获索引的 `response_bytes` 都用同一个谓词，205 因此不再出现「声明有正文却一个字节都不发」的歧义）而正文为空，则跳过并写 trace `surge-plugin:requires-body-skip:<plugin>`。
+  - 两阶段互斥：`kOnRequestHead` 跑过的交换体会置 `request_head_intercepted`，`kOnRequest` 不会再跑同一脚本。HTTP/2 同样有头部阶段：`ProtocolSession::H2` 在 HEADERS 帧到达、任何 DATA 之前执行，因此 `requires-body=false` 脚本与 REJECT 都能在上传完成前决策。
   - 头部阶段返回合成响应或 REJECT 时，客户端正文**不会被读取**：HTTP/1.1 在响应后关闭连接；HTTP/2 丢弃该流的 DATA 但仍归还流控窗口，连接与其他流继续可用。
 
 ### 4.1 `[MITM]` 与 TLS 解密
@@ -131,11 +133,14 @@
 3. 头部阶段的正文替换需要客户端把已声明的正文发完（HTTP/1.1 会读完再转发，HTTP/2 会丢弃后续 DATA）；它改变的是**上游收到的正文与 `Content-Length`**，不是客户端要发的字节数。若客户端中途断开，HTTP/1.1 连接不可复用。
 4. `[Map Local]` 支持模块内嵌文件（内存直出）；未内嵌的路径仍只能读 SupportRoot 上已存在的文件。
 5. `[URL Rewrite]` 使用 `std::regex` 的捕获展开，命名捕获组、`%` 解码等 Surge 扩展未实现。
-6. 任何一条规则/模块格式错误都会使整份文档校验失败，进而阻止 `RuleEngine::Apply`——与既有规则一致，但对"导入社区模块"是硬失败而非跳过坏条目。
+6. 任何一条规则/模块格式错误都会使整份文档校验失败，进而阻止 `RuleEngine::Apply`——与既有规则一致，但对"导入社区模块"是硬失败而非跳过坏条目。校验发生在写事务之前（`NativeBackend::CommitDocuments`，`native-backend/src/runtime/native_backend.cpp`），而 `RuleEngine::Apply` 只有在全部表加载通过后才替换拦截链（`native-backend/src/runtime/rule_engine.cpp`）：坏导入不会推进 `revision`、不会改动已落盘的规则文件，已生效快照继续按原规则匹配。
 7. `$persistentStore` 写入的 `surge_store.json` 是脚本数据，不登记在 24 条存储路径内，也不参与事务/版本管理；外部直接改写不会被感知。
 8. 跨进程/多实例同写仍由既有写租约限制（第二个实例初始化失败），本轮未扩展。
+9. 头部阶段提前应答（合成响应/REJECT）后仍在继续上传的 HTTP/2 客户端：该流被 `RST_STREAM` 关闭，后续 DATA 丢弃，但连接级流控信用按 RFC 9113 §6.9 归还（`native-backend/src/runtime/protocol.cpp` 的 `pending.end()` 与 `started` 分支），连接与其他流继续可用。HTTP/1.1 没有多路复用，提前应答后连接不可复用，未读正文随连接一起丢弃。头部阶段的**正文替换**不属此列：HTTP/1.1 会读完客户端正文并保持复用（`PRODUCTION.protocol` 有 keep-alive 复用用例），HTTP/2 丢弃后续 DATA 而转发替换正文。
 
-## 8. 验证记录（2026-12-15）
+## 8. 验证记录（按日期）
+
+### 8.1 2026-12-15 基线门禁与单元测试
 
 已执行并通过：
 
@@ -143,11 +148,19 @@
 - `tool/ci_native.ps1 -HostOnly`：退出 0；阶段 contracts / native-host / arkts-node / material-policy / api26-config / shadow-and-entry / audit 全部通过；`CI_TOTAL 44.28 s`。
 - CTest：**66/66 通过**，其中 `SURGE.rules` 覆盖规则解析、匹配、拒绝短路、插件模块解析、插件运行时的 URL Rewrite/Map Local/Header Rewrite/脚本/`$httpClient`/`$persistentStore`、`requires-body` 守卫（有/无正文两态）、`[MITM]` 并集与 `%APPEND%`/`-host` 归一化、`srg`/`plg` id、6 个 MCP 工具；`PRODUCTION.integration` 覆盖 `DecryptHostAllowed()` 的白名单/黑名单/模块加入/模块排除四种组合，以及 `get_ssl_proxying_list` 的 `moduleMitmHostnames`/`moduleMitmCount` 与"不写入 config.cnf"。
 - 变异验证：把 `requires-body` 守卫改成恒假后 `SURGE.rules` 失败；把 `[MITM]` 排除循环清空后 `PRODUCTION.integration` 失败；均已还原。
+### 8.2 2026-12-16 R16 补证
+
+- A3 原子性（2026-12-16）：`PRODUCTION.integration` 新增 `TestRejectedImportKeepsState`——好导入后 `revision==2` 且 `request_surge.json` 已落盘；提交含未知 `type` 的坏文档返回错误，`revision`、落盘字节、事务目录均不变；随后好导入仍可应用。`SURGE.rules` 新增 `TestRejectedSnapshotKeepsChain`——`RuleEngine` 应用 v2 后拒绝 v3，链上 `applied_version` 仍为 2 且旧规则继续命中，恢复导入 v3 才替换规则集。
+- A3 变异（2026-12-16）：把校验挪到写事务之后（`import-validate-last`）→ `FAIL: essential: a rejected import leaves the persisted bytes unchanged` 与 `FAIL: ... prepares no transaction on disk`，已还原。
+- A1 防漂移检查（2026-12-16）：`tool/check_surge_docs.py` 进入 `tool/ci_native.ps1` 的 `contracts` 阶段，先跑 `--self-test` 证明检查器自身能失败，再检查真实文档——契约计数（23/44/13/51、24 条存储路径）、`[MITM]`/`requires-body` 的"已接线"表述与 §7 已知边界必须与代码一致。篡改计数或把已知边界改写成"已实现"会被它拦下（自检内置这两类反例）。
+- A4 协议收口：`PRODUCTION.protocol` 新增两例。①HTTP/1.1 keep-alive：同一客户端连接先 `POST /rewrite-body`（声明 5 字节正文），上游只收到替换正文（`Content-Length: 18`，断言 `/rewrite-body|18`），随后 `GET /second` 在同一连接上被正确解析（断言 `/second|0`）。②HTTP/2 提前应答：流 1 只发 HEADERS 拿到 418 `h2-early` 后继续上传 32 KiB DATA，断言代理归还连接级流控信用（`WINDOW_UPDATE` stream 0），随后流 3 在同一连接上正常完成（`after-early`）。修的是真实缺陷：`pending.end()` 与 `started` 分支原先只回 `RST_STREAM`，不归还连接窗口。
+- A4 变异：去掉新增的 `connection.SendWindowUpdate(0, event.flow_control_bytes)` → `FAIL: DATA on a closed h2 stream returns connection-level credit`，已还原。
 - Node ArkTS 替代测试：**216/216 通过**，含新增 `surge rules and plugins expose structured native forms`；`NativeUiCatalog` 44 项断言同步。
 - 功能审计：`blocking: 0`、`contract_mismatch: 0`、`stale: 0`、`integration_errors: 0`、`unverified: 11`（设备项，未手改）。
 - Debug 与 Release HAP 均构建成功并通过包内容检查（`build/native-delivery/Debug|Release/entry-default-signed.hap`）。
 
-环境说明与未验证项：
+### 8.3 环境说明与未验证项
+
 
 - 本机沙箱禁止子进程写入 `%TEMP%`，直接运行 CTest 时文件系统用例会以 `filesystem error: cannot create directories: Permission denied` 失败；将 `TEMP`/`TMP` 指向工作区内目录后 66/66 通过。这是执行环境限制，不是代码失败，但也意味着**必须**在该环境下带 `TEMP` 重定向复跑门禁才可信。
 - 修正了 `native-backend/tests/test_mcp_tools.cpp` 的一个 Windows 专属测试缺陷：它把含反斜杠的归档路径直接拼进 JSON，`\b`/`\t` 被当作合法转义解析，导致 `historyId` 路径形态断言在这台机器上失败；改为 JSON 转义后通过。生产解析逻辑未改。

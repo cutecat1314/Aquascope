@@ -378,3 +378,45 @@ python tool/device_acceptance.py --hdc "<SDK>\default\openharmony\toolchains\hdc
 **真机复验**（`build/device-test/r7-p5/case-5.7-fix.json`，7 张截图，新 Debug HAP `6f2144aa…`）：100 KiB 记录在 auto 模式显示 hex 转储与 `0–4096 / 102400 B`，无错误码；「下一页」生效为 `4096–8192 / 102400 B`（hex 偏移 `00001000`）；TEXT / HEX / JSON 显式模式均安全显示 hex，不再出现 `native_dispatch_failed` 或 `invalid_json`。
 
 **状态**：R7P4-57-1 判为 **fixed_and_reverified**，覆盖大正文、TEXT/HEX/JSON、页边界与 offset 翻页子项。按"不覆盖首次失败"原则，P4 的 fail 证据与 `acceptance-summary.json` 的 fail 1 / inconclusive 2 保留不变；迟到响应、消息标签翻页观察项未重测，**5.7 整项不重新宣布 pass**，5.2 / 5.10 仍为 inconclusive。设备与主机清理复核同 P5 标准全绿。
+
+---
+
+## R16 Surge 兼容层设备验收执行单（2026-12-16，`blocked: no authorized device`）
+
+状态：**等设备**。本轮 `hdc list targets` 未执行（无授权设备、会话 PATH 无 `hdc`），`python tool/device_acceptance.py --list` 的 11 项仍为 `unverified`，本文件不改变审计计数，也不含任何设备结论。
+
+### 前置条件
+
+1. 已授权设备（API 20–26，优先 API 26 Release 基线），`hdc list targets` 非 `[Empty]`。
+2. 已安装本轮 Debug HAP（`build/native-delivery/Debug/entry-default-signed.hap`），记录其 SHA-256。
+3. 设备时间与主机一致；主机侧有可用 HTTP 服务（用于验证 rewrite/map-local/脚本改写）。
+4. 客户端已信任本机 CA（仅 `[MITM]` 用例需要），并记录信任状态。
+5. 记录初始状态：`ui_config.json` 的 `enabled`/`redactContent`、`hosts.json` 是否存在、`request_surge.json`/`request_plugin.json` 是否存在、`hdc fport ls` 输出。
+
+### 固定顺序
+
+1. **导入与短路**：用 MCP `create_plugin` 提交一个含 `[Rule]` + 插件的模块（REJECT 规则 + `http-request` 脚本），`setConfig` 打开 `plugin` 类，`list_rules` 确认 `plugins` 与 `surgeRules` 计数。
+2. **REJECT 短路**：在设备浏览器访问被 REJECT 的域名，判定点为"连接被拒绝且抓包列表出现该请求"，而不是 DNS 失败。
+3. **头部阶段（HTTP/1.1）**：模块脚本 `requires-body=false`，访问一个会上传正文的页面；断言脚本在正文上传前返回（页面立刻得到合成响应），且 `[Map Local]` 内嵌文件路径直接返回模块内正文。
+4. **头部阶段（HTTP/2）**：访问 h2 站点，脚本返回 `status:418`；断言响应在页面上传完成前出现，且同一页面上的第二个请求仍能完成（连接未被拖死）。
+5. **正文替换**：模块脚本在头部阶段返回 `body`，上游换成记录端；断言上游收到替换正文与重算后的 `Content-Length`，HTTP/1.1 同连接第二个请求仍被服务。
+6. **`requires-body=true` 守卫**：对无正文请求只发声明，断言脚本被跳过且 trace 出现 `surge-plugin:requires-body-skip:<plugin>`。
+7. **`[MITM]` 加入解密**：模块声明 `[MITM]` 主机，`get_ssl_proxying_list` 的 `moduleMitmHostnames` 含之；实际访问该主机，断言出现解密后的请求详情；再用用户黑名单排除同一主机，断言回到原始 TLS 透传。
+8. **沙箱与出站拒绝**：模块脚本读 `../../ca.key`、`bodies/`、`history/`，断言 `File` 返回错误而不是内容；脚本 `$httpClient.get('http://…')` 与私网地址断言 `insecure_fetch_scheme`/`blocked_address`。
+
+### 判定
+
+- 每步只能落到 `pass / fail / blocked / inconclusive / not reachable in production`。
+- 允许写 `fail`；不得因"主机用例通过"写成设备 `pass`。
+- HTTP/2 流控归还（第 4 步的"连接未被拖死"）是设备上唯一能验的部分；主机侧已有确定性用例 `PRODUCTION.protocol`，设备不通过即视为生产集成未达成。
+
+### 证据格式
+
+`build/device-test/r16/<case>-api<API>-<timestamp>.json`：只保留状态、计数、布尔断言、HAP SHA-256、提交 SHA、设备型号/API、脱敏截图与日志；不得保存 token、Cookie、完整正文、私钥或代码中的秘密。每个用例附"初始状态 / 实际步骤 / 判定 / 清理结果"。
+
+### 清理与回滚
+
+1. 关闭抓包与 VPN；`ui_config.json` 还原 `enabled=false, redactContent=true`。
+2. 删除本轮导入的 `request_surge.json`/`request_plugin.json` 或恢复导入前字节；确认 `hosts.json` 复原。
+3. `hdc fport ls` 清空（正/反向都清），确认 9127/9099/18080 无 LISTEN、无 `vpn-tun` 与 `:vpn` 进程。
+4. 若第 7 步改过黑名单，恢复原值并重新导出 `get_ssl_proxying_list` 记录。

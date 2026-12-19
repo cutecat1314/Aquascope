@@ -101,6 +101,7 @@ API 25 无官方 `6.x(25)` 映射，未构建；API 12/18 属于已废弃的下�
 
 - 其 `@since` 采用"HMS 版本(API)"写法，实测 `scanBarcode.startScanForResult` 与 `systemShare.ShareController` 均为 `4.1.0(11)`，API 部分低于 20，满足下限；
 - 但运行时依赖 HMS Core，`compatibleSdkVersion=20` 的构建成功**不代表**无 HMS 的设备上扫码/分享可用。代码里对应路径已有失败分支（`OhosServices.ets`），实际表现需设备验证。
+- 编译期的多设备（syscap）警告按 SDK 自带 `@syscap` 标签用 `canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')` / `canIUse('SystemCapability.Collaboration.SystemShare')` 守卫（2026-12-18 起）；缺能力时同样抛 `scan_unavailable` / `share_unavailable`。
 
 ## 9. 已知行为差异（不是编译期能发现的）
 
@@ -217,8 +218,8 @@ python tool/api26_adaptation_check.py
 | 请求详情 | ArkUI `List`/`Text`/`Image`（7）、`pasteboard`（6/7）、分享（可选） | ≤20 | 可用 | 可用 | 分享不可用：`share_unavailable` |
 | 流量规则 | ArkUI 表单、原生规则引擎、文件选择器（9） | ≤20 | 可用 | 可用 | 文件选择失败沿用 `picker_*` 文案 |
 | 工具箱：二维码生成 | ArkUI `Canvas`（8）+ 原生编码 | ≤20 | 可用 | 可用 | — |
-| 工具箱：扫码 | HMS ScanKit `startScanForResult`（4.0.0(10)）/ `detectBarcode.decode`（4.1.0(11)），syscap `SystemCapability.Multimedia.Scan` | HMS 10 / 11 | 视 HMS Core：可用 / 不可用 | 同左 | `scan_unavailable` 提示，引导手动输入 |
-| 工具箱：系统分享 | HMS ShareKit `ShareController` / `SharedData`（4.1.0(11)） | HMS 11 | 视 HMS Core：可用 / 不可用 | 同左 | `share_unavailable` 提示，引导复制或导出 |
+| 工具箱：扫码 | HMS ScanKit `startScanForResult`（4.0.0(10)）/ `detectBarcode.decode`（4.1.0(11)），syscap `SystemCapability.Multimedia.Scan.ScanBarcode`（`canIUse` 守卫） | HMS 10 / 11 | 视 HMS Core：可用 / 不可用 | 同左 | `scan_unavailable` 提示，引导手动输入 |
+| 工具箱：系统分享 | HMS ShareKit `ShareController` / `SharedData`（4.1.0(11)），syscap `SystemCapability.Collaboration.SystemShare`（`canIUse` 守卫） | HMS 11 | 视 HMS Core：可用 / 不可用 | 同左 | `share_unavailable` 提示，引导复制或导出 |
 | 工具箱：打开链接 | `bundleManager.canOpenLink`（12）+ `startAbility`（9） | 12 | 可用 | 可用 | 无匹配应用：入口置灰（`canLaunchUrl=false`） |
 | 证书 | `certManager.getCertificateStorePath`（18）、picker（9）、`fileIo`（9） | 18 | 可用（18 < 20） | 可用 | 取不到系统 CA 路径：传空目录，回退 OpenSSL 默认信任路径，应用不因此初始化失败 |
 | 历史 | `fileIo`（9）、picker（9）、可选分享 | ≤20 | 可用 | 可用 | 分享不可用同上 |
@@ -235,7 +236,7 @@ python tool/api26_adaptation_check.py
 
 1. **降级不是失败**：VPN 授权观察者与 `protectProcessNet` 在 API 20–25 上都有等价路径（系统弹窗 + 状态轮询、包名过滤），不会弹出错误，也不会崩溃。
 2. **不可用必须有文案**：HMS 扫码/分享、VPN 扩展、后台任务、授权超时 5 类能力缺失都会抛带稳定 code 的 `Error`，由 `NativeUiErrors` 映射到 base/zh_CN/en_US 三套文案；未知错误仍回退原文，避免丢失诊断信息。
-3. **`canIUse` 与本仓库的选择**：能力检测统一用 `typeof X.member === 'function'` / `!== 'function'`。原因是这些调用点的高版本差异是"成员是否存在"，而 `canIUse` 需要准确的 SystemCapability 字符串；猜错会反而把可用功能判成不可用。`tool/api_compat_scan.py` 也把 `typeof` 与 `canIUse` 都识别为 `GUARDED`。
+3. **能力检测的两种写法**：成员级差异（新版本增加的成员）仍用 `typeof X.member === 'function'` / `!== 'function'`；SDK 在 `@syscap` 标签里给出了明确 SystemCapability 的 API（扫码 `SystemCapability.Multimedia.Scan.ScanBarcode`、分享 `SystemCapability.Collaboration.SystemShare`、加密 `...CryptoFramework.Rand` / `.MessageDigest`）改用 `canIUse('<syscap>')` 守卫。`canIUse` 的字符串必须与 SDK 标签逐字一致，猜错会把可用功能判成不可用；`tool/api_compat_scan.py` 把 `typeof` 与 `canIUse` 都识别为 `GUARDED`。加密 API 的 `@syscap` 带 `[since …]` 版本区间，编译器无法把 `canIUse` 字面量与带后缀的标签匹配（CI 2026-12-18 实测），所以两处加密调用另加 SDK 的 `@SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP, SuppressWarningsType.COMPATIBILITY] })` 注解，并在注释里写明 `compatibleSdkVersion=20` 高于这些 syscap 的起始版本、守卫仍然保留。
 4. **HMS 与 API 级别不等价**：扫码/分享依赖 HMS Core，`minAPIVersion` 达标不代表可用；反之 HMS Core 存在时 API 20 也可用。此项只能靠运行时探测与文案兜底。
 
 未验证：上述矩阵在 API 20–24 真机/模拟器上的实际表现（尤其 VPN 弹窗、后台任务保活、HMS 缺失场景）本沙箱无法验证；兼容构建结果见第 6 节，属于编译层证据，不等价于运行层。
