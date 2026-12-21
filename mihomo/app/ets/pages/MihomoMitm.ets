@@ -55,6 +55,7 @@ import {
   loadMitmPrefs,
   parseHosts,
   saveMitmPrefs,
+  saveRejectQuic,
   saveUpstreamSetting,
   validateUpstreamSetting
 } from '../data/MitmRoutes';
@@ -159,6 +160,7 @@ struct MihomoMitm {
   @State removeSteps: string[] = removeGuideSteps();
   @State upstreamText: string = '';
   @State upstreamNote: string = UPSTREAM_NOTE_DIRECT;
+  @State rejectQuic: boolean = false;
   /** Standing notice while the VPN extension holds the listener (K22). */
   @State ownershipNote: string = '';
   /** A tunnel session owns the proxy: its CA lives in the extension process. */
@@ -210,6 +212,7 @@ struct MihomoMitm {
     this.scriptsEnabled = prefs.scriptsEnabled;
     this.upstreamText = prefs.upstream;
     this.upstreamNote = prefs.upstream.length > 0 ? upstreamSavedNote(prefs.upstream) : UPSTREAM_NOTE_DIRECT;
+    this.rejectQuic = prefs.rejectQuic;
     this.tunnelRunning = await this.kernelReachable();
     await this.reconcile(this.tunnelRunning);
     await this.refreshCertificateState();
@@ -409,6 +412,49 @@ struct MihomoMitm {
    * Validates and stores the upstream on screen. False when the text is not
    * acceptable: nothing is stored then and the note says why.
    */
+  private async toggleRejectQuic(): Promise<void> {
+    const ctx = this.context;
+    if (ctx === null) {
+      return;
+    }
+    const next: boolean = !this.rejectQuic;
+    try {
+      await saveRejectQuic(ctx, next);
+      this.rejectQuic = next;
+      this.statusLine = next
+        ? '已开启 QUIC 回落（下次启动 VPN 生效：对名单域名拒绝 UDP/443 以回落 TCP HTTPS）'
+        : '已关闭 QUIC 回落（下次启动 VPN 生效）';
+    } catch (err) {
+      this.statusLine = `保存 QUIC 回落开关失败：${(err as Error).message}`;
+    }
+  }
+
+  private async excludeHostFromMitm(host: string): Promise<void> {
+    const target: string = host.trim().toLowerCase();
+    if (target.length === 0) {
+      return;
+    }
+    const current: string[] = parseHosts(this.hostsText);
+    const kept: string[] = [];
+    for (let i = 0; i < current.length; i++) {
+      const pattern: string = current[i];
+      if (pattern === target) {
+        continue;
+      }
+      if (pattern.startsWith('*.') && target.endsWith(pattern.substring(1))) {
+        continue;
+      }
+      kept.push(pattern);
+    }
+    if (kept.length === current.length) {
+      this.exportNotice = `${target} 不在当前域名名单中`;
+      return;
+    }
+    this.hostsText = formatHosts(kept);
+    await this.saveHosts();
+    this.exportNotice = `已将 ${target} 从 MITM 名单移除`;
+  }
+
   private async saveUpstream(): Promise<boolean> {
     const ctx = this.context;
     if (ctx === null) {
@@ -827,6 +873,13 @@ struct MihomoMitm {
                 }
               })
           }, (item: string) => item)
+          Blank()
+          Button(this.rejectQuic ? 'QUIC 回落：开' : 'QUIC 回落：关')
+            .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor(this.rejectQuic ? this.accent : $r('app.color.native_surface'))
+            .fontColor(this.rejectQuic ? Color.White : $r('app.color.native_text'))
+            .onClick(() => { void this.toggleRejectQuic(); })
         }.width('100%')
 
         if (this.visibleRecords().length === 0) {
@@ -899,6 +952,14 @@ struct MihomoMitm {
                     this.exportNotice = ok ? '已复制 HAR 1.2 JSON' : '复制 HAR 失败';
                   });
                 })
+              if (this.selected.stage === 'client-tls') {
+                Button('移除此域名').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
+                  .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_error'))
+                  .onClick(() => {
+                    if (this.selected === null) return;
+                    void this.excludeHostFromMitm(this.selected.host);
+                  })
+              }
             }.width('100%')
             if (this.detailSegments(this.selected).length > 0) {
               Flex({ wrap: FlexWrap.Wrap }) {

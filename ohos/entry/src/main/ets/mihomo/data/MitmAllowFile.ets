@@ -48,17 +48,29 @@ export class DeviceAllowListIo implements AllowListIo {
   }
 
   writeText(path: string, text: string): void {
-    const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, text);
-    } finally {
-      fs.closeSync(file.fd);
+      const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, text);
+      } finally {
+        try {
+          fs.closeSync(file.fd);
+        } catch (_) {
+          // Best-effort close on unwind.
+        }
+      }
+    } catch (err) {
+      throw err instanceof Error ? err : new Error(String(err));
     }
   }
 
   replace(from: string, to: string): void {
-    // 1: an existing destination is replaced.
-    fs.moveFileSync(from, to, 1);
+    try {
+      // 1: an existing destination is replaced.
+      fs.moveFileSync(from, to, 1);
+    } catch (err) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
   }
 }
 

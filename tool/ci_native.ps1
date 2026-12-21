@@ -67,6 +67,15 @@ Start-CiStage 'go-unit'
 if ($LASTEXITCODE -ne 0) { throw 'Go unit tests failed' }
 Stop-CiStage
 
+Start-CiStage 'mcp-build'
+Push-Location (Join-Path $repoRoot 'mcp')
+try {
+  Invoke-Checked npm.cmd @('run', 'build')
+} finally {
+  Pop-Location
+}
+Stop-CiStage
+
 Start-CiStage 'arkts-node'
 $nodeTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'test') -Filter 'ohos_*_test.cjs' |
   Sort-Object Name | ForEach-Object { "test/$($_.Name)" })

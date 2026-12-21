@@ -19,11 +19,19 @@ export interface RecordIo {
 
 class FsRecordIo implements RecordIo {
   list(dir: string): string[] {
-    return fs.listFileSync(dir);
+    try {
+      return fs.listFileSync(dir);
+    } catch (_) {
+      return [];
+    }
   }
 
   readText(path: string): string {
-    return fs.readTextSync(path);
+    try {
+      return fs.readTextSync(path);
+    } catch (_) {
+      return '';
+    }
   }
 }
 
@@ -445,7 +453,11 @@ export interface BodyFileIo {
 
 class FsBodyFileIo implements BodyFileIo {
   list(dir: string): string[] {
-    return fs.listFileSync(dir);
+    try {
+      return fs.listFileSync(dir);
+    } catch (_) {
+      return [];
+    }
   }
 
   remove(path: string): boolean {

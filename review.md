@@ -2939,3 +2939,18 @@ P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"
    - `mcp/src/{controller,tools,server,index}.ts`：扩展至 **14 项 MCP 工具**（新增 `get_rules`、`close_connection`、`get_configs`、`mitm_status`、`mitm_list_requests`、`mitm_get_request_detail`），`tsc` 构建通过。
    - 新增纯 ArkTS 页面 `MihomoMcpGuide.ets`（双树同步，入口「设置 → MCP 智能体连接」），支持脱敏密钥查看/一键复制、`hdc fport` 命令复制及 `mcpServers` JSON 配置复制。
 4. **验证与产物**：交叉编译发布版 arm64 `libmihomo_mitm.so`（`15,892,032 B`）；完整 `tool/ci_native.ps1` 退出码 **0**，总耗时 **46.49s**（Go 2 模块全通过、Node **584/584**、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + `ohos_native_build_test.py` 7/7 × 3）。
+
+## 里程碑 1–2 推进：零编译警告、QUIC 回落/Pinning 剔除与仓库清理（2026-12-22）
+
+1. **ArkTS 零异常警告收口（13→0）**：
+   - `MitmAllowFile.ets`、`MitmRecords.ets`、`VpnAppFilterStore.ets`（双树同步）所有 `fs.*` / `preferences.*` 调用补齐 `try/catch`，消除 ArkTS 编译期全部 13 条 `Function may throw exceptions` 警告。
+2. **MITM 体验补齐**：
+   - `MitmRoutes.ets` + `MihomoVpnAbility.ets` + `MihomoMitm.ets`（双树同步）：接入 `mitm.rejectQuic` 持久化开关与 UI「QUIC 回落：开/关」按钮；对 `client-tls` 证书校验失败（SSL Pinning）抓包记录增加一键「移除此域名」剔除并立即更新热重载名单。
+   - 核实 `MihomoRequests.ets` 已具备单连接「断开」能力（`closeRow(row.id)`），无需重复开发。
+3. **CI 强化与遗留脚本清理**：
+   - `tool/ci_native.ps1` 新增 `mcp-build` 阶段（`npm.cmd run build` 校验 `mcp/` TypeScript 编译）。
+   - `tool/check_native_only.py` 同步移除已退役 C++ 脚本清单，并清理 10 个确认零引用的旧 C++ 时代脚本（`build_openssl_ohos.ps1`、`check_core_abi.py`、`check_native_headers.ps1`、`shadow_compare.{ps1,py}`、`bench_native.py`、`perf_baseline.json`、`gen_huffman_table.py`、`mqtt_proxy_smoke.py`、`takeover_drill.ps1`）。
+   - 更新 `mcp/README.md` 同步 14 项 MCP 工具与 `8898` 端口转发说明。
+4. **验证与边界**：
+   - 完整 `tool/ci_native.ps1 -SdkRoot "$env:DEVECO_SDK_HOME"` 退出码 **0**（`CI_TOTAL 52.36s`，含 `mcp-build` 0.98s、Go 2 模块、Node 584/584、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + 0 条 `Function may throw exceptions` 警告）。
+   - 设备状态：`hdc list targets` 返回 `[Empty]`（设备当前未连接）；因此本次推进与 `2c24097` 尚未在真机重跑 `run-all.ps1` / `90-mcp-device.ps1`，`v1.1.0` 版本号升级与 `dist/unsigned` 发布待确认是否先连真机复测再发版。

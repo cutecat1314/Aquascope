@@ -67,6 +67,7 @@ const DEBUG_FAULT_FILE = 'mihomo/dev-kernel-fault';
 interface MitmTargets {
   hosts: string[];
   port: number;
+  rejectQuic: boolean;
 }
 
 export default class MihomoVpnAbility extends VpnExtensionAbility {
@@ -228,7 +229,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
     // injected lines are stripped first, so a host, port or enable change takes
     // effect on this start instead of accumulating rules.
     const injection: MitmInjection = applyMitmRoutes(template, mitm.hosts.length > 0, mitm.hosts,
-      mitm.port);
+      mitm.port, mitm.rejectQuic);
     if (injection.text !== template) {
       console.info(`mihomo-mitm routes applied=${injection.applied} reason=${injection.reason}`);
     }
@@ -372,7 +373,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
   private async ensureMitmProxy(context: common.Context): Promise<MitmTargets> {
     // The listener port is buildConfig's MITM_PORT, not the stored preference: a
     // rule that points anywhere else would route allow-listed hosts at nothing.
-    const none: MitmTargets = { hosts: [], port: MITM_PORT };
+    const none: MitmTargets = { hosts: [], port: MITM_PORT, rejectQuic: false };
     try {
       const prefs = await loadMitmPrefs(context);
       if (!prefs.enabled || prefs.hosts.length === 0) { return none; }
@@ -390,7 +391,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
         } catch (err) {
           console.warn(`mihomo-mitm allow-list file not refreshed: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const running: MitmTargets = { hosts: hosts, port: MITM_PORT };
+        const running: MitmTargets = { hosts: hosts, port: MITM_PORT, rejectQuic: prefs.rejectQuic };
         return running;
       }
       const legacy: LegacyReport = collectLegacySources(new DeviceLegacyRuleIo(), context.filesDir);
@@ -434,7 +435,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
         `maps=${legacyRules === null ? 0 : legacyRules.maps.length} enabled=${hooksEnabled}`);
       console.info(`mihomo-mitm proxy start ok=${result.ok} error=${result.error}`);
       if (!result.ok) { return none; }
-      const started: MitmTargets = { hosts: hosts, port: MITM_PORT };
+      const started: MitmTargets = { hosts: hosts, port: MITM_PORT, rejectQuic: prefs.rejectQuic };
       return started;
     } catch (err) {
       console.warn(`mihomo-mitm proxy start failed: ${describe(err as Object)}`);

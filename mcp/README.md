@@ -4,14 +4,15 @@ Aquascope 的 MCP Server（stdio）：把设备内 mihomo `external-controller` 
 
 ## 前置
 
-1. 设备已启动 Aquascope VPN（内核 controller 监听设备回环 `127.0.0.1:9090`）。
+1. 设备已启动 Aquascope VPN（内核 controller 监听设备回环 `127.0.0.1:9090`，MITM 只读管理 API 监听 `127.0.0.1:8898`）。
 2. PC 与设备连接，执行端口转发：
 
 ```powershell
 hdc fport tcp:9090 tcp:9090
+hdc fport tcp:8898 tcp:8898
 ```
 
-3. 从 Aquascope 设置页取得 secret。
+3. 从 Aquascope「设置 → MCP 智能体连接」取得 secret 或一键复制客户端 JSON 配置。
 
 ## 构建与运行
 
@@ -26,10 +27,11 @@ node dist/index.js
 
 Server 走 stdio JSON-RPC，stdout 只输出协议帧；诊断写 stderr。
 
-## 工具
+## 工具（14 项）
 
-只读：`list_proxies`、`get_version`、`get_recent_connections`、`get_traffic`。
-写：`select_proxy`（回读确认）、`test_delay`、`test_group_delay`、`update_subscription`。
+- 内核只读：`list_proxies`、`get_version`、`get_recent_connections`、`get_traffic`、`get_rules`、`get_configs`。
+- 内核控制：`select_proxy`（回读确认）、`test_delay`、`test_group_delay`、`update_subscription`、`close_connection`。
+- MITM 只读诊断（需 `hdc fport tcp:8898 tcp:8898`，环境变量 `AQUASCOPE_MITM_ADMIN_URL` 默认 `http://127.0.0.1:8898`）：`mitm_status`、`mitm_list_requests`、`mitm_get_request_detail`。
 
 每个工具带 JSON Schema 与范围校验；错误信息包含可自纠错提示（如合法成员列表）。
 

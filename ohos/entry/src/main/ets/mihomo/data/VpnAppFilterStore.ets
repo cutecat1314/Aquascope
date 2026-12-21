@@ -35,9 +35,13 @@ export async function loadVpnAppFilter(context: common.Context): Promise<VpnAppF
 }
 
 export async function saveVpnAppFilter(context: common.Context, filter: VpnAppFilter): Promise<void> {
-  const clean: VpnAppFilter = sanitizeVpnAppFilter(filter.mode, filter.bundles);
-  const store = await preferences.getPreferences(context, VPN_APP_FILTER_STORE);
-  await store.put(KEY_MODE, clean.mode);
-  await store.put(KEY_BUNDLES, formatBundleList(clean.bundles));
-  await store.flush();
+  try {
+    const clean: VpnAppFilter = sanitizeVpnAppFilter(filter.mode, filter.bundles);
+    const store = await preferences.getPreferences(context, VPN_APP_FILTER_STORE);
+    await store.put(KEY_MODE, clean.mode);
+    await store.put(KEY_BUNDLES, formatBundleList(clean.bundles));
+    await store.flush();
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err));
+  }
 }

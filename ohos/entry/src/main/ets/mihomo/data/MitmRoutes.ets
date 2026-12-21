@@ -19,6 +19,7 @@ const KEY_HOSTS: string = 'mitm.allowHosts';
 const KEY_PORT: string = 'mitm.port';
 const KEY_SCRIPTS: string = 'mitm.scriptsEnabled';
 const KEY_UPSTREAM: string = 'mitm.upstream';
+const KEY_REJECT_QUIC: string = 'mitm.rejectQuic';
 
 export interface MitmPrefs {
   enabled: boolean;
@@ -32,6 +33,8 @@ export interface MitmPrefs {
    * origin directly.
    */
   upstream: string;
+  /** When true, injects UDP/443 REJECT rules for allow-listed hosts so QUIC falls back to TCP HTTPS. */
+  rejectQuic: boolean;
 }
 
 export interface MitmInjection {
@@ -72,13 +75,15 @@ export async function loadMitmPrefs(context: common.Context): Promise<MitmPrefs>
     const portText: string = await store.get(KEY_PORT, '8899') as string;
     const scriptsText: string = await store.get(KEY_SCRIPTS, 'true') as string;
     const upstreamText: string = await store.get(KEY_UPSTREAM, '') as string;
+    const rejectQuic: boolean = (await store.get(KEY_REJECT_QUIC, 'false')) === 'true';
     const port: number = Number(portText);
     const prefs: MitmPrefs = {
       enabled: enabled,
       hosts: parseHosts(hostsText),
       port: port > 0 ? port : 8899,
       scriptsEnabled: parseScriptSwitch(scriptsText),
-      upstream: typeof upstreamText === 'string' ? upstreamText.trim() : ''
+      upstream: typeof upstreamText === 'string' ? upstreamText.trim() : '',
+      rejectQuic: rejectQuic
     };
     return prefs;
   } catch (err) {
@@ -151,6 +156,16 @@ export async function saveUpstreamSetting(context: common.Context, upstream: str
   try {
     const store = await preferences.getPreferences(context, MITM_PREF_STORE);
     await store.put(KEY_UPSTREAM, upstream.trim());
+    await store.flush();
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
+export async function saveRejectQuic(context: common.Context, rejectQuic: boolean): Promise<void> {
+  try {
+    const store = await preferences.getPreferences(context, MITM_PREF_STORE);
+    await store.put(KEY_REJECT_QUIC, rejectQuic ? 'true' : 'false');
     await store.flush();
   } catch (err) {
     throw err instanceof Error ? err : new Error(String(err));
