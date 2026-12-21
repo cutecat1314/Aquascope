@@ -73,6 +73,33 @@ func TestRecorderPersistsBodyPaths(t *testing.T) {
 	}
 }
 
+func TestRecorderPruningRemovesBodiesOfEvictedRecords(t *testing.T) {
+	dir := t.TempDir()
+	rec := newRecorder(dir, 1<<20, 2)
+	for i := 1; i <= 3; i++ {
+		id := idFor(int64(1000 * i))
+		req := rec.saveBody(id, "req", []byte("request"))
+		resp := rec.saveBody(id, "resp", []byte("response"))
+		if req == "" || resp == "" {
+			t.Fatalf("save bodies for %s: req=%q resp=%q", id, req, resp)
+		}
+		rec.add(sessionRecord{ID: id, StartedAt: int64(i), ReqBodyFile: req, RespBodyFile: resp})
+	}
+	if docs := recordDocs(t, dir); len(docs) != 2 {
+		t.Fatalf("record documents = %v, want 2", docs)
+	}
+	for _, name := range []string{"1000-1.req", "1000-1.resp"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("evicted body %s still exists (err=%v)", name, err)
+		}
+	}
+	for _, name := range []string{"2000-1.req", "2000-1.resp", "3000-1.req", "3000-1.resp"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("retained body %s missing: %v", name, err)
+		}
+	}
+}
+
 func TestRecorderLoadSkipsMalformedDocuments(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{not json"), 0o600); err != nil {

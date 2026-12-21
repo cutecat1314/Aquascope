@@ -8,7 +8,6 @@
  * 运行在 VPN 扩展进程里，只有写到磁盘的记录两个进程都能看到）。没有匹配报文时显示
  * 原因，不渲染任何占位报文；隧道记录如实标注未解密，报文体被保留策略清理时也如实说明。
  */
-import { common } from '@kit.AbilityKit';
 import { ConnectionRow, formatBytes } from '../data/ConnectionsModel';
 import {
   CONNECTION_FAVORITES_LIMIT,
@@ -17,14 +16,20 @@ import {
   saveFavorites,
   toggleFavorite
 } from '../data/ConnectionLibrary';
-import { bodyPreview, MitmRecord } from '../data/MitmApi';
+import {
+  BODY_KIND_ERROR,
+  MitmBodyPreview,
+  MitmRecord,
+  bodyCaption,
+  bodyNotice,
+  recordBodyPreview
+} from '../data/MitmApi';
 import {
   bodyFile,
   formatClock,
   headerLines,
   loadRecordsFromDisk,
   matchRecords,
-  MITM_BODY_PREVIEW_BYTES,
   MITM_RECORD_LIMIT,
   recordLabel
 } from '../data/MitmRecords';
@@ -84,8 +89,8 @@ struct MihomoSessionDetail {
   @State loaded: boolean = false;
   @State loadError: string = '';
   @State selected: number = 0;
-  @State reqPreview: string = '';
-  @State respPreview: string = '';
+  @State reqPreview: MitmBodyPreview = new MitmBodyPreview();
+  @State respPreview: MitmBodyPreview = new MitmBodyPreview();
   @State favorite: boolean = false;
   private previewKey: string = '';
   private filesDir: string = '';
@@ -118,7 +123,12 @@ struct MihomoSessionDetail {
 
   private loadFavorite(): void {
     try {
-      this.filesDir = (getContext(this) as common.UIAbilityContext).filesDir;
+      const host = this.getUIContext().getHostContext();
+      this.filesDir = host === undefined ? '' : host.filesDir;
+      if (this.filesDir.length === 0) {
+        this.favorite = false;
+        return;
+      }
       const loaded = loadFavorites(this.filesDir);
       this.favorite = loaded.ok && hasFavorite(loaded.state, this.row.id);
     } catch (_) {
@@ -162,8 +172,11 @@ struct MihomoSessionDetail {
   /** 读取捕获目录里的报文；目录不存在按“没有报文”处理，读取异常才记为错误。 */
   private loadRecords(): void {
     try {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      this.records = loadRecordsFromDisk(ctx.filesDir, MITM_RECORD_LIMIT);
+      const host = this.getUIContext().getHostContext();
+      if (host === undefined || host.filesDir.length === 0) {
+        throw new Error('页面上下文不可用（页面可能已销毁）');
+      }
+      this.records = loadRecordsFromDisk(host.filesDir, MITM_RECORD_LIMIT);
       this.loadError = '';
     } catch (err) {
       this.records = [];
@@ -195,12 +208,12 @@ struct MihomoSessionDetail {
     }
     this.previewKey = key;
     if (record === null) {
-      this.reqPreview = '';
-      this.respPreview = '';
+      this.reqPreview = new MitmBodyPreview();
+      this.respPreview = new MitmBodyPreview();
       return;
     }
-    this.reqPreview = bodyPreview(bodyFile(record, 'request'), MITM_BODY_PREVIEW_BYTES);
-    this.respPreview = bodyPreview(bodyFile(record, 'response'), MITM_BODY_PREVIEW_BYTES);
+    this.reqPreview = recordBodyPreview(record, 'request');
+    this.respPreview = recordBodyPreview(record, 'response');
   }
 
   private select(index: number): void {
@@ -278,8 +291,12 @@ struct MihomoSessionDetail {
     return kind === 'request' ? '该请求没有报文头。' : '该响应没有报文头。';
   }
 
-  private bodyText(kind: string): string {
+  private preview(kind: string): MitmBodyPreview {
     return kind === 'request' ? this.reqPreview : this.respPreview;
+  }
+
+  private bodyText(kind: string): string {
+    return this.preview(kind).text;
   }
 
   private bodyNote(kind: string): string {
@@ -293,10 +310,23 @@ struct MihomoSessionDetail {
     if (bodyFile(record, kind).length === 0) {
       return kind === 'request' ? '该请求没有报文体。' : '该响应没有报文体。';
     }
-    if (this.bodyText(kind).length === 0) {
-      return '报文体文件已不存在（可能被保留策略清理），无法显示。';
+    const preview = this.preview(kind);
+    if (preview.kind === BODY_KIND_ERROR) {
+      return bodyNotice(preview, '');
     }
-    return record.truncated ? '报文体在代理侧已被截断（超过上限），以上为截断后的内容。' : '';
+    const notes: string[] = [];
+    const notice = bodyNotice(preview, '报文体为空。');
+    if (notice.length > 0) {
+      notes.push(notice);
+    }
+    const caption = bodyCaption(preview);
+    if (caption.length > 0) {
+      notes.push(caption);
+    }
+    if (record.truncated) {
+      notes.push('报文体在代理侧已被截断（超过上限），以上为截断后的内容。');
+    }
+    return notes.join(' · ');
   }
 
   private errorText(): string {

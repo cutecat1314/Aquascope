@@ -110,6 +110,7 @@ export struct NativeAboutPage {
               Image($r('app.media.app_icon')).width(76).height(76).borderRadius(18).objectFit(ImageFit.Contain)
               Text($r('app.string.app_name')).fontSize(25).fontWeight(FontWeight.Bold).fontColor($r('app.color.native_text'))
               Text($r('app.string.native_about_edition')).fontSize(12).fontColor(this.accent)
+              Text($r('app.string.native_about_tagline')).fontSize(13).fontColor(this.accent).textAlign(TextAlign.Center)
               Text($r('app.string.native_about_description')).fontSize(13).fontColor($r('app.color.native_muted')).textAlign(TextAlign.Center)
             }.width('100%').padding({ top: 28, bottom: 28, left: 16, right: 16 })
           }

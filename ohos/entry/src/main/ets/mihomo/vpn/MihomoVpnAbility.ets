@@ -25,6 +25,8 @@ import { clearRuntimeRecord, writeRuntimeRecord } from '../data/RuntimeRecord';
 import { DeviceReloadIo, kernelHomeDir } from '../data/ConfigFiles';
 import { DeviceModuleIo } from '../data/ModuleFiles';
 import { loadModules, moduleDir } from '../data/ModuleStore';
+import { buildVpnAppSelection, VpnAppSelection } from '../data/VpnAppFilter';
+import { loadVpnAppFilter } from '../data/VpnAppFilterStore';
 import {
   appendLegacySources,
   moduleDnsSources,
@@ -42,7 +44,7 @@ import {
   mergeHookDeclarations
 } from '../data/MitmHooks';
 import { ScriptTaskHost, deviceTaskHostPort } from '../script/ScriptTaskHost';
-import { DeviceBundledEngineIo, enginePresent, installBundledEngine } from '../script/ScriptEngine';
+import { DeviceBundledEngineIo, installBundledEngine, loadPackagedEngine } from '../script/ScriptEngine';
 import { buildConnectionRows, ConnectionRow } from '../data/ConnectionsModel';
 import {
   CONNECTION_HISTORY_LIMIT,
@@ -155,7 +157,8 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
       await host.start();
       if (this.destroyed) { host.stop(); }
     } catch (err) {
-      console.warn(`mihomo-script host start failed: ${describe(err as Object)}`);
+      const stack = err instanceof Error && err.stack !== undefined ? err.stack : '';
+      console.warn(`mihomo-script host start failed: ${describe(err as Object)} ${stack}`);
     }
   }
 
@@ -166,7 +169,11 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
    * "engine not installed" instead of failing the tunnel.
    */
   private async ensureBundledEngine(): Promise<void> {
-    if (enginePresent(this.context.filesDir)) { return; }
+    const packaged = loadPackagedEngine();
+    console.info(`mihomo-script packaged engine ok=${packaged.ok} error=${packaged.error}`);
+    if (packaged.ok) {
+      return;
+    }
     try {
       const result = await installBundledEngine(new DeviceBundledEngineIo(this.context), this.context.filesDir);
       console.info(`mihomo-script bundled engine ok=${result.ok} path=${result.path} error=${result.error}`);
@@ -228,11 +235,18 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
     template = injection.text;
     template = this.syncModuleRulesAtStart(context, template);
 
+    // Split tunnelling is a property of the TUN, not of the kernel template, so
+    // it is read from preferences on every start. The UI saves without
+    // restarting; the new selection applies to the next tunnel.
+    const appSelection: VpnAppSelection = buildVpnAppSelection(
+      await loadVpnAppFilter(context),
+      want.bundleName ?? this.context.applicationInfo.name);
+
     let tunFd = -1;
     const tunAt: number = Date.now();
     try {
       this.connection = vpnExtension.createVpnConnection(this.context as vpnExtension.VpnExtensionContext);
-      tunFd = await this.connection.create({
+      const tunConfig: vpnExtension.VpnConfig = {
         addresses: [{
           address: { address: TUN_ADDRESS, family: 1 },
           prefixLength: TUN_PREFIX
@@ -245,12 +259,19 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
           isDefaultRoute: true
         }],
         dnsAddresses: [DNS_SERVER],
-        // Kernel outbound sockets must bypass the TUN it is servicing.
-        blockedApplications: [want.bundleName ?? this.context.applicationInfo.name],
         mtu: TUN_MTU,
         isIPv4Accepted: true,
         isIPv6Accepted: false
-      });
+      };
+      // The two lists are mutually exclusive. The selection already contains the
+      // self exclusion for "off"/"block" and omits Aquascope for "allow", which
+      // keeps the kernel's own outbound sockets out of the TUN it services.
+      if (appSelection.trustedApplications.length > 0) {
+        tunConfig.trustedApplications = appSelection.trustedApplications;
+      } else {
+        tunConfig.blockedApplications = appSelection.blockedApplications;
+      }
+      tunFd = await this.connection.create(tunConfig);
     } catch (err) {
       this.failAndQuit(`tun creation failed: ${describe(err as Object)}`);
       return false;

@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import struct
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from api26_adaptation_check import load_json5
 
@@ -15,10 +15,11 @@ KERNEL_EXPORTS = {
     'mihomo_stop', 'mihomo_is_running', 'mihomo_last_error',
     'mihomo_free_string', 'mihomo_set_log_level',
 }
-LIBS = ('libmihomo.so', 'libmihomo_napi.so')
-ENGINE_RAW = 'resources/rawfile/engine/libmihomo_script.so'
+LIBS = ('libmihomo.so', 'libmihomo_napi.so', 'libmihomo_script.so')
+ENGINE_LIB = 'libs/arm64-v8a/libmihomo_script.so'
 ENGINE_EXPORTS = (b'MihomoScriptExecJSON', b'MihomoScriptFreeString')
 PAGE = 'mihomo/pages/MihomoIndex'
+MAX_HAP_BYTES = 60 * 1024 * 1024
 
 
 def require(condition: bool, message: str) -> None:
@@ -72,6 +73,10 @@ def check_elf(data: bytes, name: str) -> None:
         require(not (KERNEL_EXPORTS - exports), f'{name}: missing C ABI {KERNEL_EXPORTS - exports}')
         require(len(data) > 5 * 1024 * 1024, f'{name}: kernel is a stub')
         require(b'v1.19.35' in data, f'{name}: missing pinned kernel version')
+    elif name == 'libmihomo_script.so':
+        require(len(data) > 1024 * 1024, f'{name}: engine is a stub')
+        require(all(symbol in data for symbol in ENGINE_EXPORTS),
+                f'{name}: missing script engine exports')
     else:
         allowed |= {'libc++_shared.so', 'libace_napi.z.so'}
         require({'libc++_shared.so', 'libace_napi.z.so'} <= needed, f'{name}: missing runtime dependency')
@@ -85,6 +90,10 @@ def check_elf(data: bytes, name: str) -> None:
 def check_module(module: dict, pages: dict) -> None:
     require(module['mainElement'] == 'EntryAbility', 'native entry changed')
     require(module['pages'] == '$profile:main_pages', 'main_pages profile not linked')
+    require(module.get('compressNativeLibs') is True,
+            'native libraries must be compressed in the HAP')
+    require(module.get('extractNativeLibs', True) is not False,
+            'compressed native libraries must be extracted at install time')
     extensions = module.get('extensionAbilities', [])
     matches = [item for item in extensions if item['name'] == 'MihomoVpnAbility']
     require(len(matches) == 1, 'MihomoVpnAbility must be declared exactly once')
@@ -94,7 +103,23 @@ def check_module(module: dict, pages: dict) -> None:
             'invalid/private MihomoVpnAbility declaration')
     require(all(item['name'] != 'VpnTunnelAbility' for item in extensions),
             'legacy capture VPN must stay removed')
-    require({'pages/Index', PAGE} <= set(pages['src']), 'missing native or mihomo page route')
+    require({'pages/Index', PAGE, 'mihomo/pages/MihomoArchive'} <= set(pages['src']),
+            'missing native, mihomo or archive page route')
+
+
+def check_arkts_mirror(source: Path, shipped: Path) -> None:
+    """Reject missing files on either side as well as differing ArkTS content."""
+    require(source.is_dir() and shipped.is_dir(), 'mihomo ArkTS source or shipped tree missing')
+    source_files = {path.relative_to(source) for path in source.rglob('*.ets')}
+    shipped_files = {path.relative_to(shipped) for path in shipped.rglob('*.ets')}
+    require(bool(source_files), f'no ArkTS files in mihomo source tree: {source}')
+    missing_shipped = sorted(source_files - shipped_files)
+    missing_source = sorted(shipped_files - source_files)
+    require(not missing_shipped, f'ArkTS files missing from shipped tree: {missing_shipped}')
+    require(not missing_source, f'ArkTS files missing from mihomo/app/ets: {missing_source}')
+    for relative in sorted(source_files):
+        require((source / relative).read_bytes() == (shipped / relative).read_bytes(),
+                f'ArkTS copy drift: {relative}')
 
 
 def check_entry(root: Path = ROOT) -> None:
@@ -106,12 +131,10 @@ def check_entry(root: Path = ROOT) -> None:
             'shipped config differs from mihomo template')
     for name in LIBS:
         check_elf((entry / 'libs/arm64-v8a' / name).read_bytes(), name)
-    bundled = entry / 'src/main/resources/rawfile/engine/libmihomo_script.so'
+    bundled = entry / 'libs/arm64-v8a/libmihomo_script.so'
     require(bundled.is_file() and bundled.stat().st_size > 1024 * 1024,
-            'bundled script engine missing from rawfile (run mihomo/core/build_so.ps1)')
-    for path in (root / 'mihomo/app/ets').rglob('*.ets'):
-        target = entry / 'src/main/ets/mihomo' / path.relative_to(root / 'mihomo/app/ets')
-        require(target.read_bytes() == path.read_bytes(), f'ArkTS copy drift: {target.name}')
+            'bundled script engine missing from libs (run mihomo/core/build_so.ps1)')
+    check_arkts_mirror(root / 'mihomo/app/ets', entry / 'src/main/ets/mihomo')
     package = load_json5(entry / 'oh-package.json5')
     require(package['dependencies'].get('libmihomo_napi.so') ==
             'file:./src/main/cpp/types/libmihomo_napi', 'missing native type package')
@@ -121,6 +144,8 @@ def check_entry(root: Path = ROOT) -> None:
 
 
 def check_hap(hap: Path, root: Path = ROOT) -> None:
+    require(hap.stat().st_size <= MAX_HAP_BYTES,
+            f'HAP exceeds 60 MiB: {hap.stat().st_size} bytes')
     with ZipFile(hap) as package:
         names = package.namelist()
         check_module(json.loads(package.read('module.json'))['module'],
@@ -128,16 +153,21 @@ def check_hap(hap: Path, root: Path = ROOT) -> None:
         require(package.read('resources/rawfile/config.min.yaml') ==
                 (root / 'mihomo/core/config/config.min.yaml').read_bytes(), 'HAP config differs from template')
         require('libs/arm64-v8a/libc++_shared.so' in package.namelist(), 'HAP lacks C++ runtime')
+        for info in package.infolist():
+            if info.filename.startswith('libs/') and info.filename.endswith('.so'):
+                require(info.compress_type == ZIP_DEFLATED,
+                        f'{info.filename}: native library is not Deflate compressed')
         for name in LIBS:
             check_elf(package.read('libs/arm64-v8a/' + name), name)
-        require(ENGINE_RAW in names, 'HAP lacks the bundled script engine')
-        engine = package.read(ENGINE_RAW)
+        require(ENGINE_LIB in names, 'HAP lacks the bundled script engine')
+        engine = package.read(ENGINE_LIB)
         require(len(engine) > 1024 * 1024, 'bundled script engine is a stub')
         require(all(symbol in engine for symbol in ENGINE_EXPORTS),
                 'bundled script engine lacks its exports')
         ark = package.read('ets/modules.abc')
         for symbol in ('MihomoVpnAbility', 'MihomoController', 'MihomoBridge', 'MihomoApi', 'MihomoIndex',
-                       'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome'):
+                       'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome',
+                       'MihomoArchive'):
             require(symbol.encode() in ark, f'{symbol} missing from compiled ArkTS')
 
 

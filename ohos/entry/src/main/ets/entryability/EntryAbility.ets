@@ -11,6 +11,7 @@ import { OhosDocuments, PickedDocument } from '../platform/OhosDocuments';
 import { handleMihomoDevWant } from '../mihomo/DevMihomoEntry';
 import { DEEP_LINK_SEQUENCE_KEY, parseDeepLink, queueDeepLink } from '../mihomo/data/MihomoDeepLink';
 import { mihomoRequested, requestMihomo, restoreMihomo } from '../mihomo/core/MihomoSession';
+import { restoreAppearance } from '../mihomo/config/Appearance';
 export { PickedDocument } from '../platform/OhosDocuments';
 
 export default class EntryAbility extends UIAbility {
@@ -20,6 +21,7 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.clampApplicationFont(this.context.config.fontSizeScale);
+    restoreAppearance(this.context).catch(() => {});
     this.services = new OhosServices(this.context);
     if (!this.runtime.ready()) {
       AppStorage.setOrCreate<string>('nativeUiError', this.runtime.error());
@@ -42,6 +44,7 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.clampApplicationFont(newConfig.fontSizeScale);
+    NativeSystemBars.sync();
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {

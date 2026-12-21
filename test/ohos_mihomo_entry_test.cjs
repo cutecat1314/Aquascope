@@ -1,6 +1,44 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
-const { fixture, tick, deferred } = require('./support/ohos_runtime.cjs');
+const { fixture, tick, deferred, ts } = require('./support/ohos_runtime.cjs');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function deprecatedContextCalls(source, name) {
+  // AST traversal ignores comments and strings; ArkUI decorators can produce
+  // parse diagnostics, but the actual call nodes are still visible.
+  const ast = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const calls = [];
+  function visit(node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'getContext') {
+      calls.push(ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  return calls;
+}
+
+function arktsFiles(root) {
+  return fs.readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+    const filename = path.join(root, entry.name);
+    return entry.isDirectory() ? arktsFiles(filename) : (entry.isFile() && filename.endsWith('.ets') ? [filename] : []);
+  });
+}
+
+test('production ArkTS trees reject deprecated context calls without flagging comments or strings', () => {
+  assert.deepEqual(deprecatedContextCalls('// getContext(this)\nconst s = "getContext(this)";\n', 'fixture.ets'), []);
+  assert.deepEqual(deprecatedContextCalls('function f() { getContext /* spacer */ (this); }', 'fixture.ets'), [1]);
+  for (const dir of ['mihomo/app/ets', 'ohos/entry/src/main/ets',
+    'ohos/entry/src/ohosTest/ets', 'test/native_probe/ohos/entry/src/main/ets']) {
+    for (const file of arktsFiles(path.join(ROOT, dir))) {
+      const hits = deprecatedContextCalls(fs.readFileSync(file, 'utf8'), file);
+      assert.deepEqual(hits, [], `${path.relative(ROOT, file)}: ${hits.join(',')}`);
+    }
+  }
+});
 
 function setup(debug) {
   const f = fixture();
@@ -49,7 +87,7 @@ test('debug EntryAbility dispatches repeated warm-launch commands to the declare
   assert.equal(f.requests(), 1);
 });
 
-function vpnSetup(startOk) {
+function vpnSetup(startOk, filter) {
   const f = fixture();
   const events = [];
   let config;
@@ -59,6 +97,9 @@ function vpnSetup(startOk) {
   } };
   f.stubs['../core/RawConfig'] = { loadKernelConfig: async () => ({ text: 'fixture template', source: 'persisted' }) };
   f.stubs['../core/StartupMetrics'] = { recordStartup: () => {} };
+  if (filter) {
+    f.stubs['../data/VpnAppFilterStore'] = { loadVpnAppFilter: async () => filter };
+  }
   f.stubs['libmihomo_napi.so'].default = {
     setLogLevel: () => ({ ok: true }),
     stop: () => { events.push('stop'); return { ok: true }; },
@@ -76,6 +117,22 @@ test('failed kernel startup destroys its TUN and excludes its own outbound socke
   await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
   assert.deepEqual(f.config().blockedApplications, ['com.aquascope.app']);
   assert.deepEqual(f.events, ['stop', 'destroy']);
+});
+
+test('an allow filter hands VpnConfig only a trusted list without Aquascope', async () => {
+  const f = vpnSetup(true, { mode: 'allow', bundles: ['com.example.browser', 'com.aquascope.app'] });
+  await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
+  assert.deepEqual(f.config().trustedApplications, ['com.example.browser']);
+  assert.equal(f.config().blockedApplications, undefined);
+  f.ability.onDestroy();
+});
+
+test('a block filter keeps Aquascope excluded alongside the selected bundles', async () => {
+  const f = vpnSetup(true, { mode: 'block', bundles: ['com.example.browser'] });
+  await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
+  assert.deepEqual(f.config().blockedApplications, ['com.example.browser', 'com.aquascope.app']);
+  assert.equal(f.config().trustedApplications, undefined);
+  f.ability.onDestroy();
 });
 
 test('ability destruction stops the kernel and submits TUN cleanup synchronously', async () => {

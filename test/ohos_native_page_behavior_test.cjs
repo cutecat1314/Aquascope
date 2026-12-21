@@ -3,7 +3,7 @@
 // they run on the host without the HarmonyOS SDK, and they are written to fail
 // on the obvious regressions: a snapshot that returns its input, a mode switch
 // that keeps a stale result, a draft cleared before native confirms the send,
-// and a history error that hides a classified native cause.
+// and retired screens that reappear beside the active routes.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -80,7 +80,7 @@ test('snapshot isolates scalars but shares the decoded arrays by contract', () =
 
 test('every editor screen copies through snapshot instead of a JSON round-trip', () => {
   const screens = ['NativeToolPages.ets', 'NativeScriptPages.ets',
-    'NativeRulePage.ets', 'NativeMcpPage.ets',
+    'NativeRulePage.ets',
     'NativeDocumentPage.ets'];
   let seen = 0;
   for (const file of screens) {
@@ -97,9 +97,9 @@ test('every editor screen copies through snapshot instead of a JSON round-trip',
       index = source.indexOf('private copy(): NativeEditorResult {', index + body.length);
     }
   }
-  // 12 after A3 removed the two legacy capture screens (NativePausedPage /
-  // NativeReplayPage); every remaining editor screen still copies by snapshot.
-  assert.equal(seen, 12);
+  // 11 after A3 removed the legacy capture screens and this cleanup removed
+  // NativeMcpPage; every remaining editor screen still copies by snapshot.
+  assert.equal(seen, 11);
 });
 
 test('Unicode direction switch clears a finished result and keeps the fields', () => {
@@ -160,12 +160,46 @@ test('JavaScript console output only comes from a finished run', () => {
   assert.match(source, /if \(action === 'reset'\) this\.console = '';/);
 });
 
-test('history failures keep a classified native cause and only fall back for raw text', () => {
-  const source = read('NativeHistoryPage.ets');
-  assert.match(source, /import \{ NativeUiErrors \} from '\.\/NativeUiErrors';/);
-  assert.match(source, /const mapped: ResourceStr = NativeUiErrors\.message\(\(error as Error\)\.message\);/);
-  assert.match(source, /this\.error = typeof mapped === 'string' \? \$r\('app\.string\.native_history_failed'\) : mapped;/);
-  assert.match(source, /Text\(NativeUiErrors\.resolve\(this\.error\)\)/);
-  assert.match(source, /if \(action !== 'history_export'\) this\.data = data;/);
-  assert.doesNotMatch(source, /catch \(_\)/);
+function secondaryHeaders(source) {
+  const headers = [];
+  let cursor = 0;
+  while (true) {
+    const index = source.indexOf('NativeSecondaryHeader(', cursor);
+    if (index === -1) return headers;
+    headers.push(block(source.slice(index), 'NativeSecondaryHeader('));
+    cursor = index + 'NativeSecondaryHeader('.length;
+  }
+}
+
+test('script and JSON editors keep their action only beside the input', () => {
+  const scripts = read('NativeScriptPages.ets');
+  for (const feature of ['javascript', 'websocket']) {
+    const header = secondaryHeaders(scripts).find(call => call.includes(`NativeUiCatalog.title('${feature}')`));
+    assert.ok(header, `${feature} header`);
+    assert.doesNotMatch(header, /\baction\s*:|\bonAction\s*:/);
+  }
+  assert.equal(scripts.match(/\.onClick\(\(\) => this\.run\('run'\)\)/g).length, 1);
+  assert.equal(scripts.match(/\.onClick\(\(\) => this\.send\(\)\)/g).length, 1);
+
+  const tools = read('NativeToolPages.ets');
+  const jsonHeader = secondaryHeaders(tools).find(call => call.includes("NativeUiCatalog.title('jsonTree')"));
+  assert.ok(jsonHeader, 'jsonTree header');
+  assert.doesNotMatch(jsonHeader, /\baction\s*:|\bonAction\s*:/);
+  assert.equal(tools.match(/\.onClick\(\(\) => this\.act\('format'\)\)/g).length, 1);
+  assert.match(tools, /\.onClick\(\(\) => this\.act\('minify'\)\)/);
+});
+
+test('retired capture pages are gone while the active request detail route remains wired', () => {
+  for (const file of ['NativeHistoryPage.ets', 'NativeFavoritesPage.ets', 'NativeMcpPage.ets']) {
+    assert.equal(fs.existsSync(path.join(ets, file)), false, file);
+  }
+  const workspace = read('NativeWorkspace.ets');
+  assert.doesNotMatch(workspace, /\bNative(?:History|Favorites|Mcp)Page\b/);
+  assert.match(workspace, /if \(this\.feature === 'history'\)\s*\{\s*MihomoHistoryPage\(\)/);
+  assert.match(workspace, /if \(this\.feature === 'favorites'\)\s*\{\s*MihomoFavoritesPage\(\)/);
+  assert.match(workspace, /if \(this\.screen === 'detail'\)\s*\{[\s\S]*?NativeRequestDetail\(\)/);
+  assert.match(workspace, /else if \(this\.feature === 'history'\)[\s\S]*?MihomoHistoryPage\(\)/);
+  assert.match(read('NativeAdvancedPage.ets'),
+    /if \(data\.route === 'detail'\) NativeUiStore\.openDetails\(data\.routeTarget\);/);
+  assert.match(read('NativeUiStore.ets'), /static openDetails\(id: string\): void \{/);
 });

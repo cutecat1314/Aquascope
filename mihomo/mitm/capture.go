@@ -33,8 +33,52 @@ type sessionRecord struct {
 	ReqBodyFile  string              `json:"reqBodyFile,omitempty"`
 	RespBodyFile string              `json:"respBodyFile,omitempty"`
 	HookErrors   []string            `json:"hookErrors,omitempty"`
+	Timing       *sessionTiming      `json:"timing,omitempty"`
+	Stage        string              `json:"stage,omitempty"`
 	Error        string              `json:"error,omitempty"`
+	// clock is the live stage breakdown; finish renders it into Timing once
+	// the total is known. Unexported, so it never reaches JSON or disk.
+	clock *stageClock
 }
+
+// sessionTiming is the stage breakdown of one exchange, in whole milliseconds.
+// A zero value means "under 1 ms or not applicable" (a reused connection has no
+// connect or TLS stage, a plain http:// origin has no TLS stage), so the UI
+// lists the stages that ran instead of inventing durations.
+//
+//	connect  TCP handshake towards the origin (or the upstream chain)
+//	tls      TLS handshake towards the origin
+//	upload   writing the request (headers and body) after the connection is up
+//	wait     from the request being written to the first response byte
+//	download from the first response byte to the last one handed to the client
+//	hooks    script hooks of both phases, included in the total but shown apart
+type sessionTiming struct {
+	DNSMs      int64 `json:"dnsMs"`
+	ConnectMs  int64 `json:"connectMs"`
+	TLSMs      int64 `json:"tlsMs"`
+	UploadMs   int64 `json:"uploadMs"`
+	WaitMs     int64 `json:"waitMs"`
+	DownloadMs int64 `json:"downloadMs"`
+	HooksMs    int64 `json:"hooksMs"`
+	TotalMs    int64 `json:"totalMs"`
+	Reused     bool  `json:"reused,omitempty"`
+}
+
+// Failure stages. A record that failed says which leg broke, so the UI never has
+// to guess from the error text: the text itself stays as net/http wrote it.
+const (
+	stageRequest       = "request"        // reading the client's request body
+	stageRequestHooks  = "request-hooks"  // applying a rewritten request
+	stageDial          = "dial"           // TCP/TLS connect towards the origin
+	stageTLS           = "tls"            // origin certificate or handshake
+	stageTimeout       = "timeout"        // deadline while waiting for the origin
+	stageRejected      = "rejected"       // upstream proxy refused the CONNECT
+	stageOrigin        = "origin"         // other origin-leg I/O
+	stageResponse      = "response"       // reading the origin's response
+	stageResponseHooks = "response-hooks" // applying a rewritten response
+	stageClient        = "client"         // writing to the client
+	stageClientTLS     = "client-tls"     // the client refused our certificate
+)
 
 var sensitiveKey = regexp.MustCompile(`(?i)(authorization|cookie|set-cookie|x-api-key|api-key|token|secret|password|session)`)
 
@@ -61,12 +105,15 @@ func maskHeaderValues(in http.Header) map[string][]string {
 // (the VPN extension while the tunnel is up, the UI page while it is down) and
 // the two hold separate library instances: only the files are visible to both.
 type recorder struct {
-	mu      sync.Mutex
-	dir     string
-	maxBody int
-	max     int
-	nextID  int64
-	records []sessionRecord
+	mu          sync.Mutex
+	dir         string
+	maxBody     int
+	max         int
+	nextID      int64
+	records     []sessionRecord
+	persistRE   *regexp.Regexp
+	persistRule string
+	persistMax  int64
 }
 
 func newRecorder(dir string, maxBody, max int) *recorder {
@@ -91,6 +138,7 @@ func (r *recorder) add(rec sessionRecord) {
 	defer r.mu.Unlock()
 	r.records = append(r.records, rec)
 	r.persist(rec)
+	r.persistMatched(rec)
 	if len(r.records) > r.max {
 		r.records = r.records[len(r.records)-r.max:]
 	}
@@ -118,8 +166,9 @@ func (r *recorder) recordFile(id string) string {
 	return filepath.Join(r.dir, id+".json")
 }
 
-// pruneRecordFiles keeps the newest max record documents, so the directory is
-// bounded exactly like the in-memory ring even when two processes share it.
+// pruneRecordFiles keeps the newest max record documents and removes the body
+// files of the records it evicts, so the directory is bounded exactly like the
+// in-memory ring even when two processes share it.
 // Order comes from the creation timestamp encoded in the document name, with
 // the file mtime as tie-breaker, so the result does not depend on how coarse
 // the filesystem timestamps are.
@@ -157,7 +206,15 @@ func (r *recorder) pruneRecordFiles() {
 		return docs[i].mtime.Before(docs[j].mtime)
 	})
 	for _, d := range docs[:len(docs)-r.max] {
-		_ = os.Remove(filepath.Join(r.dir, d.name))
+		if err := os.Remove(filepath.Join(r.dir, d.name)); err != nil {
+			// Keep the bodies while the document still exists; the next prune can
+			// retry the whole pair instead of leaving a document without bodies.
+			continue
+		}
+		id := strings.TrimSuffix(d.name, ".json")
+		for _, suffix := range []string{".req", ".resp"} {
+			_ = os.Remove(filepath.Join(r.dir, id+suffix))
+		}
 	}
 }
 

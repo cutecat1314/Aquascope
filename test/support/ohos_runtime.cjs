@@ -4,8 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
-const properties = fs.readFileSync(path.join(root, 'ohos/local.properties'), 'utf8');
-const sdk = properties.match(/^hwsdk.dir=(.+)$/m)?.[1].trim().replace(/\\\\/g, '\\');
+const propertiesPath = path.join(root, 'ohos/local.properties');
+// CI passes the SDK root explicitly; do not inspect local.properties then.
+const properties = !process.env.DEVECO_SDK_HOME && fs.existsSync(propertiesPath)
+  ? fs.readFileSync(propertiesPath, 'utf8') : '';
+const sdk = process.env.DEVECO_SDK_HOME || properties.match(/^hwsdk.dir=(.+)$/m)?.[1].trim().replace(/\\\\/g, '\\');
+if (!sdk) throw new Error('Set DEVECO_SDK_HOME to run ArkTS SDK tests');
 const ts = require(require.resolve('typescript', {
   paths: [path.join(root, 'ohos'), path.join(sdk, 'default/openharmony/ets/build-tools/ets-loader')],
 }));
@@ -43,6 +47,12 @@ function fixture() {
     read: () => { counters.reads++; return pendingRead.promise; },
     write: async (_fd, buffer) => { packets.push(new Uint8Array(buffer)); return buffer.byteLength; },
   };
+  // The MITM bridge decodes a body natively and answers with a JSON document, so
+  // tests script `mitmStub.bodyPreviewJson` instead of staging real files.
+  const mitmStub = {
+    requests: [],
+    bodyPreviewJson: () => JSON.stringify({ ok: true, kind: 'empty', bytesIn: 0, bytesOut: 0 }),
+  };
   const stubs = {
     'BuildProfile': { default: { DEBUG: false } },
     '@ohos.net.http': { default: {} },
@@ -61,6 +71,13 @@ function fixture() {
       recent: () => ({ ok: true, value: '[]' }),
       caPath: () => ({ ok: true, value: '' }),
       cleanBodies: () => ({ ok: true, value: 0 }),
+      // The real bridge answers with a JSON document (mitm/previewBodyJSON). Tests
+      // replace `mitmStub.bodyPreviewJson` to script a preview; the default keeps
+      // "nothing to show" so an unstubbed call cannot look like a decoded body.
+      bodyPreviewJson: (request) => {
+        mitmStub.requests.push(request);
+        return { ok: true, value: mitmStub.bodyPreviewJson(request) };
+      },
     } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error() {}, debug() {} } },
     '@kit.CoreFileKit': { fileIo },
@@ -137,6 +154,7 @@ function fixture() {
     } },
     '@ohos.buffer': { default: Buffer },
     '@ohos.file.fs': {},
+    '@ohos.fileio': { default: { chmodSync: () => {} } },
     '@ohos.data.preferences': { default: { getPreferences: async () => ({ get: async () => '{}', put: async () => {}, flush: async () => {} }) } },
     '@kit.ArkUI': { window: {}, LengthMetrics: class {}, WithEnv: class {} },
     '@kit.LocalizationKit': { i18n: {} },
@@ -167,8 +185,8 @@ function fixture() {
     }, exports, target => target, storage, name => ({ id: name }), canIUse);
     return exports;
   }
-  return { connection, counters, fileIo, tcp, packets, sent, stubs, load, storage, unsupportedSyscaps };
+  return { connection, counters, fileIo, tcp, packets, sent, stubs, load, storage, unsupportedSyscaps, mitmStub };
 }
 
 
-module.exports = { fixture, tick, deferred };
+module.exports = { fixture, tick, deferred, ts };

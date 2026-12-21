@@ -13,17 +13,40 @@ const { spawn } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const tool = path.join(root, 'tool/device_acceptance.py');
 const work = path.join(root, 'build/device-test/tests');
+const captureRoot = path.join(root, 'build/tmp');
 const token = 'a'.repeat(48);
 const uuids = ['5.1', '5.2', '5.3', '5.4', '5.5', '5.6', '5.7', '5.10', '5.13', '5.14', '5.16'];
+let spawnCounter = 0;
 
 function run(args) {
   return new Promise((resolve) => {
-    const child = spawn(process.env.PYTHON || 'python', [tool, ...args], { cwd: root });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    // Capture through files instead of pipes: confined Windows runners block
+    // named-pipe stdio for grandchildren (spawn EPERM), while file handles work.
+    fs.mkdirSync(captureRoot, { recursive: true });
+    const stamp = `${process.pid}-${spawnCounter++}`;
+    const stdoutFile = path.join(captureRoot, `device-acceptance-${stamp}.out`);
+    const stderrFile = path.join(captureRoot, `device-acceptance-${stamp}.err`);
+    const stdoutFd = fs.openSync(stdoutFile, 'w');
+    const stderrFd = fs.openSync(stderrFile, 'w');
+    const child = spawn(process.env.PYTHON || 'python', [tool, ...args], {
+      cwd: root,
+      stdio: ['ignore', stdoutFd, stderrFd],
+    });
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try { fs.closeSync(stdoutFd); } catch (_) {}
+      try { fs.closeSync(stderrFd); } catch (_) {}
+      const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch (_) { return ''; } };
+      const stdout = read(stdoutFile);
+      const stderr = read(stderrFile);
+      try { fs.unlinkSync(stdoutFile); } catch (_) {}
+      try { fs.unlinkSync(stderrFile); } catch (_) {}
+      resolve({ ...result, stdout, stderr });
+    };
+    child.on('error', (error) => finish({ status: -1, error }));
+    child.on('close', (status) => finish({ status }));
   });
 }
 

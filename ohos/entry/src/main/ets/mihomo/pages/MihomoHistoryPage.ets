@@ -6,7 +6,6 @@
  * 不访问旧 NativeCore；点一行打开 MihomoSessionDetail，右侧星标把该行加入
  * 收藏（与收藏夹页共用同一文档）。
  */
-import { common } from '@kit.AbilityKit';
 import { ConnectionRow, formatBytes } from '../data/ConnectionsModel';
 import {
   CONNECTION_FAVORITES_LIMIT,
@@ -78,8 +77,12 @@ export struct MihomoHistoryPage {
   aboutToAppear(): void {
     this.active = true;
     try {
-      this.filesDir = (getContext(this) as common.UIAbilityContext).filesDir;
+      const host = this.getUIContext().getHostContext();
+      this.filesDir = host === undefined ? '' : host.filesDir;
     } catch (_) {
+      this.filesDir = '';
+    }
+    if (this.filesDir.length === 0) {
       this.filesDir = AppStorage.get<string>('filesDir') ?? '';
     }
     this.reload();

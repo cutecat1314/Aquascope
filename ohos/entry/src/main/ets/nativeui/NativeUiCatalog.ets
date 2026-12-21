@@ -20,7 +20,7 @@ export class NativeUiCatalog {
   static readonly features: NativeFeatureLink[] = [
     new NativeFeatureLink('capture', 'traffic', $r('app.string.native_feature_capture'), $r('app.string.native_feature_capture_hint'), 'capture 实时流量 Live traffic'),
     new NativeFeatureLink('records', 'traffic', $r('app.string.native_feature_records'), $r('app.string.native_feature_records_hint'), 'records 请求搜索 Request search'),
-    new NativeFeatureLink('domains', 'settings', $r('app.string.native_feature_domains'), $r('app.string.native_feature_domains_hint'), 'domains 域名过滤 Domain filters'),
+    new NativeFeatureLink('domains', 'settings', $r('app.string.native_feature_domains'), $r('app.string.native_feature_domains_hint'), 'domains 域名过滤 Domain filters', true),
     new NativeFeatureLink('history', 'traffic', $r('app.string.native_feature_history'), $r('app.string.native_feature_history_hint'), 'history 历史记录 History'),
     new NativeFeatureLink('favorites', 'traffic', $r('app.string.native_feature_favorites'), $r('app.string.native_feature_favorites_hint'), 'favorites 收藏夹 Favorites'),
     new NativeFeatureLink('paused', 'traffic', $r('app.string.native_feature_paused'), $r('app.string.native_feature_paused_hint'), 'paused 待处理断点 Paused requests', true),
@@ -50,18 +50,30 @@ export class NativeUiCatalog {
     new NativeFeatureLink('certificateHash', 'tools', $r('app.string.native_feature_certificateHash'), $r('app.string.native_feature_certificateHash_hint'), 'certificateHash 证书哈希 Certificate hash'),
     new NativeFeatureLink('jsonTree', 'tools', $r('app.string.native_feature_jsonTree'), $r('app.string.native_feature_jsonTree_hint'), 'jsonTree JSON 树 JSON tree'),
     new NativeFeatureLink('settings', 'settings', $r('app.string.native_feature_settings'), $r('app.string.native_feature_settings_hint'), 'settings 设置 Settings'),
-    new NativeFeatureLink('network', 'settings', $r('app.string.native_feature_network'), $r('app.string.native_feature_network_hint'), 'network 网络设置 Network settings'),
-    new NativeFeatureLink('preferences', 'settings', $r('app.string.native_feature_preferences'), $r('app.string.native_feature_preferences_hint'), 'preferences 界面与偏好 Appearance and preferences'),
+    // App filtering is real again: it edits the mihomo VPN filter instead of the
+    // retired capture engine's request_apps.json (NativeWorkspace routes 'apps'
+    // to mihomo/pages/MihomoAppFilter).
     new NativeFeatureLink('apps', 'settings', $r('app.string.native_feature_apps'), $r('app.string.native_feature_apps_hint'), 'apps 应用过滤 App filters'),
-    new NativeFeatureLink('certificates', 'settings', $r('app.string.native_feature_certificates'), $r('app.string.native_feature_certificates_hint'), 'certificates CA 证书 CA certificates'),
-    new NativeFeatureLink('clientCertificates', 'settings', $r('app.string.native_feature_clientCertificates'), $r('app.string.native_feature_clientCertificates_hint'), 'clientCertificates 客户端证书 Client certificates'),
-    new NativeFeatureLink('weakNetwork', 'settings', $r('app.string.native_feature_weakNetwork'), $r('app.string.native_feature_weakNetwork_hint'), 'weakNetwork 弱网模拟 Network conditions'),
-    new NativeFeatureLink('reports', 'settings', $r('app.string.native_feature_reports'), $r('app.string.native_feature_reports_hint'), 'reports 流量上报 Traffic reporting'),
+    // These legacy capture-engine document editors write request_*.json documents
+    // that the mihomo data plane never reads (LegacyRules only migrates surge,
+    // block, map, rewrite, hosts and plugin). Keep the catalog rows for the
+    // frozen 44-feature contract and localized titles, but do not offer editors
+    // that cannot affect the active proxy.
+    new NativeFeatureLink('network', 'settings', $r('app.string.native_feature_network'), $r('app.string.native_feature_network_hint'), 'network 网络设置 Network settings', true),
+    new NativeFeatureLink('preferences', 'settings', $r('app.string.native_feature_preferences'), $r('app.string.native_feature_preferences_hint'), 'preferences 界面与偏好 Appearance and preferences', true),
+    // The legacy native CA editor manages SupportRoot/ca.crt, but the active
+    // mihomo data plane signs with filesDir/mihomo/mitm. The certificate wizard
+    // in mihomo/pages/MihomoMitm is the single CA setting; keep this catalog
+    // entry for the frozen 44-feature contract and localized title only.
+    new NativeFeatureLink('certificates', 'settings', $r('app.string.native_feature_certificates'), $r('app.string.native_feature_certificates_hint'), 'certificates CA 证书 CA certificates', true),
+    new NativeFeatureLink('clientCertificates', 'settings', $r('app.string.native_feature_clientCertificates'), $r('app.string.native_feature_clientCertificates_hint'), 'clientCertificates 客户端证书 Client certificates', true),
+    new NativeFeatureLink('weakNetwork', 'settings', $r('app.string.native_feature_weakNetwork'), $r('app.string.native_feature_weakNetwork_hint'), 'weakNetwork 弱网模拟 Network conditions', true),
+    new NativeFeatureLink('reports', 'settings', $r('app.string.native_feature_reports'), $r('app.string.native_feature_reports_hint'), 'reports 流量上报 Traffic reporting', true),
     // A2 decision 4: the embedded 51-tool capture MCP service is retired; the
     // active stdio server (8 mihomo tools) lives outside the app.
     new NativeFeatureLink('mcp', 'settings', $r('app.string.native_feature_mcp'), $r('app.string.native_feature_mcp_hint'), 'mcp MCP 服务 MCP service', true),
-    new NativeFeatureLink('remote', 'settings', $r('app.string.native_feature_remote'), $r('app.string.native_feature_remote_hint'), 'remote 远程设备 Remote devices'),
-    new NativeFeatureLink('highlight', 'settings', $r('app.string.native_feature_highlight'), $r('app.string.native_feature_highlight_hint'), 'highlight 关键词高亮 Keyword highlights'),
+    new NativeFeatureLink('remote', 'settings', $r('app.string.native_feature_remote'), $r('app.string.native_feature_remote_hint'), 'remote 远程设备 Remote devices', true),
+    new NativeFeatureLink('highlight', 'settings', $r('app.string.native_feature_highlight'), $r('app.string.native_feature_highlight_hint'), 'highlight 关键词高亮 Keyword highlights', true),
     new NativeFeatureLink('about', 'settings', $r('app.string.native_feature_about'), $r('app.string.native_feature_about_hint'), 'about 关于 About'),
     new NativeFeatureLink('features', 'settings', $r('app.string.native_feature_features'), $r('app.string.native_feature_features_hint'), 'features 全部功能 All features'),
   ];

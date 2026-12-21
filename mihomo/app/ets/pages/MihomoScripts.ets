@@ -54,14 +54,15 @@ import {
   DEFAULT_ENGINE_URL,
   DeviceBundledEngineIo,
   DeviceEngineIo,
-  enginePresent,
   installBundledEngine,
-  installEngine
+  installEngine,
+  loadPackagedEngine
 } from '../script/ScriptEngine';
 import { loadStoredSecret } from '../core/SecretStore';
 import { loadEnabledModuleAdditions, loadScriptDeclarations, saveScriptDeclarations } from '../data/MitmHooks';
 import { loadMitmPrefs, saveScriptSwitch } from '../data/MitmRoutes';
 import { common } from '@kit.AbilityKit';
+import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
 
 /** 与 MihomoController 的 external-controller 端口一致。 */
 
@@ -126,8 +127,8 @@ struct MihomoScripts {
       this.store = new ScriptStore(ctx);
       void this.loadSwitch();
       this.attachWebPorts();
-      this.engineReady = enginePresent(this.filesDir);
-      this.engineState = this.engineReady ? '已安装（执行就绪）' : '未安装（先下载并校验）';
+      this.engineReady = loadPackagedEngine().ok;
+      this.engineState = this.engineReady ? '已内置（随应用提供）' : '不可用（安装包缺少引擎）';
       void this.refreshStoreSize();
       void this.loadDeclarations();
     } catch (err) {
@@ -556,119 +557,202 @@ struct MihomoScripts {
     this.summary = parts.join('\n');
   }
 
+  @Builder
+  chip(label: string, primary: boolean, enabled: boolean, action: () => void) {
+    Text(label)
+      .fontSize(NativeUiTheme.MICRO)
+      .height(32)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(16)
+      .fontColor(primary ? Color.White : $r('app.color.native_text'))
+      .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
+      .opacity(enabled ? 1 : 0.45)
+      .onClick(() => {
+        if (enabled) {
+          action();
+        }
+      })
+  }
+
   build() {
-    Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        Text('mihomo 脚本（声明、调度与执行）').fontSize(18).fontWeight(FontWeight.Bold)
-        Button('返回').fontSize(11).height(28).onClick(() => {
-          this.getUIContext().getRouter().back();
-        })
-      }
-      Row({ space: 8 }) {
-        Text('脚本总开关').fontSize(14)
-        Toggle({ type: ToggleType.Switch, isOn: this.scriptsEnabled })
-          .onChange((on: boolean) => {
-            if (on === this.scriptsEnabled) {
-              return;
-            }
-            void this.toggleSwitch(on);
+    Scroll() {
+      Column({ space: 12 }) {
+        Row({ space: 10 }) {
+          Button('‹')
+            .fontSize(26)
+            .fontColor($r('app.color.native_text'))
+            .width(40)
+            .height(40)
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .onClick(() => { this.getUIContext().getRouter().back(); })
+          Column({ space: 2 }) {
+            Text('脚本').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.native_text'))
+            Text('声明、调度、引擎与手动试跑').fontSize(NativeUiTheme.CAPTION)
+              .fontColor($r('app.color.native_muted'))
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            Text('脚本总开关').fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text'))
+            Blank()
+            Toggle({ type: ToggleType.Switch, isOn: this.scriptsEnabled })
+              .selectedColor($r('app.color.native_primary'))
+              .onChange((on: boolean) => {
+                if (on === this.scriptsEnabled) {
+                  return;
+                }
+                void this.toggleSwitch(on);
+              })
+          }.width('100%').alignItems(VerticalAlign.Center)
+          if (!this.scriptsEnabled) {
+            Text('已关闭：MITM 钩子、模块 [URL Rewrite] 与 cron/event 任务都不运行（下次启动生效）。本页校验与试跑不受影响。')
+              .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_error')).width('100%')
+          }
+          if (this.switchNotice.length > 0) {
+            Text(this.switchNotice).fontSize(NativeUiTheme.MICRO)
+              .fontColor($r('app.color.native_muted')).width('100%')
+          }
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
+
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Text('脚本引擎').fontSize(NativeUiTheme.CARD_TITLE).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.native_text'))
+            Text(this.engineState).fontSize(NativeUiTheme.MICRO)
+              .fontColor(this.engineReady ? $r('app.color.native_success') : $r('app.color.native_warning'))
+              .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.width('100%').alignItems(VerticalAlign.Center)
+          if (this.engineReady) {
+            Text('引擎随应用打包，无需安装或下载。后台 cron / event 与手动试跑使用同一引擎。')
+              .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+          } else {
+            TextInput({ placeholder: '引擎下载地址（https://…）', text: this.engineUrl })
+              .fontSize(NativeUiTheme.CAPTION)
+              .height(40)
+              .borderRadius(12)
+              .backgroundColor($r('app.color.native_track'))
+              .onChange((value: string) => {
+                this.engineUrl = value;
+              })
+            TextInput({ placeholder: '引擎 SHA-256（64 位十六进制）', text: this.engineSha })
+              .fontSize(NativeUiTheme.CAPTION)
+              .height(40)
+              .borderRadius(12)
+              .backgroundColor($r('app.color.native_track'))
+              .onChange((value: string) => {
+                this.engineSha = value;
+              })
+            Row({ space: 8 }) {
+              this.chip(this.installingBundled ? '安装中…' : '安装内置引擎', true,
+                !this.installingBundled && !this.installing, () => { void this.installBundled(); })
+              this.chip(this.installing ? '安装中…' : '下载并安装', false,
+                !this.installing && !this.installingBundled, () => { void this.install(); })
+            }.width('100%')
+          }
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
+
+        Column({ space: 8 }) {
+          Text('Surge 声明').fontSize(NativeUiTheme.CARD_TITLE).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.native_text')).width('100%')
+          TextArea({ placeholder: 'http-response … script-path=…  /  cron "…" …', text: this.source })
+            .fontSize(NativeUiTheme.CAPTION)
+            .height(110)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.native_track'))
+            .onChange((value: string) => {
+              this.source = value;
+            })
+          Row({ space: 8 }) {
+            this.chip('校验', true, true, () => this.validate())
+            this.chip('执行下一个 cron', false, true, () => {
+              const slot = nextDueCron(this.rules, new Date());
+              if (slot === null) {
+                this.lastResult = '没有可执行的 cron 声明';
+                return;
+              }
+              void this.executeCron(slot.rule);
+            })
+            this.chip('执行 generic', false, true, () => this.runGeneric())
+          }.width('100%')
+          Text('cron / event 由 VPN 扩展在隧道运行期间自动调度；声明在隧道启动时读取，改动后需重启隧道。generic 只能在这里手动执行。')
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
+
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            this.chip(this.webRunning ? 'ArkWeb 运行中…' : '在 ArkWeb 试跑 generic', false,
+              !this.webRunning, () => { void this.runGenericWeb(); })
+            Text(this.webReady ? 'ArkWeb 就绪（前台）' : 'ArkWeb 加载中…')
+              .fontSize(NativeUiTheme.MICRO)
+              .fontColor(this.webReady ? $r('app.color.native_success') : $r('app.color.native_muted'))
+              .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.width('100%').alignItems(VerticalAlign.Center)
+          Text('$httpClient 只允许本机 external-controller；$persistentStore 写入 preferences；两个运行时注入同一套 API。')
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
+
+        if (this.error.length > 0) {
+          Text(this.error).fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_error')).width('100%')
+        }
+        if (this.summary.length > 0) {
+          Text(this.summary).fontSize(NativeUiTheme.MICRO)
+            .fontColor($r('app.color.native_muted')).width('100%')
+        }
+        Text(`$persistentStore：${this.storeSize} 项`).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).width('100%')
+        if (this.lastResult.length > 0) {
+          Text(this.lastResult).fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_text')).width('100%')
+        }
+        // 页面内 ArkWeb 运行时：1×1 隐藏宿主，仅用于 runJavaScript 与桥接回调。
+        Web({ src: $rawfile(WEB_RUNTIME_PAGE), controller: this.webController })
+          .javaScriptAccess(true)
+          .domStorageAccess(false)
+          .fileAccess(false)
+          .javaScriptProxy({
+            object: this.webBridge,
+            name: WEB_BRIDGE_NAME,
+            methodList: WEB_BRIDGE_METHODS,
+            controller: this.webController
           })
-        Blank()
+          .onPageEnd(() => {
+            this.webReady = true;
+          })
+          .width(1)
+          .height(1)
+          .opacity(0.01)
       }
       .width('100%')
-      if (!this.scriptsEnabled) {
-        Text('已关闭：MITM 钩子、模块 [URL Rewrite] 与 cron/event 任务都不运行（下次 MITM 代理 / 隧道启动时生效）。本页的校验与手动试跑不受影响。')
-          .fontSize(11).fontColor('#B91C1C')
-      }
-      if (this.switchNotice.length > 0) {
-        Text(this.switchNotice).fontSize(10).fontColor(Color.Gray)
-      }
-      Text('cron / event 由 VPN 扩展进程在隧道运行期间自动调度/触发（声明在隧道启动时读取，改动或启停模块脚本后需重启隧道生效）；本页用于声明、校验、引擎安装与手动试跑（generic 只能在此手动执行）。后台执行走进程内 goja；本页打开时也可把 generic 交给 ArkWeb 运行时试跑（仅前台，页面关闭即停止），两个运行时注入同一套 $persistentStore / $httpClient / $notification / $done。$httpClient 只允许本机 external-controller，$persistentStore 写入 preferences。')
-        .fontSize(11).fontColor('#B45309')
-      Text(`脚本引擎：${this.engineState}`).fontSize(11).fontColor(this.engineReady ? '#047857' : '#B45309')
-      TextInput({ placeholder: '引擎下载地址（https://…）', text: this.engineUrl })
-        .onChange((value: string) => {
-          this.engineUrl = value;
-        })
-        .height(34)
-        .width('100%')
-      TextInput({ placeholder: '引擎 SHA-256（64 位十六进制）', text: this.engineSha })
-        .onChange((value: string) => {
-          this.engineSha = value;
-        })
-        .height(34)
-        .width('100%')
-      Row({ space: 8 }) {
-        Button(this.installingBundled ? '安装中…' : '安装内置引擎')
-          .enabled(!this.installingBundled && !this.installing)
-          .onClick(() => {
-            void this.installBundled();
-          })
-        Button(this.installing ? '安装中…' : '下载并安装引擎')
-          .enabled(!this.installing && !this.installingBundled)
-          .onClick(() => {
-            void this.install();
-          })
-      }
-      TextArea({ placeholder: 'Surge 声明', text: this.source })
-        .onChange((value: string) => {
-          this.source = value;
-        })
-        .height(120)
-        .width('100%')
-      Row({ space: 8 }) {
-        Button('校验').onClick(() => this.validate())
-        Button('执行下一个 cron').onClick(() => {
-          const slot = nextDueCron(this.rules, new Date());
-          if (slot === null) {
-            this.lastResult = '没有可执行的 cron 声明';
-            return;
-          }
-          void this.executeCron(slot.rule);
-        })
-        Button('执行 generic').onClick(() => this.runGeneric())
-      }
-      Row({ space: 8 }) {
-        Button(this.webRunning ? 'ArkWeb 运行中…' : '在 ArkWeb 试跑 generic')
-          .enabled(!this.webRunning)
-          .onClick(() => {
-            void this.runGenericWeb();
-          })
-        Text(this.webReady ? 'ArkWeb 就绪（前台）' : 'ArkWeb 加载中…')
-          .fontSize(11)
-          .fontColor(this.webReady ? '#047857' : '#B45309')
-      }
-      if (this.error.length > 0) {
-        Text(this.error).fontSize(12).fontColor(Color.Red)
-      }
-      if (this.summary.length > 0) {
-        Text(this.summary).fontSize(12).fontColor(Color.Gray)
-      }
-      Text(`$persistentStore：${this.storeSize} 项`).fontSize(11).fontColor(Color.Gray)
-      if (this.lastResult.length > 0) {
-        Text(this.lastResult).fontSize(12)
-      }
-      // 页面内 ArkWeb 运行时：1×1 隐藏宿主，仅用于 runJavaScript 与桥接回调。
-      Web({ src: $rawfile(WEB_RUNTIME_PAGE), controller: this.webController })
-        .javaScriptAccess(true)
-        .domStorageAccess(false)
-        .fileAccess(false)
-        .javaScriptProxy({
-          object: this.webBridge,
-          name: WEB_BRIDGE_NAME,
-          methodList: WEB_BRIDGE_METHODS,
-          controller: this.webController
-        })
-        .onPageEnd(() => {
-          this.webReady = true;
-        })
-        .width(1)
-        .height(1)
-        .opacity(0.01)
+      .alignItems(HorizontalAlign.Start)
     }
-    .padding(12)
+    .padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 8 })
     .width('100%')
     .height('100%')
-    .alignItems(HorizontalAlign.Start)
+    .backgroundColor($r('app.color.native_background'))
+    .scrollBar(BarState.Off)
   }
 }

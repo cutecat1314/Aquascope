@@ -332,6 +332,7 @@ func (p *Proxy) handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Req
 			DurationMs: time.Since(startedAt).Milliseconds(),
 			Host:       host,
 			Method:     http.MethodConnect,
+			Stage:      stageClientTLS,
 			Error:      "client tls handshake: " + err.Error(),
 		})
 		return
@@ -346,22 +347,31 @@ func (p *Proxy) handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Req
 
 // tunnel copies bytes without decryption (host not in the interception list).
 func (p *Proxy) tunnel(client net.Conn, reader *bufio.Reader, target, host string) {
+	clock := newStageClock(time.Now())
 	rec := sessionRecord{
 		ID:        p.rec.newID(),
-		StartedAt: time.Now().UnixMilli(),
+		StartedAt: clock.start.UnixMilli(),
 		Host:      host,
 		Method:    "CONNECT",
 		Tunneled:  true,
+		clock:     clock,
 	}
 	upstream, err := net.DialTimeout("tcp", ensurePort(target, "443"), 15*time.Second)
+	clock.markConnect(time.Now())
 	if err != nil {
+		rec.Stage = stageDial
 		rec.Error = "dial: " + err.Error()
+		p.stampDuration(&rec)
 		p.rec.add(rec)
 		writeProxyError(client, http.StatusBadGateway, rec.Error)
 		return
 	}
 	defer upstream.Close()
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		rec.Stage = stageClient
+		rec.Error = "write response: " + err.Error()
+		p.stampDuration(&rec)
+		p.rec.add(rec)
 		return
 	}
 	upBytes := &countingWriter{}
@@ -379,24 +389,26 @@ func (p *Proxy) tunnel(client net.Conn, reader *bufio.Reader, target, host strin
 	wg.Wait()
 	rec.ReqBytes = upBytes.n
 	rec.RespBytes = downBytes.n
-	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+	p.stampDuration(&rec)
 	p.rec.add(rec)
 }
 
 // forwardPlainHTTP handles absolute-form http:// requests (no CONNECT).
 func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *http.Request) {
 	_ = reader
+	clock := newStageClock(time.Now())
 	rec := sessionRecord{
 		ID:         p.rec.newID(),
-		StartedAt:  time.Now().UnixMilli(),
+		StartedAt:  clock.start.UnixMilli(),
 		Host:       req.Host,
 		Method:     req.Method,
 		Path:       req.URL.RequestURI(),
 		ReqHeaders: maskHeaderValues(req.Header),
+		clock:      clock,
 	}
 	targetURL := req.URL.String()
 	if p.hook.Blocked(targetURL) {
-		rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+		p.stampDuration(&rec)
 		p.respondSynthetic(client, rec, script.Response{
 			StatusCode: http.StatusForbidden,
 			Headers:    map[string]string{"Content-Type": "text/plain"},
@@ -405,7 +417,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		return
 	}
 	if mapped, ok := p.hook.MatchMap(targetURL); ok {
-		rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+		p.stampDuration(&rec)
 		p.respondSynthetic(client, rec, script.Response{
 			StatusCode: mapped.status,
 			Headers:    mapped.headers,
@@ -432,13 +444,16 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		body, _, err := readBodyLimited(req.Body, p.cfg.MaxBodyBytes)
 		if err != nil {
 			rec.Error = "read request body: " + err.Error()
-			rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+			rec.Stage = stageRequest
+			p.stampDuration(&rec)
 			p.rec.add(rec)
 			writeProxyError(client, http.StatusBadGateway, rec.Error)
 			return
 		}
 		view := hookRequestView(req, "http", body)
+		hookStart := time.Now()
 		rewritten, synthetic, hookErrs := runRequestHooks(p.hook, view, p.cfg.MaxBodyBytes)
+		clock.addHooks(time.Since(hookStart))
 		for _, hookErr := range hookErrs {
 			log.Printf("[mitm] request hook: %s", hookErr)
 		}
@@ -449,7 +464,8 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		}
 		if err := applyHookRequest(req, rewritten, p.cfg.MaxBodyBytes); err != nil {
 			rec.Error = "apply request hook: " + err.Error()
-			rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+			rec.Stage = stageRequestHooks
+			p.stampDuration(&rec)
 			p.rec.add(rec)
 			writeProxyError(client, http.StatusBadGateway, rec.Error)
 			return
@@ -461,9 +477,11 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		req.URL.Host = net.JoinHostPort(host, "80")
 	}
 	upstream, err := net.DialTimeout("tcp", req.URL.Host, 15*time.Second)
+	clock.markConnect(time.Now())
 	if err != nil {
 		rec.Error = "dial: " + err.Error()
-		rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+		rec.Stage = stageDial
+		p.stampDuration(&rec)
 		p.rec.add(rec)
 		writeProxyError(client, http.StatusBadGateway, rec.Error)
 		return
@@ -479,29 +497,36 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 	}
 	if err := req.Write(io.MultiWriter(upstream, reqBytes)); err != nil {
 		rec.Error = "write request: " + err.Error()
+		rec.Stage = stageOrigin
 	} else {
+		clock.markWrote(time.Now())
 		upReader := bufio.NewReader(upstream)
 		if resp, err := http.ReadResponse(upReader, req); err != nil {
 			rec.Error = "read response: " + err.Error()
+			rec.Stage = stageOrigin
 		} else {
+			clock.markFirstByte(time.Now())
 			rec.Status = resp.StatusCode
 			if p.hook.HasResponse() {
 				body, truncated, readErr := readBodyLimited(resp.Body, p.cfg.MaxBodyBytes)
 				if readErr != nil {
 					rec.Error = "read response body: " + readErr.Error()
+					rec.Stage = stageResponse
 					rec.ReqBytes = reqBytes.n
-					rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
 					p.finish(rec, bodyCapture, nil)
 					return
 				}
 				view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
+				hookStart := time.Now()
 				rewritten, hookErrs := runResponseHooks(p.hook, hookRequestView(req, "http", nil), view, p.cfg.MaxBodyBytes)
+				clock.addHooks(time.Since(hookStart))
 				for _, hookErr := range hookErrs {
 					log.Printf("[mitm] response hook: %s", hookErr)
 				}
 				rec.HookErrors = append(rec.HookErrors, hookErrs...)
 				if err := applyHookResponse(resp, rewritten, p.cfg.MaxBodyBytes); err != nil {
 					rec.Error = "apply response hook: " + err.Error()
+					rec.Stage = stageResponseHooks
 				} else {
 					rec.Truncated = rec.Truncated || truncated
 				}
@@ -514,17 +539,16 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 			respBytes := &countingWriter{}
 			if err := resp.Write(io.MultiWriter(client, respBytes)); err != nil {
 				rec.Error = "write response: " + err.Error()
+				rec.Stage = stageClient
 			}
 			rec.RespBytes = respBytes.n
 			rec.Truncated = bodyCapture.truncated || respCapture.truncated
 			rec.ReqBytes = reqBytes.n
-			rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
 			p.finish(rec, bodyCapture, respCapture)
 			return
 		}
 	}
 	rec.ReqBytes = reqBytes.n
-	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
 	p.finish(rec, bodyCapture, nil)
 }
 

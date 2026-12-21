@@ -3,6 +3,7 @@
     "pages/Index",
     "mihomo/pages/MihomoIndex",
     "mihomo/pages/MihomoMitm",
+    "mihomo/pages/MihomoArchive",
     "mihomo/pages/MihomoScripts",
     "mihomo/pages/MihomoModules",
     "mihomo/pages/MihomoSessionDetail"

@@ -12,6 +12,8 @@
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
+    // Keep install-time extraction while deflating the large Go/C++ ELF files.
+    "compressNativeLibs": true,
     "pages": "$profile:main_pages",
     "metadata": [
       { "name": "ohos.arkui.UIMaterial.state", "value": "disable" }
@@ -25,7 +27,7 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:icon",
         "label": "$string:app_name",
-        "startWindowIcon": "$media:icon",
+        "startWindowIcon": "$media:start_window_blank",
         "startWindowBackground": "$color:start_window_background",
         "orientation": "auto_rotation_restricted",
         "exported": true,

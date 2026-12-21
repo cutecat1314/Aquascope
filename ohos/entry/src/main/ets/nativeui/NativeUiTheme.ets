@@ -5,19 +5,32 @@ export class NativeUiTheme {
   static readonly PAGE_MARGIN: number = 16;
   /** Tablet and foldable screens keep the phone column centered instead of stretching. */
   static readonly MAX_WIDTH: number = 960;
-  static readonly CARD_RADIUS: number = 16;
-  static readonly CARD_PADDING: number = 16;
+  /** Radius and padding follow the design spec (§4.5): 20 for normal cards, 24 for hero cards. */
+  static readonly CARD_RADIUS: number = 20;
+  static readonly CARD_RADIUS_LARGE: number = 24;
+  static readonly CARD_PADDING: number = 20;
+  static readonly CARD_PADDING_LARGE: number = 24;
+  static readonly CARD_PADDING_SMALL: number = 12;
   static readonly LIST_SPACE: number = 12;
-  static readonly TOUCH_MIN: number = 44;
-  static readonly RADIUS_SMALL: number = 10;
+  static readonly SECTION_SPACE: number = 16;
+  static readonly TOUCH_MIN: number = 48;
+  static readonly RADIUS_SMALL: number = 14;
   static readonly RADIUS_PILL: number = 22;
-  static readonly ICON_TILE: number = 36;
+  static readonly ICON_TILE: number = 40;
   static readonly EMPTY_PADDING: number = 32;
-  static readonly TITLE_LARGE: number = 24;
-  static readonly TITLE: number = 20;
-  static readonly BODY: number = 15;
-  static readonly CAPTION: number = 13;
-  static readonly MICRO: number = 12;
+  /** Search fields and list rows keep the spec's 44 / 56 minimums. */
+  static readonly SEARCH_HEIGHT: number = 44;
+  static readonly ROW_MIN: number = 56;
+  static readonly DISPLAY: number = 36;
+  static readonly TITLE_LARGE: number = 32;
+  static readonly TITLE: number = 24;
+  static readonly TITLE_SMALL: number = 20;
+  static readonly CARD_TITLE: number = 17;
+  static readonly BODY: number = 16;
+  static readonly BODY_MEDIUM: number = 14;
+  static readonly CAPTION: number = 12;
+  static readonly DATA: number = 20;
+  static readonly MICRO: number = 11;
   /**
    * System font scale is clamped to this window before any screen lays out, so
    * dense traffic rows, toolbars and fixed height chrome stay readable instead
@@ -26,6 +39,42 @@ export class NativeUiTheme {
    */
   static readonly FONT_SCALE_MIN: number = 0.9;
   static readonly FONT_SCALE_MAX: number = 1.3;
+
+  /**
+   * Motion follows the brand spec (§品牌动效): one-shot state changes only.
+   * Durations stay inside 100–300 ms and nothing loops; the reduce-motion
+   * preference collapses every value below to 0 through {@link duration}.
+   * The one documented exception is the progress stroke that is drawn while
+   * a connection is being established (§4.6 allows a pulse or progress
+   * animation during connecting, never in the connected state).
+   */
+  static readonly MOTION_PRESS: number = 120;
+  static readonly MOTION_STATE: number = 200;
+  static readonly MOTION_NAV: number = 220;
+  static readonly MOTION_PAGE: number = 250;
+  static readonly MOTION_CONNECT: number = 300;
+  static readonly MOTION_DRAW: number = 640;
+  static readonly REVEAL_OFFSET: number = 6;
+  /** Brand pulse: press 150 ms, amplitude 450 ms, reveal 300 ms, damped settle 600 ms. */
+  static readonly MOTION_PRESS_PULSE: number = 150;
+  static readonly MOTION_REVEAL: number = 300;
+  static readonly MOTION_PULSE: number = 450;
+  static readonly MOTION_SETTLE: number = 600;
+  /** One pass of the connecting stroke (1.1 s), repeated only while connecting. */
+  static readonly MOTION_SCAN: number = 1100;
+  /** Error shake: 0.28 s, twice. */
+  static readonly MOTION_SHAKE: number = 560;
+  /** Launch timeline 1.6 s, then 200 ms to hand over to the home page. */
+  static readonly MOTION_LAUNCH: number = 1600;
+  static readonly MOTION_LAUNCH_EXIT: number = 200;
+  /** Traffic chart: 800 ms scroll per 1000 ms sample. */
+  static readonly MOTION_CHART: number = 800;
+  /** Readouts interpolate their number over 300 ms. */
+  static readonly MOTION_NUMBER: number = 300;
+
+  static duration(reduceMotion: boolean, value: number): number {
+    return reduceMotion ? 0 : value;
+  }
 
   static clampFontScale(value?: number): number {
     const scale: number = value !== undefined && value > 0 ? value : 1;

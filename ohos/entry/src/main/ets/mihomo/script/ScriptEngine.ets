@@ -1,9 +1,10 @@
-﻿/**
- * 脚本引擎安装：内置引擎（随 HAP 的 rawfile 发布）与按需下载更新两种入口。
+/**
+ * 脚本引擎装载：引擎随 HAP 以 `libs/arm64-v8a/libmihomo_script.so` 发布。
  *
- * - 内置：`resources/rawfile/engine/libmihomo_script.so` → 复制到应用私有目录 →
- *   内核 `mihomo_script_install` dlopen；EntryAbility 启动时后台尝试一次。
- * - 更新：HTTPS 下载 → SHA-256 校验 → 写入同一路径 → dlopen，地址留空即禁用。
+ * HarmonyOS 只允许 dlopen 应用签名 libs 下的 .so：把引擎复制到 filesDir 会得到
+ * “Error loading shared library ... No error information”，即使文件是 0755。
+ * 因此内置引擎直接按包名装载；下载更新入口保留给允许私有目录 dlopen 的环境，
+ * 当前真机不可用。
  *
  * 安全边界：
  * - 下载只接受 `https://`，不做明文 HTTP，且必须显式给出 64 位 SHA-256；
@@ -12,12 +13,15 @@
  */
 import http from '@ohos.net.http';
 import fs from '@ohos.file.fs';
+import fileio from '@ohos.fileio';
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import { SuppressWarnings, SuppressWarningsType } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { scriptInstall } from '../core/MihomoBridge';
 
 export const ENGINE_FILE_NAME = 'libmihomo_script.so';
+/** Engine packaged under entry/libs; HarmonyOS only dlopens app-signed libs. */
+export const PACKAGED_ENGINE_NAME = 'libmihomo_script.so';
 export const ENGINE_DIR = 'engine';
 /** HAP rawfile 内的引擎路径（构建时从 mihomo/core 的 Release 产物复制）。 */
 export const BUNDLED_ENGINE_PATH = 'engine/libmihomo_script.so';
@@ -61,6 +65,18 @@ export function enginePath(filesDir: string): string {
   return `${filesDir}/${ENGINE_DIR}/${ENGINE_FILE_NAME}`;
 }
 
+/**
+ * The loader maps the engine with PROT_EXEC; a 0600 file is rejected by the
+ * kernel even though the bytes are valid, so make the private copy executable.
+ */
+export function makeEngineExecutable(path: string): void {
+  try {
+    fileio.chmodSync(path, 0o755);
+  } catch (err) {
+    console.warn(`mihomo-script engine chmod failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 export function engineUrlAllowed(url: string): boolean {
   return /^https:\/\/[^\s]+$/i.test(url);
 }
@@ -86,6 +102,7 @@ export function writeEngineFile(path: string, data: ArrayBuffer): boolean {
     const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
     fs.writeSync(file.fd, data);
     fs.closeSync(file);
+    makeEngineExecutable(path);
     return true;
   } catch (err) {
     return false;
@@ -93,8 +110,17 @@ export function writeEngineFile(path: string, data: ArrayBuffer): boolean {
 }
 
 export function loadEngine(path: string): EngineInstallCall {
-  const result = scriptInstall(path);
-  return { ok: result.ok, error: result.ok ? '' : result.error };
+  try {
+    const result = scriptInstall(path);
+    return { ok: result.ok, error: result.ok ? '' : result.error };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Loads the engine shipped in the HAP's native lib directory. */
+export function loadPackagedEngine(): EngineInstallCall {
+  return loadEngine(PACKAGED_ENGINE_NAME);
 }
 
 /**

@@ -38,7 +38,7 @@
 | K12 | SAFE_PATHS 环境变量未注入 | 接受风险 | OHOS 应用无法给扩展进程设 env；配置/provider 路径固定由 App 写入 `filesDir/mihomo`，内核默认路径检查仍在 |
 | K13 | 内核运行配置可能含 secret（内核写回） | 接受风险 | 位于 app 沙箱 `filesDir/mihomo`；未发现进入日志的实例 |
 | K14 | cron/event 调度依赖隧道进程存活 | 接受风险（2026-12-18 12:46 更新） | 调度已从 UI 页面迁入 VPN 扩展进程（`ScriptTaskHost`，隧道运行期间有效）；系统终止扩展进程或关闭隧道后停止，没有独立的系统闹钟/WorkScheduler 唤醒能力 |
-| K15 | 脚本引擎需外部托管下载 | ✅ 已关闭（2026-12-18 更新） | 发布形态改为**内置**：`libmihomo_script.so` 打进 `resources/rawfile/engine/`，扩展进程宿主启动时自动安装；HTTPS+SHA-256 下载保留为版本更新路径 | 代价是 HAP 各 +13.65 MB（Release 103,015,136 B，r143）；内置文件经 `check_mihomo_entry.py` 校验体积与导出符号 |
+| K15 | 脚本引擎需外部托管下载 | ✅ 已关闭（2026-12-20 更新） | 发布形态改为**内置**：`libmihomo_script.so` 打进签名 `libs/arm64-v8a/`，宿主直接 `scriptInstall` 加载；rawfile/`filesDir` 方案因系统禁止非 libs .so 的 dlopen 已废止（2026-12-20 真机确认） | 代价是 HAP 各 +13.66 MB（Release 104,091,377 B）；内置文件经 `check_mihomo_entry.py` 校验体积与导出符号 |
 | K16 | MCP HTTP 传输只在回环、Origin 白名单 | 接受风险 | 默认只开 stdio；HTTP 需显式 `MCP_HTTP_PORT` |
 | K17 | API 27+ 未适配 | 接受风险 | 基线 API 26；向下兼容 API 20–25（minAPIVersion 60000020），向上不承诺 |
 | K18 | 签名与安装材料 | 环境依赖 | 仓库不读取/不打印签名配置；需用户提供已签名 HAP 与设备授权 |
@@ -364,3 +364,10 @@ CTest `69/69`、`MIHOMO_ENTRY_OK`、`MIHOMO_HAP_OK`；ArkTS 警告 190 → 174�
 - **T3.6 导出分享**：`MitmShare.ets` 用 HMS `@kit.ShareKit`（`ShareController`/`SharedData`，`general.file` + `fileUri`），`canIUse('SystemCapability.Collaboration.SystemShare')` 守卫；私有目录导出始终先写，成功/取消/不可用三条路径都保留私有路径；`ohos_mihomo_mitm_export_test.cjs` 12/12。设备未验（blocked）。
 - **设备状态（2026-12-19 11:57–12:04）**：设备 `5MT0226331013880` 在线并完成 `run-all -InstallHap -RunHap` **12/12 pass**（`RUN_ALL_PASSED`）；`mitm-device` 自动 **18/18 pass**（`MITM_DEVICE_OK`），证据 `mihomo/build/device-evidence/20261219-115732-run-all/`。自动链覆盖规则/outbound/监听/持久化/经代理解密交换与脱敏记录/浏览器 hop（未装 CA 时 refused 握手记录）/导出字段/清理/停止释放/恢复。人工项 D2 页面导出 CA、D3 系统信任 CA、D5 浏览器/应用查看、K22 只读提示 UI 仍待用户/手动验证；按 D9 记录浏览器尚未信任用户 CA。实测修复的设备脚本问题见 `MITM-PLAN.md` §18。
 - 已知边界（诚实陈述）：QUIC/UDP/HTTP3 不解密；注入前置条件（非空行内 proxies、缺顶层 proxies、同名 MITM 代理拒绝）仍在；CA 需用户手动安装/移除；K22 扩展持有的监听页面不能停止（只读降级）；HMS ShareKit 依赖 HMS Core；`libmihomo_mitm.so` Release 14,617,984 B（sha256 `1a81ee43…`，新增 h2/上游/allowfile 后由约 13.4 MB 增至 14.6 MB）；上游经订阅节点转发与设备全链待真机。
+
+## R18 主机收口补记（2026-12-20；K15/K29/K42 后续）
+
+- K15：签名 `libs/arm64-v8a/libmihomo_script.so` 保留；不再把 rawfile/`filesDir` 方案当可发布路径。HTTPS+SHA-256 更新 URL 仍占位，真机 12-20 只见引擎加载/宿主启动，**没有脚本实际执行的当前包真机证据**。
+- K29：12-18 迁移 7 处是历史快照；12-20 新增页引入的 5 处 `getContext(this)`（两树各 5）在 R18 改为 `this.getUIContext().getHostContext()`，缺上下文走既有错误/空态路径。`test/ohos_mihomo_entry_test.cjs` 用 AST 排除注释/字符串扫描生产 ArkTS；双树文件集合 79/79、字节零漂移，缺源/缺打包/内容漂移变异测试均拒绝。仅主机/编译验证，无新包设备页面回归。
+- K42：r163 五栏、r171 浅色真机手测只对应当时包。当前 HAP 已加入品牌启动、外观/减弱动效、应用过滤与异步 native 初始化；R18 未做设备完整 `run-all`，不可据旧结果标记当前树通过。冷启动慢初始化的 `homeReady` 交接、应用过滤保存后重启 VPN 三模式、历史/收藏 15 s 快照、脚本真实执行与网络变化事件均待专项真机验收。D2/D3/D5/D9 与 K22 人工项保持未验证。
+- 主机证据：`build/logs/r18-ci-final-20261220.log` 退出 0；CTest 69/69、Node 663/663、`COMPAT_OK api=20`、两包 `MIHOMO_HAP_OK`；审计 `blocking=0`、`unverified=11`。这不是设备验收或 GPL/发布审批。

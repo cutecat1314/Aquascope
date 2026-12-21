@@ -68,7 +68,29 @@ export interface MitmRecord {
   respHeaders: Record<string, Array<string>>;
   reqBodyFile?: string;
   respBodyFile?: string;
+  /** Stage breakdown of the origin leg; absent on records written by older builds. */
+  timing?: MitmTiming;
+  /** Machine-readable failing leg of a failed exchange (`dial`, `tls`, `client-tls`, ...). */
+  stage?: string;
   error?: string;
+}
+
+/**
+ * Stage breakdown of one exchange, field-for-field with mitm.sessionTiming
+ * (mihomo/mitm/capture.go). A zero stage either took under a millisecond or
+ * never ran (a reused connection has no connect/TLS stage), so the UI lists the
+ * stages that ran instead of inventing durations.
+ */
+export interface MitmTiming {
+  dnsMs: number;
+  connectMs: number;
+  tlsMs: number;
+  uploadMs: number;
+  waitMs: number;
+  downloadMs: number;
+  hooksMs: number;
+  totalMs: number;
+  reused?: boolean;
 }
 
 export const MITM_PORT: number = 8899;
@@ -168,16 +190,195 @@ export function lastProxyError(): string {
   return result.ok && result.value !== undefined ? result.value : result.error;
 }
 
-/** First `maxBytes` characters of a captured body file ('' on any failure). */
-export function bodyPreview(filePath: string, maxBytes: number): string {
-  if (filePath.length === 0) return '';
+// --- readable body previews -------------------------------------------------
+
+/** Preview kinds, mirroring bodyKind* in mihomo/mitm/bodypreview.go. */
+export const BODY_KIND_EMPTY: string = 'empty';
+export const BODY_KIND_TEXT: string = 'text';
+export const BODY_KIND_JSON: string = 'json';
+/** application/x-www-form-urlencoded, rendered one `key = value` per line. */
+export const BODY_KIND_FORM: string = 'form';
+export const BODY_KIND_BINARY: string = 'binary';
+export const BODY_KIND_ERROR: string = 'error';
+
+/** Byte budget for the body panel; the bridge caps anything larger. */
+export const MITM_BODY_PREVIEW_LIMIT: number = 8192;
+
+/** Request document for mitm.bodyPreviewJson (field names match the Go JSON tags). */
+interface MitmBodyPreviewRequest {
+  path: string;
+  encoding: string;
+  contentType: string;
+  maxBytes: number;
+}
+
+/**
+ * One decoded body, field-for-field with mitm.bodyPreviewResult. `kind` decides
+ * how the page renders it (plain text, pretty JSON, hex dump) and `reason` is
+ * only meaningful for `error` / `binary`.
+ */
+export class MitmBodyPreview {
+  ok: boolean = false;
+  kind: string = BODY_KIND_EMPTY;
+  /** Content-Encoding that was actually unwrapped, e.g. `br,gzip`. */
+  encoding: string = '';
+  /** Charset the text was decoded from; empty for binary previews. */
+  charset: string = '';
+  text: string = '';
+  reason: string = '';
+  bytesIn: number = 0;
+  bytesOut: number = 0;
+  /** The preview hit its byte budget. */
+  truncated: boolean = false;
+  /** The captured stream itself was cut short, so the text is incomplete. */
+  partial: boolean = false;
+  /**
+   * The body is not actually wrapped in the Content-Encoding the headers claim,
+   * so it was previewed as-is. Worth saying out loud: it usually means the origin
+   * or an intermediary rewrote one of the two.
+   */
+  encodingMismatch: boolean = false;
+  /** Form fields listed when `kind` is `form`. */
+  fields: number = 0;
+}
+
+function emptyPreview(): MitmBodyPreview {
+  return new MitmBodyPreview();
+}
+
+function errorPreview(reason: string): MitmBodyPreview {
+  const preview = new MitmBodyPreview();
+  preview.kind = BODY_KIND_ERROR;
+  preview.reason = reason;
+  return preview;
+}
+
+/**
+ * Decodes one captured body into a readable preview.
+ *
+ * The proxy stores bodies exactly as they crossed the wire (it disables origin
+ * decompression so the capture stays faithful), so a gzip/br/zstd response is a
+ * compressed file. Reading it as text — which is what this function used to do —
+ * produced mojibake. The native side now unwraps Content-Encoding, decodes the
+ * charset, pretty prints JSON and hex dumps anything genuinely binary, all in
+ * one call so a large body never crosses the bridge as text.
+ */
+export function bodyPreviewOf(filePath: string, encoding: string, contentType: string,
+  maxBytes: number): MitmBodyPreview {
+  if (filePath.length === 0) return emptyPreview();
+  const document: MitmBodyPreviewRequest = {
+    path: filePath,
+    encoding: encoding,
+    contentType: contentType,
+    maxBytes: maxBytes
+  };
+  const request: string = JSON.stringify(document);
+  let result: MitmResult;
   try {
-    if (!fs.accessSync(filePath)) return '';
-    const text = fs.readTextSync(filePath);
-    return text.length > maxBytes ? text.substring(0, maxBytes) + '\n… (truncated)' : text;
+    result = mitm.bodyPreviewJson(request) as MitmResult;
   } catch (err) {
-    return '';
+    return errorPreview(`预览不可用：${err instanceof Error ? err.message : String(err)}`);
   }
+  if (!result.ok || result.value === undefined) {
+    return errorPreview(result.error.length > 0 ? result.error : '预览不可用');
+  }
+  try {
+    const parsed = JSON.parse(result.value) as MitmBodyPreview;
+    // A document missing a field must not read as "unreadable": `kind` alone
+    // decides how the page renders the text, so an absent one means plain text.
+    if (typeof parsed.kind !== 'string' || parsed.kind.length === 0) {
+      parsed.kind = BODY_KIND_TEXT;
+    }
+    if (typeof parsed.text !== 'string') parsed.text = '';
+    if (typeof parsed.reason !== 'string') parsed.reason = '';
+    if (typeof parsed.encoding !== 'string') parsed.encoding = '';
+    if (typeof parsed.charset !== 'string') parsed.charset = '';
+    if (typeof parsed.encodingMismatch !== 'boolean') parsed.encodingMismatch = false;
+    if (typeof parsed.fields !== 'number') parsed.fields = 0;
+    return parsed;
+  } catch (err) {
+    return errorPreview('预览解析失败');
+  }
+}
+
+/**
+ * Reads the header the proxy recorded for one body. Go canonicalises header
+ * names, so `content-encoding` arrives as `Content-Encoding`; the lookup stays
+ * case-insensitive because older captures may predate that.
+ */
+export function headerValue(headers: Record<string, Array<string>>, name: string): string {
+  const wanted: string = name.toLowerCase();
+  const names: string[] = Object.keys(headers);
+  for (const key of names) {
+    if (key.toLowerCase() !== wanted) continue;
+    const values: Array<string> | undefined = headers[key];
+    if (values === undefined || values.length === 0) return '';
+    return values.join(', ');
+  }
+  return '';
+}
+
+/**
+ * Decodes one side of a captured record. The headers carry what the decoder
+ * needs (Content-Encoding says which stream wrapper to unwrap, Content-Type the
+ * charset and whether the payload is JSON), so pages never guess from the bytes.
+ */
+export function recordBodyPreview(record: MitmRecord, kind: string): MitmBodyPreview {
+  const file: string | undefined = kind === 'request' ? record.reqBodyFile : record.respBodyFile;
+  if (file === undefined || file.length === 0) {
+    return emptyPreview();
+  }
+  const headers: Record<string, Array<string>> = kind === 'request' ? record.reqHeaders : record.respHeaders;
+  return bodyPreviewOf(file, headerValue(headers, 'Content-Encoding'),
+    headerValue(headers, 'Content-Type'), MITM_BODY_PREVIEW_LIMIT);
+}
+
+/**
+ * One line saying what the decoder did: which encoding was unwrapped, which
+ * charset the text came from, how the byte count shrank, and whether the view is
+ * cut short. Empty for a plain body, so a normal request adds no noise.
+ */
+export function bodyCaption(preview: MitmBodyPreview): string {
+  const parts: string[] = [];
+  if (preview.encoding.length > 0) {
+    parts.push(`已解压 ${preview.encoding}`);
+  }
+  if (preview.encodingMismatch) {
+    parts.push('声明的压缩格式与实际内容不符，按原文显示');
+  }
+  if (preview.charset.length > 0) {
+    parts.push(preview.charset);
+  }
+  if (preview.fields > 0) {
+    parts.push(`${preview.fields} 个字段`);
+  }
+  if (preview.bytesIn > 0) {
+    parts.push(`${preview.bytesIn} B → ${preview.bytesOut} B`);
+  }
+  if (preview.truncated) {
+    parts.push('仅显示前段');
+  }
+  if (preview.partial) {
+    parts.push('原始报文被截断');
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * What to say instead of body text: the failure reason, why there is nothing to
+ * show, or why the text below is a hex dump. Empty when `text` speaks for itself.
+ */
+export function bodyNotice(preview: MitmBodyPreview, emptyLabel: string): string {
+  if (preview.kind === BODY_KIND_ERROR) {
+    return preview.reason.length > 0 ? preview.reason : '预览不可用';
+  }
+  if (preview.kind === BODY_KIND_EMPTY) {
+    return emptyLabel;
+  }
+  if (preview.kind === BODY_KIND_BINARY) {
+    return preview.reason.length > 0 ? preview.reason : '二进制内容，以下为十六进制预览';
+  }
+  return '';
 }
 
 /** Path of the allow-list file the running proxy follows. */

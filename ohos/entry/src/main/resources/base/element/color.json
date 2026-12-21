@@ -2,7 +2,7 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#FFFFFF"
+      "value": "#00000000"
     },
     {
       "name": "native_background",
@@ -65,8 +65,28 @@
       "value": "#7850A8"
     },
     {
+      "name": "native_upload",
+      "value": "#8265F6"
+    },
+    {
+      "name": "native_download",
+      "value": "#3478F6"
+    },
+    {
+      "name": "native_warning",
+      "value": "#B45309"
+    },
+    {
       "name": "native_qr_surface",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "native_pulse_idle",
+      "value": "#E4EBF4"
+    },
+    {
+      "name": "native_pulse_idle_line",
+      "value": "#98A9BC"
     }
   ]
 }

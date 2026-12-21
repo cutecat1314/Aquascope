@@ -88,6 +88,38 @@ export struct NativeFeatureHub {
     this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoIndex' }).catch(() => {});
   }
 
+  /** Data-persistence page: variables and the metadata-only capture archive. */
+  @Builder
+  dataPersistenceEntry() {
+    ListItem() {
+      Row({ space: 12 }) {
+        Column() {
+          SymbolGlyph($r('sys.symbol.doc_plaintext')).fontSize(18).fontColor([this.accent])
+        }.width(36).height(36).justifyContent(FlexAlign.Center)
+          .backgroundColor(this.tint).borderRadius(10)
+        Column({ space: 4 }) {
+          Text('数据持久化').fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.native_text'))
+          Text('变量提取与抓包元数据归档').fontSize(12)
+            .fontColor($r('app.color.native_muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.native_muted')])
+      }.attributeModifier(this.rowCard).constraintSize({ minHeight: 72 })
+        .accessibilityText('数据持久化')
+        .onClick(() => this.openDataPersistence())
+    }
+  }
+
+  private openDataPersistence(): void {
+    this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoArchive' }).catch(() => {});
+  }
+
+  private showDataPersistence(): boolean {
+    const query: string = this.query.trim().toLowerCase();
+    return query.length === 0 ||
+      '数据持久化 变量 归档 抓包 元数据 metadata archive variables'.includes(query);
+  }
+
   private showMihomo(): boolean {
     const query: string = this.query.trim().toLowerCase();
     return query.length === 0 ||
@@ -193,10 +225,19 @@ export struct NativeFeatureHub {
             .backgroundColor($r('app.color.native_surface')).fontColor($r('app.color.native_text'))
             .onClick(() => NativeUiStore.leaveAdvanced())
         }
-        Text(NativeUiCatalog.title(this.view)).fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
-          .layoutWeight(1).fontColor($r('app.color.native_text'))
+        Column({ space: 4 }) {
+          Text(NativeUiCatalog.title(this.view)).fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.native_text'))
+          if (this.view === 'settings') {
+            Text('外观、内核与数据管理').fontSize(NativeUiTheme.CAPTION)
+              .fontColor($r('app.color.native_muted'))
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.constraintSize({ minHeight: 40 }).width('100%').padding({ left: 16, right: 16, top: 14 })
       Search({ value: this.query, placeholder: $r('app.string.native_feature_search') }).height(44)
+        .borderRadius(NativeUiTheme.RADIUS_PILL)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
         .margin({ left: 16, right: 16 }).onChange((value: string) => this.query = value)
       List({ space: NativeUiTheme.LIST_SPACE }) {
         if (this.view === 'settings' && this.query.trim().length === 0) {
@@ -204,6 +245,15 @@ export struct NativeFeatureHub {
           this.nativeConfigEntry()
         }
         if (this.showMihomo()) { this.mihomoEntry() }
+        if (this.view === 'settings' && this.showDataPersistence()) {
+          this.dataPersistenceEntry()
+        }
+        if (this.view === 'settings' && this.query.trim().length === 0) {
+          ListItem() {
+            Text($r('app.string.native_legacy_settings_note')).fontSize(11)
+              .fontColor($r('app.color.native_muted')).padding({ left: 4, right: 4, top: 2 })
+          }
+        }
         if (this.view !== 'settings') {
           this.section('traffic', $r('app.string.native_group_traffic'))
           this.section('rules', $r('app.string.native_group_rules'))
@@ -211,7 +261,8 @@ export struct NativeFeatureHub {
           this.quickToolsSection()
         }
         this.section('settings', $r('app.string.native_group_settings'))
-        if (this.entries('settings').length === 0 && (this.view === 'settings' ||
+        if (this.entries('settings').length === 0 && !this.showMihomo() &&
+          !(this.view === 'settings' && this.showDataPersistence()) && (this.view === 'settings' ||
           this.entries('traffic').length + this.entries('rules').length + this.entries('tools').length +
           this.quickEntries().length === 0)) {
           ListItem() {

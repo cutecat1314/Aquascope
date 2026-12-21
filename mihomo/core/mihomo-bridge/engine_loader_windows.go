@@ -65,15 +65,19 @@ func execScriptJSON(input string) string {
 	if ret == 0 {
 		return `{"kind":"error","error":"script engine returned null"}`
 	}
+	// The engine hands back a NUL-terminated C string it owns. Rebuild the
+	// pointer once, then walk it with unsafe.Add: converting ret+offset back
+	// into a pointer on every byte is what vet's unsafeptr check rejects, and
+	// it would also defeat the check that keeps a real address from being
+	// mistaken for an integer.
+	var cstr unsafe.Pointer
+	*(*uintptr)(unsafe.Pointer(&cstr)) = ret
 	n := 0
-	for {
-		b := *(*byte)(unsafe.Pointer(ret + uintptr(n)))
-		if b == 0 {
-			break
-		}
+	for *(*byte)(unsafe.Add(cstr, n)) != 0 {
 		n++
 	}
-	result := string(unsafe.Slice((*byte)(unsafe.Pointer(ret)), n))
+	// string() copies the bytes, so the buffer can be released right after.
+	result := string(unsafe.Slice((*byte)(cstr), n))
 	free.Call(ret)
 	return result
 }

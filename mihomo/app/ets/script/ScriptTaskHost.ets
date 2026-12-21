@@ -20,7 +20,7 @@ import { isTaskKind, parseScriptConfig, ScriptRule, SUPPORTED_EVENTS } from './S
 import { CronScheduler, CronSink } from './SurgeCron';
 import { argumentForScriptPath, ControllerAccess, DeviceScriptIo, ScriptCacheIo, ScriptOutcome, ScriptRunResult, ScriptStore, runScriptFetched } from './ScriptRun';
 import { DeviceScriptFetcher } from './ScriptRemote';
-import { DeviceEngineIo, enginePath, enginePresent } from './ScriptEngine';
+import { DeviceEngineIo, loadPackagedEngine } from './ScriptEngine';
 import { NetworkChange, NetworkChangeGate, NETWORK_DEBOUNCE_MS, networkTypeName, NetworkState } from './NetworkChange';
 
 /** 任务类声明行（cron / event / generic）；模块 additions 里还可能有 HTTP 钩子行。 */
@@ -320,11 +320,11 @@ class DeviceTaskHostPort implements TaskHostPort {
   }
 
   engineReady(): boolean {
-    return enginePresent(this.filesDir);
+    return loadPackagedEngine().ok;
   }
 
   loadEngine(): void {
-    const loaded = this.engineIo.install(enginePath(this.filesDir));
+    const loaded = loadPackagedEngine();
     if (!loaded.ok) {
       console.warn(`mihomo-script engine load failed: ${loaded.error}`);
     }

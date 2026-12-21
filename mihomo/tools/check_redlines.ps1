@@ -15,7 +15,6 @@ $ErrorActionPreference = 'Stop'
 # Resolve the project root from the script location *after* the param block: a default
 # expression in param() cannot rely on $PSScriptRoot under -File in every PowerShell build.
 if (-not $ProjectRoot) { $ProjectRoot = Split-Path -Parent $PSScriptRoot }
-Write-Output ("DBG selftest={0} args={1} path={2}" -f $SelfTest, ($args -join ','), $PSCommandPath)
 
 # --- shared-base guards (pure, so -SelfTest can prove they bite) ----------------
 # A non-controller HTTP user may exist, but it must never carry the controller

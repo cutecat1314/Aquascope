@@ -54,7 +54,7 @@ try {
     $required += @("libs/arm64-v8a/libaquascope_core.so",
       "libs/arm64-v8a/libfastdev_quickjs_runtime.so",
       "libs/arm64-v8a/libaquascope_zstd.so", "libs/arm64-v8a/libc++_shared.so",
-      "resources/rawfile/engine/libmihomo_script.so")
+      "libs/arm64-v8a/libmihomo_script.so")
     if (-not $ReadElf -or -not (Test-Path -LiteralPath $ReadElf)) {
       throw "Native-only delivery requires llvm-readelf; dependency verification cannot be skipped."
     }

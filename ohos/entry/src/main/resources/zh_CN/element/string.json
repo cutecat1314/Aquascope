@@ -106,7 +106,7 @@
     },
     {
       "name": "native_nav_dashboard",
-      "value": "仪表"
+      "value": "首页"
     },
     {
       "name": "native_nav_policy",
@@ -906,7 +906,7 @@
     },
     {
       "name": "native_feature_apps_hint",
-      "value": "按应用配置抓包范围"
+      "value": "选择哪些应用经过 VPN"
     },
     {
       "name": "native_feature_certificates",
@@ -1774,11 +1774,23 @@
     },
     {
       "name": "native_about_description",
-      "value": "网络请求查看、调试与规则管理"
+      "value": "网络代理、流量分析与规则管理"
+    },
+    {
+      "name": "native_about_tagline",
+      "value": "感知网络的每一次脉动。"
     },
     {
       "name": "native_about_version",
       "value": "当前版本"
+    },
+    {
+      "name": "native_motion_reduce",
+      "value": "减弱动效"
+    },
+    {
+      "name": "native_motion_reduce_desc",
+      "value": "关闭位移、缩放与脉冲；连接状态仍以文字和颜色显示。"
     },
     {
       "name": "native_about_version_error",
@@ -2731,6 +2743,10 @@
     {
       "name": "native_fields_files",
       "value": "文件"
+    },
+    {
+      "name": "native_legacy_settings_note",
+      "value": "旧版抓包设置已停用；网络、外观与证书请从 mihomo 控制台进入。"
     }
   ]
 }

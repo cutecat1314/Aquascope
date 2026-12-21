@@ -32,16 +32,47 @@ napi_value String(napi_env env,const std::string& text) {
 std::shared_ptr<aquascope::runtime::NativeBackend> Backend() {
   std::lock_guard<std::mutex> lock(state_mutex);return state;
 }
+std::string InitializeBackend(const std::string& root,const std::string& ca_directory) {
+  try {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if(state)return Result(root==support_root,"",root==support_root?"":"backend_root_conflict");
+    state=std::make_shared<aquascope::runtime::NativeBackend>(root,ca_directory);support_root=root;
+    return Result(true,"{\"initialized\":true}","");
+  }catch(const std::exception& error){return Result(false,"",error.what());}
+}
 napi_value Initialize(napi_env env,napi_callback_info info) {
   try {
     std::size_t count=2;napi_value args[2];napi_get_cb_info(env,info,&count,args,nullptr,nullptr);
     if(count<1)return String(env,Result(false,"","invalid_arguments"));
     const auto root=ReadString(env,args[0]);if(root.empty())return String(env,Result(false,"","invalid_support_root"));
-    std::lock_guard<std::mutex> lock(state_mutex);
-    if(state)return String(env,Result(root==support_root,"",root==support_root?"":"backend_root_conflict"));
-    state=std::make_shared<aquascope::runtime::NativeBackend>(root,count>1?ReadString(env,args[1]):"");support_root=root;
-    return String(env,Result(true,"{\"initialized\":true}",""));
+    return String(env,InitializeBackend(root,count>1?ReadString(env,args[1]):""));
   }catch(const std::exception& error){return String(env,Result(false,"",error.what()));}
+}
+struct InitWork {
+  std::string root,ca_directory,result;
+  napi_async_work work=nullptr;
+  napi_deferred deferred=nullptr;
+};
+// The native backend reads and recovers its storage synchronously in the
+// constructor. Building it on the N-API worker keeps the UI thread free so the
+// first frame (the brand launch motion) is drawn without waiting for it.
+napi_value InitializeAsync(napi_env env,napi_callback_info info) {
+  napi_value promise=nullptr;auto task=std::make_unique<InitWork>();
+  if(napi_create_promise(env,&task->deferred,&promise)!=napi_ok)return nullptr;
+  try {
+    std::size_t count=2;napi_value args[2]={nullptr,nullptr};napi_get_cb_info(env,info,&count,args,nullptr,nullptr);
+    if(count<1)throw std::runtime_error("invalid_arguments");
+    task->root=ReadString(env,args[0]);if(task->root.empty())throw std::runtime_error("invalid_support_root");
+    if(count>1)task->ca_directory=ReadString(env,args[1]);
+    napi_value name=String(env,"aquascope.initialize");
+    auto status=napi_create_async_work(env,nullptr,name,
+      [](napi_env,void* data){auto* work=static_cast<InitWork*>(data);work->result=InitializeBackend(work->root,work->ca_directory);},
+      [](napi_env env,napi_status status,void* data){std::unique_ptr<InitWork> work(static_cast<InitWork*>(data));if(status==napi_ok)napi_resolve_deferred(env,work->deferred,String(env,work->result));else napi_resolve_deferred(env,work->deferred,String(env,Result(false,"","operation_cancelled")));napi_delete_async_work(env,work->work);},task.get(),&task->work);
+    if(status!=napi_ok)throw std::runtime_error("async_work_create_failed");
+    if(napi_queue_async_work(env,task->work)!=napi_ok){napi_delete_async_work(env,task->work);task->work=nullptr;throw std::runtime_error("async_work_queue_failed");}
+    task.release();
+  }catch(const std::exception& error){napi_resolve_deferred(env,task->deferred,String(env,Result(false,"",error.what())));}
+  return promise;
 }
 std::string DispatchTo(const std::shared_ptr<aquascope::runtime::NativeBackend>& backend,
                        const std::string& method,const std::string& payload) {
@@ -147,6 +178,7 @@ napi_value Version(napi_env env,napi_callback_info){return String(env,"aquascope
 napi_value Init(napi_env env,napi_value exports){
   napi_property_descriptor properties[]={
     {"initialize",nullptr,Initialize,nullptr,nullptr,nullptr,napi_default,nullptr},
+    {"initializeAsync",nullptr,InitializeAsync,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"dispatch",nullptr,Dispatch,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"dispatchAsync",nullptr,DispatchAsync,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"setCommandListener",nullptr,SetCommandListener,nullptr,nullptr,nullptr,napi_default,nullptr},

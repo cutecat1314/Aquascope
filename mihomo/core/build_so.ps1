@@ -130,9 +130,10 @@ Write-Host ("ARTIFACT {0} bytes={1} sha256={2} buildSeconds={3:N1}" -f $info.Nam
 # The header go generates next to a c-shared library is needed by the NAPI bridge.
 if (Test-Path (Join-Path $OutDir 'libmihomo.h')) { Write-Host 'ARTIFACT libmihomo.h present' }
 
-# Script engine: built as its own shared object and packaged in the HAP's
-# rawfile so the app installs it offline; HTTPS + SHA-256 download remains as an
-# update path. See docs/P4-SCRIPT-ENGINE-20261217.md §8.
+# Script engine: built as its own shared object and packaged as an app-signed
+# native library under ohos/entry/libs. HarmonyOS refuses to dlopen a .so copied
+# into private storage or rawfile; the loader maps this packaged name directly.
+# See docs/P4-SCRIPT-ENGINE-20261217.md §8.
 $engineOutput = Join-Path $OutDir 'libmihomo_script.so'
 Push-Location $workDir
 try {
@@ -167,7 +168,7 @@ foreach ($candidate in @(
     if (Test-Path (Join-Path $candidate 'src\main\module.json5')) { $entryDir = $candidate; break }
 }
 if (-not $entryDir) { Fail "HAP entry not found beside $repoRoot (no ohos\entry\src\main\module.json5)" }
-$enginePackage = Join-Path $entryDir 'src\main\resources\rawfile\engine\libmihomo_script.so'
+$enginePackage = Join-Path $entryDir 'libs\arm64-v8a\libmihomo_script.so'
 New-Item -ItemType Directory -Force (Split-Path -Parent $enginePackage) | Out-Null
 Copy-Item -LiteralPath $engineOutput -Destination $enginePackage -Force
 Write-Host ("ARTIFACT packaged {0} bytes={1} sha256={2}" -f $enginePackage, $engineInfo.Length, $engineHash)

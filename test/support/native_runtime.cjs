@@ -21,6 +21,15 @@ function fixture() {
       SuppressWarnings: () => () => undefined,
       SuppressWarningsType: { COMPATIBILITY: 'compatibility', SYSCAP: 'syscap', PERMISSION: 'permission' },
     },
+    // EntryAbility restores the appearance preference on startup. Tests that
+    // exercise that path replace preferences; everyone else gets an empty store.
+    '@kit.ArkData': {
+      preferences: {
+        getPreferences: async () => ({
+          get: async () => undefined, put: async () => {}, flush: async () => {},
+        }),
+      },
+    },
   };
   const cache = new Map();
   const values = new Map();

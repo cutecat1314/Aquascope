@@ -906,7 +906,7 @@
     },
     {
       "name": "native_feature_apps_hint",
-      "value": "Configure capture scope by application"
+      "value": "Choose which apps pass through the VPN"
     },
     {
       "name": "native_feature_certificates",
@@ -1774,11 +1774,23 @@
     },
     {
       "name": "native_about_description",
-      "value": "Inspect network requests, debug traffic and manage rules"
+      "value": "Proxy, traffic analysis and rule management"
+    },
+    {
+      "name": "native_about_tagline",
+      "value": "The pulse of your network."
     },
     {
       "name": "native_about_version",
       "value": "Installed version"
+    },
+    {
+      "name": "native_motion_reduce",
+      "value": "Reduce motion"
+    },
+    {
+      "name": "native_motion_reduce_desc",
+      "value": "Turn off shifts, scaling and pulses; state stays visible as text and colour."
     },
     {
       "name": "native_about_version_error",
@@ -2731,6 +2743,10 @@
     {
       "name": "native_fields_files",
       "value": "文件"
+    },
+    {
+      "name": "native_legacy_settings_note",
+      "value": "旧版抓包设置已停用；网络、外观与证书请从 mihomo 控制台进入。"
     }
   ]
 }

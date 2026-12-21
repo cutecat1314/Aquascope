@@ -101,8 +101,6 @@ test('every schema field has a localized title and no raw JSON form kind', () =>
 
 test('empty states and selection semantics offer a recovery action across list screens', () => {
   const expected = {
-    'NativeHistoryPage.ets': ['native_history_empty_title', "this.run('history_import')"],
-    'NativeFavoritesPage.ets': ['native_favorites_empty_hint', "openFeature('records')"],
     'NativeRulePage.ets': ['native_form_rules_empty', "this.run('new')"],
     'NativeFeatureHub.ets': ['native_search_empty_hint', "this.query = ''"]
   };
@@ -170,7 +168,9 @@ test('every catalog feature reaches a dedicated native screen', () => {
   for (const feature of rules) routed.add(feature);
   for (const feature of documents) routed.add(feature);
   const hidden = hiddenCatalogFeatures();
-  assert.deepEqual([...hidden].sort(), ['breakpoint', 'crypto', 'mcp', 'media', 'paused', 'replay']);
+  assert.deepEqual([...hidden].sort(), ['breakpoint', 'certificates', 'clientCertificates',
+    'crypto', 'domains', 'highlight', 'mcp', 'media', 'network', 'paused', 'preferences',
+    'remote', 'replay', 'reports', 'weakNetwork']);
   const missing = [...catalogFeatures()].filter((feature) => !hidden.has(feature) && !routed.has(feature)).sort();
   assert.deepEqual(missing, [], 'features without a dedicated screen: ' + missing.join(', '));
 });

@@ -89,14 +89,17 @@ test('failed native startup stops polling and retryStart recovers without duplic
   const snapshots = () => f.calls.filter(call => call[0] === 'getSnapshot').length;
   try {
     f.ui.start('/sandbox-retry');
+    await tick();
     assert.equal(f.storage.get('nativeUiReady'), false);
     assert.equal(f.storage.get('nativeUiError'), 'spool_directory_unavailable');
     assert.equal(snapshots(), 0, 'failed initialization performs no snapshot read');
     ready = true;
     f.ui.retryStart();
+    await tick();
     assert.equal(f.core.available(), true);
     assert.equal(snapshots(), 1, 'successful retry reads one snapshot');
     f.ui.retryStart();
+    await tick();
     assert.equal(snapshots(), 2, 'restart reads a fresh snapshot instead of polling');
     f.ui.stop();
   } finally {
@@ -104,6 +107,37 @@ test('failed native startup stops polling and retryStart recovers without duplic
   }
 });
 
+test('native startup builds the backend asynchronously so the first frame is not blocked', async () => {
+  const f = setup();
+  let finish;
+  const attempts = [];
+  f.native.initializeAsync = (root, ca) => {
+    attempts.push([root, ca]);
+    return new Promise(resolve => { finish = resolve; });
+  };
+  f.ui.start('/sandbox-async');
+  await tick();
+  assert.deepEqual(attempts, [['/sandbox-async', '/system/test-ca']], 'the backend is built on the async export');
+  assert.equal(f.core.available(), false, 'the UI thread does not wait for initialization');
+  assert.equal(f.calls.filter(call => call[0] === 'getSnapshot').length, 0, 'no snapshot before initialization resolves');
+  finish(JSON.stringify({ ok: true }));
+  await tick();
+  assert.equal(f.core.available(), true);
+  assert.equal(f.calls.filter(call => call[0] === 'getSnapshot').length, 1, 'the snapshot arrives once initialization resolves');
+  f.ui.stop();
+});
+test('an initialization that resolves after shutdown is discarded', async () => {
+  const f = setup();
+  let finish;
+  f.native.initializeAsync = () => new Promise(resolve => { finish = resolve; });
+  f.ui.start('/sandbox-late');
+  await tick();
+  f.ui.stop();
+  finish(JSON.stringify({ ok: true }));
+  await tick();
+  assert.equal(f.core.available(), false, 'a late initialization does not revive the stopped core');
+  assert.equal(f.calls.filter(call => call[0] === 'getSnapshot').length, 0);
+});
 test('foreground refresh replaces polling and still drains platform commands', async () => {
   const f = setup();
   const receipts = [];
@@ -131,6 +165,7 @@ test('foreground refresh replaces polling and still drains platform commands', a
     return originalDispatch(method, payload);
   };
   f.ui.start('/sandbox-foreground');
+  await tick();
   assert.equal(snapshotReads, 1, 'startup reads one snapshot');
   f.ui.onBackground();
   f.ui.onBackground();
@@ -162,6 +197,7 @@ test('pushed platform command is deduplicated against a manual snapshot drain', 
     running() { return false; },
   });
   f.ui.start('/sandbox-push');
+  await tick();
   const originalDispatch = f.native.dispatch;
   f.native.dispatch = (method, payload) => {
     if (method === 'platformState') receipts.push(JSON.parse(payload));
@@ -243,6 +279,7 @@ test('capture receipts carry the command terminal state instead of a lagging pla
       return originalDispatch(method, payload);
     };
     f.ui.start('/sandbox-terminal-state');
+    await tick();
     f.ui.onBackground();
     f.ui.onForeground();
     await handled.promise;
@@ -328,7 +365,7 @@ test('unchanged snapshots do not republish the observed traffic list', () => {
   f.storage.set = originalSet;
 });
 
-test('a refreshed snapshot is parsed once for UI state and platform commands', () => {
+test('a refreshed snapshot is parsed once for UI state and platform commands', async () => {
   const f = setup();
   const payload = JSON.stringify(snapshot());
   const intervals = [];
@@ -347,6 +384,7 @@ test('a refreshed snapshot is parsed once for UI state and platform commands', (
   };
   try {
     f.ui.start('/sandbox-single-parse');
+    await tick();
     f.native.dispatch = (method) => {
       if (method === 'getSnapshot') {
         return JSON.stringify({ ok: true, output: payload, error: '' });
@@ -365,7 +403,7 @@ test('a refreshed snapshot is parsed once for UI state and platform commands', (
   }
 });
 
-test('A2 retires the legacy MCP background hold and startup reconcile', () => {
+test('A2 retires the legacy MCP background hold and startup reconcile', async () => {
   const f = setup();
   const dispatched = [];
   let backgroundCalls = 0;
@@ -375,6 +413,7 @@ test('A2 retires the legacy MCP background hold and startup reconcile', () => {
     return JSON.stringify({ ok: true, output: '', error: '' });
   };
   f.ui.start('/sandbox-mcp-retired');
+  await tick();
   f.ui.onForeground();
   f.ui.stop();
   assert.equal(typeof f.ui.syncMcpBackground, 'undefined');
@@ -514,20 +553,13 @@ test('A2 hides rule families without a mihomo execution surface while keeping th
   const { NativeUiCatalog } = f.load('../nativeui/NativeUiCatalog');
   const { NativeFormSchemas } = f.load('../nativeui/NativeFormSchemas');
   assert.equal(NativeUiCatalog.features.length, 44);
-  assert.equal(NativeUiCatalog.find('breakpoint').hidden, true);
-  assert.equal(NativeUiCatalog.find('crypto').hidden, true);
-  assert.equal(NativeUiCatalog.find('mcp').hidden, true);
-  assert.equal(NativeUiCatalog.find('paused').hidden, true);
-  assert.equal(NativeUiCatalog.find('media').hidden, true);
-  assert.equal(NativeUiCatalog.find('replay').hidden, true);
+  const hidden = ['breakpoint', 'crypto', 'mcp', 'paused', 'media', 'replay', 'certificates',
+    'network', 'preferences', 'domains', 'clientCertificates', 'weakNetwork',
+    'reports', 'remote', 'highlight'];
+  for (const id of hidden) assert.equal(NativeUiCatalog.find(id).hidden, true, id);
   assert.deepEqual(NativeUiCatalog.visibleFeatures().map(item => item.id).sort(),
-    NativeUiCatalog.features.filter(item => !['breakpoint', 'crypto', 'mcp', 'paused', 'media', 'replay'].includes(item.id)).map(item => item.id).sort());
-  assert.equal(NativeUiCatalog.visible('breakpoint'), false);
-  assert.equal(NativeUiCatalog.visible('crypto'), false);
-  assert.equal(NativeUiCatalog.visible('mcp'), false);
-  assert.equal(NativeUiCatalog.visible('paused'), false);
-  assert.equal(NativeUiCatalog.visible('media'), false);
-  assert.equal(NativeUiCatalog.visible('replay'), false);
+    NativeUiCatalog.features.filter(item => !hidden.includes(item.id)).map(item => item.id).sort());
+  for (const id of hidden) assert.equal(NativeUiCatalog.visible(id), false, id);
   assert.equal(NativeUiCatalog.visible('block'), true);
   const choices = (feature, id) => NativeFormSchemas.specs(feature).find(spec => spec.id === id).choices;
   assert.deepEqual(choices('block', 'type'), ['blockRequest']);

@@ -339,9 +339,8 @@ export struct NativeJavascriptPage {
   }
   build() {
     Column({ space: 10 }) {
-      NativeSecondaryHeader({ title: NativeUiCatalog.title('javascript'), action: $r('app.string.native_run'),
-        disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); },
-        onAction: () => this.run('run') })
+      NativeSecondaryHeader({ title: NativeUiCatalog.title('javascript'),
+        disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); } })
       if (this.busy) { LoadingProgress().width(24).height(24) }
       if (this.error !== '') {
         Text(NativeUiErrors.resolve(this.error)).fontSize(12).fontColor($r('app.color.native_error')).maxLines(4)
@@ -458,9 +457,8 @@ export struct NativeWebSocketPage {
   }
   build() {
     Column({ space: 10 }) {
-      NativeSecondaryHeader({ title: NativeUiCatalog.title('websocket'), action: $r('app.string.native_send'),
-        disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); },
-        onAction: () => this.send() })
+      NativeSecondaryHeader({ title: NativeUiCatalog.title('websocket'),
+        disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); } })
       if (this.busy) { LoadingProgress().width(24).height(24) }
       if (this.error !== '') {
         Text(NativeUiErrors.resolve(this.error)).fontSize(12).fontColor($r('app.color.native_error')).maxLines(4)

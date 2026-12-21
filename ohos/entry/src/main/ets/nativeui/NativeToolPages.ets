@@ -357,9 +357,8 @@ export struct NativeJsonTreePage {
   }
   build() {
     Column({ space: 10 }) {
-      NativeSecondaryHeader({ title: NativeUiCatalog.title('jsonTree'), action: $r('app.string.native_format'),
-        disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); },
-        onAction: () => this.act('format') })
+      NativeSecondaryHeader({ title: NativeUiCatalog.title('jsonTree'),
+        disabled: this.busy, onBack: () => { if (!this.busy) NativeUiStore.leaveAdvanced(); } })
       if (this.busy) { LoadingProgress().width(24).height(24) }
       if (this.error !== '') {
         Text(NativeUiErrors.resolve(this.error)).fontSize(12).fontColor($r('app.color.native_error')).maxLines(4)

@@ -75,10 +75,10 @@ curl -x http://127.0.0.1:8919 --ssl-no-revoke --cacert build\tmp\mitm-ca\ca.crt 
 
 | 层 | 文件 | 内容 |
 |---|---|---|
-| C++ | `mihomo/mitm/napi/mitm_bridge.cpp` | dlopen `libmihomo_mitm.so`，导出 `start/stop/statusJson/recentJson/caPath/cleanBodies/lastError`，统一 `{ok,error,value}` 返回 |
-| 构建 | `mihomo/tools/build_mitm_so.ps1` | arm64 c-shared（openharmony GOOS + OHOS clang），校验 ELF machine 与 8 个 `mitm_*` 导出，拒绝链接内核 |
+| C++ | `mihomo/mitm/napi/mitm_bridge.cpp` | dlopen `libmihomo_mitm.so`，导出 `start/stop/statusJson/recentJson/caPath/cleanBodies/bodyPreviewJson/lastError`，统一 `{ok,error,value}` 返回 |
+| 构建 | `mihomo/tools/build_mitm_so.ps1` | arm64 c-shared（openharmony GOOS + OHOS clang），校验 ELF machine 与 9 个 `mitm_*` 导出，拒绝链接内核 |
 | 构建 | `mihomo/tools/build_mitm_napi.ps1` | clang 编译桥，校验 `napi_module_register` import、`.init_array`、必须 dlopen（NEEDED 仅 libc/libc++_shared/libace_napi.z） |
-| ArkTS | `mihomo/app/ets/data/MitmApi.ets` | 类型化包装 + `bodyPreview`（只读前 4 KiB）+ 应用私有目录配置 |
+| ArkTS | `mihomo/app/ets/data/MitmApi.ets` | 类型化包装 + `bodyPreviewOf`（按 `Content-Encoding` 解压、按字符集解码、字节预算 8 KiB）+ 应用私有目录配置 |
 | ArkTS | `mihomo/app/ets/data/MitmRoutes.ets` | 偏好读写（`mihomo.mitm`）、域名解析、**内核配置注入**：`proxies: []` → MITM http 代理；`rules:` 后插入 `DOMAIN-SUFFIX,<host>,MITM`（前置于 MATCH） |
 | ArkTS | `mihomo/app/ets/pages/MihomoMitm.ets` | 重写：开关启停代理、域名白名单、CA 路径、会话列表、请求/响应 body 预览、清理 body |
 | ArkTS | `mihomo/app/ets/core/MihomoController.ets` | 启动时读偏好并在渲染后的 YAML 上注入规则（`mihomo-mitm inject applied=…`） |
@@ -87,8 +87,8 @@ curl -x http://127.0.0.1:8919 --ssl-no-revoke --cacert build\tmp\mitm-ca\ca.crt 
 ### 7.2 构建产物与 HAP
 
 ```text
-libmihomo_mitm.so       6,571,552 B  sha256=69fee3dd…  (debug, arm64, exports=8)
-libmihomo_mitm_napi.so     27,272 B  sha256=c40556ee…  (arm64, NEEDED: libc, libc++_shared, libace_napi.z)
+libmihomo_mitm.so      17,037,712 B  sha256=92443128…  (debug, arm64, exports=9)
+libmihomo_mitm_napi.so     29,136 B  sha256=b83cc764…  (arm64, NEEDED: libc, libc++_shared, libace_napi.z)
 ```
 
 两个 `.so` 已随 `ohos/entry/libs/arm64-v8a/` 打包；`tool/build_ohos_native.ps1 -Mode FullHap` 通过（`BUILD SUCCESSFUL`）。已知限制：链路上 `libmihomo_mitm.so` 为 6.6 MB（debug），release 关闭调试信息后预计 ~4 MB；如需减重可将其改为按需安装（与脚本引擎方案 B 相同）。
@@ -329,3 +329,16 @@ KERNEL_MITM_HOST_OK records=46 intercepted=46
 - ArkTS/Node：`TYPECHECK_OK`；`MIHOMO_ENTRY_OK`；`REDLINES_OK checks=33`；`DEVICE_SELFTEST_OK checks=131`；`ACCEPTANCE_DOC_OK`；Surge 文档检查退出 0。
 - 设备（2026-12-19 11:57–12:04，Debug HAP `ea42c2e6…`）：`run-all.ps1 -InstallHap -RunHap -Cycles 20` → **12/12 pass / `RUN_ALL_PASSED`**，`mitm-device` 自动 **18/18 pass**（`MITM_DEVICE_OK`），证据 `mihomo/build/device-evidence/20261219-115732-run-all/`。**仍未验（人工/用户授权）**：D2 页面导出 CA、D3 系统设置信任 CA、D5 浏览器/应用查看解密记录、D9（当前浏览器未信任 CA，hop 以 refused 握手记录证明；按 D9 如实记为“浏览器不信任用户 CA，未完成系统信任”）；因此不写“设备全链通过/浏览器已信任”。
 - 契约冻结未动：23/44/13/51/24/118；新增源码 `MitmShare.ets` 为应用内数据模块，不新增契约项。
+
+## 26. 报文体可读预览（2026-12-21）
+
+详情页此前用 `bodyPreview(path, maxBytes)` 直接 `fs.readTextSync` 再按**字符**截断：遇到 `Content-Encoding: gzip/br/zstd` 的响应就是乱码，非 UTF-8 字符集同样错位，二进制体会把整个文件读进内存。
+
+- **解码在 Go 侧**（`mihomo/mitm/bodypreview.go`）：`previewBodyFile(path, encoding, contentType, maxBytes)` 读原始字节 → 按 `Content-Encoding` **链式解压**（gzip / br / zstd / deflate，含多段与未知编码的降级）→ 按 `Content-Type` 的 charset 解码（utf-8 / gb18030 / big5 / shift_jis / euc-kr / latin-1 等）→ 产出 `bodyPreviewResult`。默认预算 `bodyPreviewDefaultBytes = 8192`，上限 `bodyPreviewMaxBytes = 512 KiB`（页面可调，防大文件）。
+- **三态输出**：`text`（可打印文本，超预算按 rune 边界截断并标记）、`json`（先尝试格式化，失败回落文本）、`binary`（`hexDump` 前 N 字节）；`empty` 与 `error` 分别表示空体与打开/解码失败（带 `reason`）。附 `bytesIn` / `bytesOut` / `truncated` / `partial` / `applied` 供页面说明「已解压 gzip · utf-8 · 4 KiB → 900 B · 仅显示前段」。
+- **NAPI**：`exports.go` 新增 `mitm_body_preview_json`（第 9 个 `mitm_*` 导出）；`mitm_bridge.cpp` 解析 `bodyPreviewRequest` 并暴露 `bodyPreviewJson`。
+- **ArkTS**：`data/MitmApi.ets` 增加 `MitmBodyPreview` 类与 `bodyPreviewOf` / `headerValue` / `bodyCaption` / `bodyNotice`；旧的字符级 `bodyPreview` 与 `MITM_BODY_PREVIEW_BYTES` 已删除（无调用点）。
+- **页面**：`MihomoMitm.ets` 与 `MihomoSessionDetail.ets` 的请求/响应面板改为 `MitmBodyPreview` 状态 + 三态渲染，说明行展示解压链、字符集、字节账与截断提示。
+- **测试**：`mihomo/mitm` `go test ./...` 通过（`bodypreview_test.go` 20 项：各编码解压、坏流降级、字符集、hex、预算与 rune 边界）；`test/ohos_mihomo_mitm_body_preview_test.cjs` 11/11（请求侧读 reqHeaders、桥失败/异常/坏 JSON、`bodyCaption` 四态、`bodyNotice` 四态、缺 `kind` 回落 `text`）；全部 mitm Node 测试 **154/154**。
+- **ArkTS 陷阱**：`JSON.stringify({...} as Record<string, Object>)` 会被 hvigor 拒绝（`arkts-no-untyped-obj-literals`，`MitmApi.ets:251`）。必须像 `MitmBodyPreviewRequest` 那样先声明 `interface`，再用带类型的局部变量传入 `JSON.stringify`。`typecheck_arkts.ps1` 检查不出这条（它只跑 tsc），**只有真实 HAP 构建能暴露**。
+- **设备侧**：待设备接入后验证 gzip/br 响应不再乱码。

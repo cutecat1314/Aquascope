@@ -24,6 +24,7 @@ using FnStatusJson = char* (*)();
 using FnRecentJson = char* (*)(int);
 using FnCaPath = char* (*)();
 using FnCleanBodies = int (*)(int);
+using FnBodyPreviewJson = char* (*)(const char*);
 using FnLastError = char* (*)();
 using FnFreeString = void (*)(char*);
 
@@ -34,6 +35,7 @@ struct MitmApi {
     FnRecentJson recent_json = nullptr;
     FnCaPath ca_path = nullptr;
     FnCleanBodies clean_bodies = nullptr;
+    FnBodyPreviewJson body_preview_json = nullptr;
     FnLastError last_error = nullptr;
     FnFreeString free_string = nullptr;
     void* handle = nullptr;
@@ -66,6 +68,7 @@ bool LoadMitm() {
               Resolve(handle, "mitm_recent_json", &g_api.recent_json) &&
               Resolve(handle, "mitm_ca_path", &g_api.ca_path) &&
               Resolve(handle, "mitm_clean_bodies", &g_api.clean_bodies) &&
+              Resolve(handle, "mitm_body_preview_json", &g_api.body_preview_json) &&
               Resolve(handle, "mitm_last_error", &g_api.last_error) &&
               Resolve(handle, "mitm_free_string", &g_api.free_string);
     if (!ok) {
@@ -182,6 +185,14 @@ napi_value MitmLastError(napi_env env, napi_callback_info info) {
     return MakeResult(env, true, std::string(), MakeString(env, LastMitmError()));
 }
 
+napi_value MitmBodyPreviewJson(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    std::string request = GetArgsOrEmpty(env, info, argv, 1);
+    if (request.empty()) return MakeResult(env, false, "preview request is required", nullptr);
+    if (!LoadMitm()) return MakeResult(env, false, g_api.load_error, nullptr);
+    return MakeResult(env, true, std::string(), MakeString(env, TakeString(g_api.body_preview_json(request.c_str()))));
+}
+
 napi_value InitModule(napi_env env, napi_value exports) {
     static const struct {
         const char* name;
@@ -193,6 +204,7 @@ napi_value InitModule(napi_env env, napi_value exports) {
         {"recentJson", MitmRecentJson},
         {"caPath", MitmCaPath},
         {"cleanBodies", MitmCleanBodies},
+        {"bodyPreviewJson", MitmBodyPreviewJson},
         {"lastError", MitmLastError},
     };
     for (const auto& entry : kFunctions) {

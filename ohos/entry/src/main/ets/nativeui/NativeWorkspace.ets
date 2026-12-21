@@ -4,6 +4,7 @@ import { MihomoRequests } from '../mihomo/pages/MihomoRequests';
 import { MihomoConfigHome } from '../mihomo/pages/MihomoConfigHome';
 import { MihomoHistoryPage } from '../mihomo/pages/MihomoHistoryPage';
 import { MihomoFavoritesPage } from '../mihomo/pages/MihomoFavoritesPage';
+import { MihomoAppFilter } from '../mihomo/pages/MihomoAppFilter';
 import { DeepLinkTarget, takeDeepLink } from '../mihomo/data/MihomoDeepLink';
 import { NativeRequestDetail } from './NativeRequestDetail';
 import { NativeConfigPage } from './NativeConfigPage';
@@ -23,7 +24,7 @@ import { NativeUiTheme } from './NativeUiTheme';
 
 // Loon style bottom tabs: dashboard, policy, requests, config, settings.
 const TAB_IDS: string[] = ['capture', 'tools', 'requests', 'config', 'settings'];
-const DOCUMENT_FEATURES: string[] = ['network', 'preferences', 'domains', 'apps', 'clientCertificates', 'remote', 'highlight', 'reports'];
+const DOCUMENT_FEATURES: string[] = ['network', 'preferences', 'domains', 'clientCertificates', 'remote', 'highlight', 'reports'];
 
 interface DeepLinkParams {
   focus: string;
@@ -137,6 +138,8 @@ export struct NativeWorkspace {
               MihomoHistoryPage().width('100%').height('100%')
             } else if (this.feature === 'favorites') {
               MihomoFavoritesPage().width('100%').height('100%')
+            } else if (this.feature === 'apps') {
+              MihomoAppFilter().width('100%').height('100%')
             } else if (this.feature === 'capture' || this.feature === 'records' || this.feature === 'requestActions') {
               MihomoRequests({ secondary: true }).width('100%').height('100%')
             } else if (this.feature === 'http') {

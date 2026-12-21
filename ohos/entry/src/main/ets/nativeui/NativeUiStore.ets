@@ -132,6 +132,8 @@ export class NativeUiStore {
   private static paletteDark: boolean = false;
   private static paletteApplied: boolean = false;
   private static generation: number = 0;
+  /** Invalidates an initialization that finishes after stop() or a newer start(). */
+  private static startToken: number = 0;
   private static navigating: boolean = false;
   private static uiContext: UIContext | null = null;
   private static foreground: boolean = true;
@@ -187,17 +189,24 @@ export class NativeUiStore {
     NativeUiStore.exportCancelRequested = false;
     NativeUiStore.platformCommand = 0; NativeUiStore.platformBusy = false;
     NativeUiStore.capturePending = false;
-    if (!NativeCore.initialize(supportRoot)) {
-      const failure = NativeCore.invoke('getSnapshot', '').error;
-      AppStorage.set<string>('nativeUiError', failure.length > 0 ? failure : 'native_not_ready');
-      AppStorage.set<boolean>('nativeUiReady', false);
-      return;
-    }
-    if (NativeUiStore.platform !== null) NativeCore.invoke('bindPlatform', 'true');
-    NativeCore.setCommandListener((command: NativeCommandPush): void => {
-      NativeUiStore.handlePlatformCommand(command.id, command.enabled);
+    // The native backend is built on the N-API worker: the UI thread keeps
+    // rendering (the brand launch motion is the first frame) and the snapshot
+    // is applied when initialization resolves.
+    const token: number = ++NativeUiStore.startToken;
+    NativeCore.initializeAsync(supportRoot).then((initialized: boolean): void => {
+      if (token !== NativeUiStore.startToken) return;
+      if (!initialized) {
+        const failure = NativeCore.invoke('getSnapshot', '').error;
+        AppStorage.set<string>('nativeUiError', failure.length > 0 ? failure : 'native_not_ready');
+        AppStorage.set<boolean>('nativeUiReady', false);
+        return;
+      }
+      if (NativeUiStore.platform !== null) NativeCore.invoke('bindPlatform', 'true');
+      NativeCore.setCommandListener((command: NativeCommandPush): void => {
+        NativeUiStore.handlePlatformCommand(command.id, command.enabled);
+      });
+      NativeUiStore.refresh();
     });
-    NativeUiStore.refresh();
   }
 
   static onForeground(): void {
@@ -218,6 +227,7 @@ export class NativeUiStore {
 
   static stop(): void {
     NativeUiStore.generation++;
+    NativeUiStore.startToken++;
     NativeUiStore.navigating = false;
     NativeCore.setCommandListener(null);
     NativeCore.shutdown();

@@ -1,4 +1,4 @@
-# 未完成 · 不完整项盘点（2026-12-18 12:00，2026-12-19 更新）
+# 未完成 · 不完整项盘点（2026-12-18 12:00，2026-12-20 R18 主机补记）
 
 > 口径：只做静态盘点（文档 + 代码 + 已落盘的主机证据），**本轮不做实机验证**。
 > 依据：`mihomo/docs/TASK-BOOK-STATUS.md` 的 61 条矩阵行、`mihomo/docs/KNOWN-ISSUES-20261217.md` 的 K1–K33、`docs/P4-SCRIPT-ENGINE-20261217.md`、`mihomo/docs/SECURITY-GATES-20261217.md`，以及源码检索。
@@ -31,7 +31,7 @@
 - ~~**模块 `[Script]` 的任务类声明不执行**（K31）~~：12:35 已修复——`ModuleScripts.ets` 下载全部 `[Script]` 脚本体，`MitmHooks.collectModuleAdditions()` 产出任务类声明，`MihomoScripts.mergedDeclarations()` / `ScriptTaskHost` 合并后使用。自动调度已迁入 VPN 扩展进程（K32，12:46），不再依赖脚本页挂载。
 - ~~**`event` 的触发范围有限**（K32）~~：12:46 已修复——cron/event 由 VPN 扩展进程的 `ScriptTaskHost` 调度（`MihomoVpnAbility.onCreate` 启动、`onDestroy` 停止）；`vpn-start`/`vpn-stop` 由宿主自身触发，`network-change` 用扩展进程内的 NetConnection。边界：宿主在隧道启动时读一次声明，改声明或启停模块脚本后需重启隧道才生效；`vpn-stop` 在 onDestroy 里尽力触发（异步读 preferences，进程立即退出时可能来不及）；`generic` 仍只在脚本页手动执行；真机扩展进程内触发未验。
 - **`$httpClient` 受限**：只允许 `http://127.0.0.1:<external-controller 端口>` 且需要 secret，外域拒绝（设计如此）；MITM 钩子内的 `$httpClient` 默认禁用。
-- ~~**引擎按需下载**（K15）~~：2026-12-18 15:0x 起改为**内置**——`libmihomo_script.so` 随 HAP 打进 `resources/rawfile/engine/`，扩展进程宿主启动时自动安装；HTTPS + SHA-256 下载保留为版本更新路径。
+- ~~**引擎按需下载**（K15）~~：2026-12-18 15:0x 起改为**内置**；2026-12-20 真机确认 rawfile/`filesDir` 的 .so 无法 dlopen（系统只允许签名 `libs`），已改为打进 `libs/arm64-v8a/libmihomo_script.so` 并由宿主直接加载，脚本页不再显示安装/下载入口。
 
 ### MITM 组件的边界 / 缺口（2026-12-19 更新，T1–T3.6）
 
@@ -59,7 +59,7 @@
 | K12 | `SAFE_PATHS` 环境变量无法注入 OHOS VpnExtension；内核 `allowUnsafePath=false` 默认检查仍在 |
 | K13 | 内核写回的运行配置可能含 secret（沙箱内） |
 | K14 | cron/event 调度依赖隧道进程存活（隧道关闭或被系统终止后停止，无独立系统闹钟唤醒） |
-| K15 | ~~goja 引擎要外部托管下载，正式 URL 未定~~ 15:05 起已内置 `libmihomo_script.so`（`rawfile/engine/`），宿主启动自动安装；HTTPS+SHA-256 更新通道的正式 URL 仍为占位 |
+| K15 | ~~goja 引擎要外部托管下载，正式 URL 未定~~ 已内置 `libmihomo_script.so` 到签名 `libs/arm64-v8a/`，宿主启动直接加载；HTTPS+SHA-256 更新通道的正式 URL 仍为占位 |
 | K16 | MCP HTTP 传输只在回环、Origin 白名单（默认 stdio） |
 | K17 | API 27+ 未适配（基线固定 API 26） |
 | K18 | 签名与安装材料依赖环境 |
@@ -69,6 +69,7 @@
 
 - ~~**弃用 API**：`getContext(this)` 7 处未迁移（K29）~~ 12:37 已迁移完毕：7 处改为 `this.getUIContext().getHostContext()`，逐点处理 `undefined` 与初始化时机（`MihomoMitm` 改到 `aboutToAppear` 赋值、`MihomoIndex` 收敛为 `uiContext()`）；`getContext(` 检索为 0，真机页面行为未验。
 - **ArkTS 警告**：14:25 已收敛到 **4 行 = 2 条互异 NAPI 未校验提示**（`libaquascope_core.so` / `libmihomo_mitm_napi.so`，工具链提示，无代码手段消除，K35）。过程（均为 `ArkTS:WARN File` 行数）：160 → 36（r100，124 行 SDK `@throws` 警告：12 个文件对 SDK 调用包 `try/catch`）→ 16（r101）→ 6（r103，16 行 syscap 警告：`OhosServices.ets` 4 处 `canIUse('SystemCapability.…')` 守卫 + `ScriptEngine.sha256` / `MihomoController.generateSecret` 加 `@SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP, SuppressWarningsType.COMPATIBILITY] })`）→ 4（r105，2 行 2in1 警告：`NativeSystemBars.sync()` 加同一注解，SDK 文档说明该 API 在 2-in-1 上不生效、no-op）。测试桩 `test/support/ohos_runtime.cjs` 与 `test/support/native_runtime.cjs` 补 `@kit.BasicServicesKit`；`docs/ohos-api-compatibility.md` 同步说明。详见 `mihomo/docs/TASK-BOOK-STATUS.md` 14:25 节与 `mihomo/docs/KNOWN-ISSUES-20261217.md` K35。
+- **R18 K29 后续（2026-12-20）**：12:37 的 7 处迁移是旧时点。新页面曾再次引入 5 处 `getContext(this)`，已于 R18 移除并加 AST 扫描回归断言；两树 79/79 字节一致。仅主机/编译验证，当前包真机交互待验；详见本文件末尾 R18 补记。
 
 ## 4. 已对账的过期文档 / UI 文案（2026-12-18 12:30 已修正）
 
@@ -104,3 +105,14 @@
 2. ~~**模块任务类脚本**（K31）~~ 12:35 已完成；~~**`event` 触发范围**（K32）~~ 12:46 已完成（宿主在 VPN 扩展进程）；剩余边界见 §1，真机待验。
 3. ~~**`getContext` 7 处**（K29）~~ 12:37 已完成；~~ArkTS 剩余 160 行警告~~ 14:25 已收敛到 4 行（仅 2 条 NAPI 未校验提示）。
 4. ~~**ArkWeb 第二运行时**~~ 16:5x 已按用户选择落地**页面内（仅前台）**版本（K37）；后台执行仍归 goja。DNS 按查询改写已在不改内核的前提下用 `[Host]` → `hosts:` 落地（K36，限域名映射）；若需要「按查询内容编程」才需要改内核。
+
+## R18 补记（2026-12-20，主机门禁，不替代设备）
+
+- 镜像：`mihomo/app/ets` 补齐 `config/Appearance.ets` / `data/VpnStateCopy.ets`，`tool/check_mihomo_entry.py` 现双向检查缺失和内容漂移；79/79 个 `.ets` 字节一致。K29 近期新页面重新出现的 5 处 `getContext(this)` 已迁移到 `getHostContext()` 并处理缺上下文，Node AST 用例排除注释/字符串，主机复验过；历史 12-18 的“7 处已迁移”是当时结论，不作为新包的设备证据。
+- 引擎仍打入签名 `libs/arm64-v8a/`，不需原 rawfile 下载；正式 HTTPS+SHA-256 更新 URL 仍占位。12-20 的真机记录只确认引擎加载/宿主启动，**脚本实际执行未真机验证**。
+- 应用过滤：off/allow/block 已接 VPN 扩展，主机模型/接线用例存在，手动包名输入；保存后须重启 VPN；`block` 模式 256 UI 上限与为本应用预留 1 位后实际 255 个外部应用的上限不一致，页面/存储异常与完整设备回归待补。
+- 外观和品牌：`system/light/dark` 与减弱动效的冷启动行为未在 R18 HAP 上逐项验收；品牌 1.6 s 时间线结束不等待 `homeReady`，慢初始化可能露出 loading；异步初始化的 shutdown/retry/迟到 resolve 有主机桩测试，真机冷启动时序未验。
+- **R18 主机盘点补充（A1）**：`NativeEditorState.ets` 仍在且生产树仅见自身定义，历史 A1 清理记录不能证明当前树零引用完全清零；未做源集/HAP 归因前不删文件。
+- 旧 C++ 源集仍在 HAP，`NativeUiStore` 还使用 `getSnapshot`（启动/前台）和 `setCapture` 分支；包体 ≤60 MB 目标未达成，发布 `dist/unsigned` 仍为旧包，不据此发布。
+- 当前树设备侧 `run-all` 未重跑；旧 2026-12-19 12/12 仅对应 A2/A3 之前的 HAP。D2 页面导出 CA、D3 系统信任 CA、D5 浏览器/应用查看、D9 范围判定、K22 只读提示等仍待人工；功能审计 `unverified=11` 保持。
+- 主机证据：`build/logs/r18-ci-final-20261220.log` 退出 0，CTest 69/69、Node 663/663、API 20 兼容包与 Debug/Release HAP 检查通过；审计 `blocking=0`。HAP SHA-256 见 `build/artifact-hashes-{debug,release}.json`。以上不证明当前包设备行为。

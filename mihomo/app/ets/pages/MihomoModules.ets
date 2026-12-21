@@ -18,6 +18,7 @@ import { fetchSubscriptionText } from '../data/Subscription';
 import { parseModuleText, shortSourceHash, sourceChanged, validateModuleSource } from '../data/ModulePackage';
 import { fetchModuleScripts } from '../data/ModuleScripts';
 import { DeviceArgumentIo, DeviceModuleIo } from '../data/ModuleFiles';
+import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
 import {
   ArgumentField,
   argumentStorePath,
@@ -351,84 +352,173 @@ struct MihomoModulesPage {
 
   @Builder
   moduleRow(row: ModuleRow) {
-    Column({ space: 4 }) {
+    Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text(`${row.name} ${row.version}`).fontSize(14).fontWeight(FontWeight.Bold).layoutWeight(1)
+        Text(row.name).fontSize(NativeUiTheme.CARD_TITLE).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.native_text')).layoutWeight(1).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(row.version).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
         if (row.pinned) {
-          Text('已固定').fontSize(10).fontColor(Color.Orange)
+          Text('已固定').fontSize(10).fontColor($r('app.color.native_warning'))
+            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+            .borderRadius(8).backgroundColor($r('app.color.native_track'))
         }
         Toggle({ type: ToggleType.Switch, isOn: row.enabled })
+          .selectedColor($r('app.color.native_primary'))
           .onChange((isOn: boolean) => { this.toggle(row, isOn); })
-      }.width('100%')
-      Text(`${row.detail}${row.author.length > 0 ? ' · ' + row.author : ''}`).fontSize(12).fontColor(Color.Gray)
+      }.width('100%').alignItems(VerticalAlign.Center)
+      Text(`${row.detail}${row.author.length > 0 ? ' · ' + row.author : ''}`)
+        .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(`${row.source}${row.sourceHash.length > 0 ? ' · ' + shortSourceHash(row.sourceHash) : ''}`)
-        .fontSize(10).fontColor(Color.Gray).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row({ space: 8 }) {
-        Button('更新').fontSize(11).onClick(() => { void this.update(row); })
+        this.smallChip('更新', () => { void this.update(row); })
         if (row.arguments > 0) {
-          Button('参数').fontSize(11).onClick(() => this.openArguments(row))
+          this.smallChip('参数', () => this.openArguments(row))
         }
-        Row({ space: 4 }) {
-          Text('固定').fontSize(11)
+        Row({ space: 6 }) {
+          Text('固定').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
           Toggle({ type: ToggleType.Switch, isOn: row.pinned })
+            .selectedColor($r('app.color.native_primary'))
             .onChange((isOn: boolean) => { this.setPinned(row, isOn); })
         }
-        Button('删除').fontSize(11).backgroundColor(Color.Red).onClick(() => this.remove(row))
-      }.width('100%')
-    }.width('100%').padding(8).border({ width: 1, color: Color.Gray })
+        Text('删除').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_error'))
+          .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+          .backgroundColor($r('app.color.native_track'))
+          .layoutWeight(1).textAlign(TextAlign.End)
+          .onClick(() => this.remove(row))
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(16)
+    .backgroundColor($r('app.color.native_surface'))
+    .border({ width: 1, color: $r('app.color.native_border') })
+  }
+
+  @Builder
+  smallChip(label: string, action: () => void) {
+    Text(label)
+      .fontSize(NativeUiTheme.MICRO)
+      .height(30)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(15)
+      .fontColor($r('app.color.native_text'))
+      .backgroundColor($r('app.color.native_track'))
+      .onClick(action)
+  }
+
+  @Builder
+  wideChip(label: string, primary: boolean, enabled: boolean, action: () => void) {
+    Text(label)
+      .fontSize(NativeUiTheme.BODY_MEDIUM)
+      .height(42)
+      .borderRadius(21)
+      .textAlign(TextAlign.Center)
+      .width('100%')
+      .fontColor(primary ? Color.White : $r('app.color.native_text'))
+      .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
+      .opacity(enabled ? 1 : 0.5)
+      .onClick(() => {
+        if (enabled) {
+          action();
+        }
+      })
   }
 
   build() {
-    Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        Button('返回').onClick(() => { this.getUIContext().getRouter().back(); })
-        Text('插件包（Surge module）').fontSize(18).fontWeight(FontWeight.Bold).layoutWeight(1)
-      }.width('100%')
-          Text('导入后校验、存储并启停；启用模块的 [Rule]、[DNS] 与 [Host] 会合并进内核配置并热加载（已有 DNS 键与 Host 映射不覆盖，内核拒绝时不写入）。[Script] 的 http-request/http-response 脚本随启用模块进入 MITM 钩子；cron/event/generic 任务类脚本由脚本页在挂载期间调度（模块停用或删除后不再执行）；[URL Rewrite] 与 [MITM] hostname 由 MITM 代理执行。声明了 [Argument] 的模块可在「参数」里填写，脚本通过 $argument 读取。导入时记录来源地址的 SHA-256，更新时比对模块声明的 #!source 并在变更时提示；打开「固定」后在线更新会被拒绝。')
-        .fontSize(12).fontColor(Color.Gray)
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Button('‹')
+          .fontSize(26)
+          .fontColor($r('app.color.native_text'))
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .onClick(() => { this.getUIContext().getRouter().back(); })
+        Column({ space: 2 }) {
+          Text('插件包').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.native_text'))
+          Text('Surge 模块导入与启停').fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_muted'))
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Center)
+
+      Text('启用模块的 Rule / DNS / Host / Script / URL Rewrite 会合入内核与 MITM；带 [Argument] 的模块在卡片里填参数。')
+        .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted')).width('100%')
 
       TextInput({ text: this.url, placeholder: 'https://…/module.sgmodule（仅 https）' })
-        .fontSize(13)
+        .fontSize(NativeUiTheme.BODY_MEDIUM)
+        .height(NativeUiTheme.SEARCH_HEIGHT)
+        .borderRadius(NativeUiTheme.RADIUS_PILL)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
         .onChange((text: string) => { this.url = text; })
-      Button(this.busy ? '处理中…' : '按 URL 导入').onClick(() => { void this.importFromUrl(); }).enabled(!this.busy)
+      this.wideChip(this.busy ? '处理中…' : '按 URL 导入', true, !this.busy,
+        () => { void this.importFromUrl(); })
 
       TextArea({ text: this.pasted, placeholder: '或粘贴模块文本（#!name=… 开头）' })
-        .fontSize(12)
-        .height(120)
+        .fontSize(NativeUiTheme.CAPTION)
+        .height(96)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
         .onChange((text: string) => { this.pasted = text; })
-      Button('从文本导入').onClick(() => this.importPasted())
+      this.wideChip('从文本导入', false, true, () => this.importPasted())
 
-      Text(this.status).fontSize(12).fontColor(Color.Blue)
-      Text(this.ruleNote).fontSize(12).fontColor(Color.Blue)
+      if (this.status.length > 0) {
+        Text(this.status).fontSize(NativeUiTheme.CAPTION)
+          .fontColor($r('app.color.native_muted')).width('100%')
+      }
+      if (this.ruleNote.length > 0) {
+        Text(this.ruleNote).fontSize(NativeUiTheme.CAPTION)
+          .fontColor($r('app.color.native_muted')).width('100%')
+      }
       if (this.argumentFields.length > 0) {
-        Column({ space: 6 }) {
-          Text(`参数 · ${this.argumentModuleName}`).fontSize(14).fontWeight(FontWeight.Bold)
-          Text('脚本通过 $argument 读取这些值；保存后下次 MITM 代理 / 隧道启动时生效。').fontSize(11).fontColor(Color.Gray)
+        Column({ space: 8 }) {
+          Text(`参数 · ${this.argumentModuleName}`).fontSize(NativeUiTheme.CARD_TITLE)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
+          Text('脚本通过 $argument 读取这些值；保存后下次 MITM 代理 / 隧道启动时生效。')
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
           Scroll() {
-            Column({ space: 8 }) {
+            Column({ space: 10 }) {
               ForEach(this.argumentFields, (field: ArgumentField, index: number) => {
                 Column({ space: 4 }) {
-                  Text(`${field.arg.key}${field.arg.desc.length > 0 ? ' — ' + field.arg.desc : ''}`).fontSize(12)
+                  Text(`${field.arg.key}${field.arg.desc.length > 0 ? ' — ' + field.arg.desc : ''}`)
+                    .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_text'))
                   if (field.arg.type === 'boolean') {
                     Toggle({ type: ToggleType.Switch, isOn: field.value === 'true' })
+                      .selectedColor($r('app.color.native_primary'))
                       .onChange((isOn: boolean) => { this.setArgumentValue(index, isOn ? 'true' : 'false'); })
                   } else if (field.arg.kind === 'select') {
                     Row({ space: 6 }) {
                       ForEach(field.arg.options, (option: string) => {
-                        Button(option)
-                          .fontSize(11)
-                          .backgroundColor(option === field.value ? Color.Blue : Color.Gray)
+                        Text(option)
+                          .fontSize(NativeUiTheme.MICRO)
+                          .height(28)
+                          .padding({ left: 10, right: 10 })
+                          .borderRadius(14)
+                          .fontColor(option === field.value ? Color.White : $r('app.color.native_text'))
+                          .backgroundColor(option === field.value
+                            ? $r('app.color.native_primary') : $r('app.color.native_track'))
                           .onClick(() => { this.setArgumentValue(index, option); })
                       }, (option: string) => option)
                     }.width('100%')
                   } else {
                     TextInput({ text: field.value })
-                      .fontSize(12)
+                      .fontSize(NativeUiTheme.CAPTION)
+                      .height(40)
+                      .borderRadius(12)
+                      .backgroundColor($r('app.color.native_track'))
                       .type(field.arg.type === 'number' ? InputType.Number : InputType.Normal)
                       .onChange((text: string) => { this.setArgumentValue(index, text); })
                   }
                   if (field.hint.length > 0) {
-                    Text(field.hint).fontSize(10).fontColor(Color.Orange)
+                    Text(field.hint).fontSize(NativeUiTheme.MICRO)
+                      .fontColor($r('app.color.native_warning'))
                   }
                 }.width('100%').alignItems(HorizontalAlign.Start)
               }, (field: ArgumentField, index: number) =>
@@ -436,27 +526,36 @@ struct MihomoModulesPage {
             }.width('100%')
           }.width('100%').constraintSize({ maxHeight: 240 })
           Row({ space: 8 }) {
-            Button('保存参数').fontSize(12).onClick(() => this.saveArguments())
-            Button('关闭').fontSize(12).backgroundColor(Color.Gray).onClick(() => this.closeArguments())
+            this.smallChip('保存参数', () => this.saveArguments())
+            this.smallChip('关闭', () => this.closeArguments())
           }.width('100%')
           if (this.argumentNote.length > 0) {
-            Text(this.argumentNote).fontSize(11).fontColor(Color.Blue)
+            Text(this.argumentNote).fontSize(NativeUiTheme.MICRO)
+              .fontColor($r('app.color.native_muted'))
           }
-        }.width('100%').padding(8).border({ width: 1, color: Color.Blue })
+        }
+        .width('100%')
+        .padding(16)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
       }
       if (this.ruleDetail.length > 0) {
-        Text(this.ruleDetail).fontSize(11).fontColor(Color.Gray)
+        Text(this.ruleDetail).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).width('100%')
       }
-      Button('重新应用模块配置到内核配置')
-        .fontSize(12)
-        .onClick(() => { void this.applyRules(); })
-        .enabled(!this.ruleBusy)
-      Text(`共 ${this.modules.length} 个`).fontSize(12).fontColor(Color.Gray)
-      List({ space: 8 }) {
+      this.wideChip('重新应用模块配置', false, !this.ruleBusy, () => { void this.applyRules(); })
+      Text(`共 ${this.modules.length} 个`).fontSize(NativeUiTheme.CAPTION)
+        .fontColor($r('app.color.native_muted')).width('100%')
+      List({ space: 12 }) {
         ForEach(this.modules, (row: ModuleRow) => {
           ListItem() { this.moduleRow(row) }
         }, (row: ModuleRow) => row.id)
       }.layoutWeight(1).width('100%')
-    }.width('100%').height('100%').padding(12)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 8 })
+    .backgroundColor($r('app.color.native_background'))
   }
 }

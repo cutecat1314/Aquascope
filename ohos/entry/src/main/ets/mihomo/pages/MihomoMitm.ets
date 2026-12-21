@@ -23,15 +23,18 @@ import {
   MITM_CA_SUBDIR,
   MITM_MAX_RECORDS,
   MITM_PORT,
+  MitmBodyPreview,
   MitmRecord,
   allowListPath,
-  bodyPreview,
+  bodyCaption,
+  bodyNotice,
   cleanBodies,
   exportFileName,
   exportRecord,
   isMitmListenerUp,
   lastProxyError,
   proxyStatus,
+  recordBodyPreview,
   recentRecords,
   startProxyWithAllowList,
   stopProxy
@@ -73,7 +76,17 @@ import {
   trustHeadline
 } from '../data/MitmCertState';
 import { DeviceCaFilesIo, DeviceCaStoreIo, PlatformCaDigestIo, readCaPem } from '../data/MitmCertStore';
-import { cleanBodiesOnDisk, loadRecordsFromDisk, mergeRecords } from '../data/MitmRecords';
+import {
+  TimingSegment,
+  chainHint,
+  cleanBodiesOnDisk,
+  filterRecords,
+  loadRecordsFromDisk,
+  mergeRecords,
+  stageSummary,
+  timingSegments,
+  timingSummary
+} from '../data/MitmRecords';
 import { SystemSharePanel, shareExportedRecordWith } from '../data/MitmShare';
 import { MihomoApi } from '../data/MihomoApi';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from '../core/MihomoController';
@@ -98,11 +111,14 @@ import {
   shouldReleaseForKernel,
   toggleActionMessage
 } from '../data/MitmOwnership';
+import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
 
 const UPSTREAM_NOTE_DIRECT: string = '未配置上游：解密流量直连源站（默认）。';
 const UPSTREAM_NOTE_KERNEL: string =
   '注意：上游若是本应用的内核端口，内核必须把代理自己的出站送往 MITM 规则以外的出口' +
   '（例如为它单独开一个指定代理的 listener），否则请求会在源站证书校验处失败并记为 502。';
+const RECORD_REFRESH_MS: number = 3000;
+const RECENT_RECORD_LIMIT: number = 50;
 
 function upstreamSavedNote(upstream: string): string {
   const base: string = `已保存，下次启动 VPN 生效：解密流量经 ${upstream} 转发；上游不可用时回 502，不会改为直连。`;
@@ -119,9 +135,12 @@ struct MihomoMitm {
   @State statusLine: string = '未启动';
   @State caPathText: string = '';
   @State records: MitmRecord[] = [];
+  @State queryText: string = '';
+  /** True after a search loaded the retained 200-record history once. */
+  @State fullHistoryLoaded: boolean = false;
   @State selected: MitmRecord | null = null;
-  @State reqPreview: string = '';
-  @State respPreview: string = '';
+  @State reqPreview: MitmBodyPreview = new MitmBodyPreview();
+  @State respPreview: MitmBodyPreview = new MitmBodyPreview();
   @State exportNotice: string = '';
   @State reconcileNotice: string = '';
   @State scriptsEnabled: boolean = true;
@@ -138,6 +157,7 @@ struct MihomoMitm {
   /** A tunnel session owns the proxy: its CA lives in the extension process. */
   private tunnelRunning: boolean = false;
   private context: common.Context | null = null;
+  private recordTimer: number = -1;
 
   aboutToAppear(): void {
     const host = this.getUIContext().getHostContext();
@@ -147,6 +167,29 @@ struct MihomoMitm {
     }
     this.context = host;
     this.reload();
+    this.startRecordRefresh();
+  }
+
+  aboutToDisappear(): void {
+    this.stopRecordRefresh();
+  }
+
+  private startRecordRefresh(): void {
+    if (this.recordTimer >= 0) {
+      return;
+    }
+    // The listener usually lives in the VPN extension, so the page cannot be
+    // pushed new records; poll the documents the proxy shares on disk.
+    this.recordTimer = setInterval(() => {
+      this.refresh();
+    }, RECORD_REFRESH_MS);
+  }
+
+  private stopRecordRefresh(): void {
+    if (this.recordTimer >= 0) {
+      clearInterval(this.recordTimer);
+      this.recordTimer = -1;
+    }
   }
 
   private async reload(): Promise<void> {
@@ -294,11 +337,45 @@ struct MihomoMitm {
     // process's list is empty and the record documents on disk are the record of
     // what was decrypted (KNOWN-ISSUES K22).
     const ctx = this.context;
-    const disk: MitmRecord[] = ctx === null ? [] : loadRecordsFromDisk(ctx.filesDir, 50);
-    this.records = mergeRecords(recentRecords(50), disk, 50);
+    const disk: MitmRecord[] = ctx === null ? [] : loadRecordsFromDisk(ctx.filesDir, RECENT_RECORD_LIMIT);
+    const fresh: MitmRecord[] = mergeRecords(recentRecords(RECENT_RECORD_LIMIT), disk, RECENT_RECORD_LIMIT);
+    // A full-history search is a one-off read. Later refreshes only poll the
+    // newest records and merge them into the retained history, so the timer
+    // never re-parses all 200 documents.
+    const limit: number = this.fullHistoryLoaded ? MITM_MAX_RECORDS : RECENT_RECORD_LIMIT;
+    this.records = mergeRecords(fresh, this.records, limit);
     if (lastProxyError().length > 0 && !this.running) {
       this.statusLine = `代理未运行：${lastProxyError()}`;
     }
+  }
+
+  /**
+   * A search should cover every record still retained by the proxy, not just
+   * the newest page-sized slice. Load that history once, then let refresh()
+   * merge only newly written documents into it.
+   */
+  private ensureFullHistory(): void {
+    if (this.fullHistoryLoaded) {
+      return;
+    }
+    const ctx = this.context;
+    if (ctx === null) {
+      return;
+    }
+    const disk: MitmRecord[] = loadRecordsFromDisk(ctx.filesDir, MITM_MAX_RECORDS);
+    const loaded: MitmRecord[] = mergeRecords(recentRecords(MITM_MAX_RECORDS), disk, MITM_MAX_RECORDS);
+    this.records = mergeRecords(loaded, this.records, MITM_MAX_RECORDS);
+    this.fullHistoryLoaded = true;
+  }
+
+  /** Newest first: an auto-refreshed record appears at the top without scrolling. */
+  private visibleRecords(): MitmRecord[] {
+    const matched: MitmRecord[] = filterRecords(this.records, this.queryText);
+    const newestFirst: MitmRecord[] = [];
+    for (let i = matched.length - 1; i >= 0; i--) {
+      newestFirst.push(matched[i]);
+    }
+    return newestFirst;
   }
 
   /**
@@ -502,8 +579,8 @@ struct MihomoMitm {
 
   private select(record: MitmRecord): void {
     this.selected = record;
-    this.reqPreview = bodyPreview(record.reqBodyFile === undefined ? '' : record.reqBodyFile, 4096);
-    this.respPreview = bodyPreview(record.respBodyFile === undefined ? '' : record.respBodyFile, 4096);
+    this.reqPreview = recordBodyPreview(record, 'request');
+    this.respPreview = recordBodyPreview(record, 'response');
   }
 
   private async exportCa(): Promise<void> {
@@ -551,47 +628,105 @@ struct MihomoMitm {
     return `${req} B → ${resp} B ${mask}${record.truncated ? ' 已截断' : ''}`;
   }
 
+  /** 详情里的链路分段：只有真的跑过的段，按发生顺序。 */
+  private detailSegments(record: MitmRecord): TimingSegment[] {
+    return timingSegments(record.timing);
+  }
+
+  /**
+   * 详情里的链路结论。失败记录说清断在哪一段；成功记录说清时间花在哪，
+   * 这是这一页回答「为什么慢」的地方，而不是把总耗时再抄一遍。
+   */
+  private chainVerdict(record: MitmRecord): string {
+    const failed: string = stageSummary(record);
+    if (failed.length > 0) {
+      return failed;
+    }
+    const parts: string = timingSummary(record.timing);
+    if (parts.length === 0) {
+      return '无分段耗时（旧记录或未建立到源站的连接）';
+    }
+    return record.timing !== undefined && record.timing.reused === true
+      ? `复用连接 · ${parts}`
+      : parts;
+  }
+
+  @Builder
+  chip(label: string, primary: boolean, action: () => void) {
+    Text(label)
+      .fontSize(NativeUiTheme.MICRO)
+      .height(30)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(15)
+      .fontColor(primary ? Color.White : $r('app.color.native_text'))
+      .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
+      .onClick(action)
+  }
+
   build() {
-    Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        Text('MITM 抓包（L3）').fontSize(18).fontWeight(FontWeight.Bold)
-        Button('返回').fontSize(11).height(28).onClick(() => {
-          this.getUIContext().getRouter().back();
-        })
+    Scroll() {
+      Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Button('‹')
+          .fontSize(26)
+          .fontColor($r('app.color.native_text'))
+          .width(40)
+          .height(40)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .onClick(() => { this.getUIContext().getRouter().back(); })
+        Column({ space: 2 }) {
+          Text('MITM 抓包').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.native_text'))
+          Text('本机回环代理 · 仅解密名单内域名').fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_muted'))
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Center)
+
+      Column({ space: 6 }) {
+        Text(this.statusLine).fontSize(NativeUiTheme.BODY_MEDIUM)
+          .fontColor(this.running ? $r('app.color.native_success') : $r('app.color.native_warning'))
+          .width('100%')
+        if (this.reconcileNotice.length > 0) {
+          Text(this.reconcileNotice).fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_warning')).width('100%')
+        }
+        if (this.ownershipNote.length > 0) {
+          Text(this.ownershipNote).fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_warning')).width('100%')
+        }
+        if (this.caPathText.length > 0) {
+          Text(`CA 证书：${this.caPathText}`).fontSize(NativeUiTheme.MICRO)
+            .fontColor($r('app.color.native_muted')).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        }
+        if (!this.scriptsEnabled) {
+          Text('脚本总开关已关闭：代理不加载脚本与模块重写（仍只解密列表内域名）。在「脚本」页可重新打开。')
+            .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_warning')).width('100%')
+        }
+        Text('把 CA 导入系统或用户证书库后，浏览器/应用才会信任解密连接（导出、检查、安装与移除见「证书向导」）；代理只监听 127.0.0.1，不对外网开放。')
+          .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
       }
       .width('100%')
-
-      Text(this.statusLine).fontSize(12).fontColor(this.running ? '#15803D' : '#B45309')
-      if (this.reconcileNotice.length > 0) {
-        Text(this.reconcileNotice).fontSize(11).fontColor('#B45309')
-      }
-      if (this.ownershipNote.length > 0) {
-        Text(this.ownershipNote).fontSize(11).fontColor('#B45309')
-      }
-      if (this.caPathText.length > 0) {
-        Text(`CA 证书：${this.caPathText}`).fontSize(10).fontColor(Color.Gray)
-      }
-      if (!this.scriptsEnabled) {
-        Text('脚本总开关已关闭：代理不加载脚本与模块重写（仍只解密列表内域名）。在「脚本」页可重新打开。')
-          .fontSize(10).fontColor('#B45309')
-      }
-      Text('把 CA 导入系统或用户证书库后，浏览器/应用才会信任解密连接（导出、检查、安装与移除见「证书向导」）；代理只监听 127.0.0.1，不对外网开放。')
-        .fontSize(10).fontColor(Color.Gray)
+      .padding(14)
+      .borderRadius(16)
+      .backgroundColor($r('app.color.native_surface'))
+      .border({ width: 1, color: $r('app.color.native_border') })
 
       Row({ space: 8 }) {
-        Text('启用抓包代理').fontSize(14)
+        Text('启用抓包代理').fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text'))
         Toggle({ type: ToggleType.Switch, isOn: this.proxyEnabled })
+          .selectedColor($r('app.color.native_primary'))
           .onChange((on: boolean) => {
             this.proxyEnabled = on;
             this.toggle(on);
           })
         Blank()
-        Button('刷新').fontSize(11).height(28).onClick(() => {
-          this.reconcileAndRefresh();
-        })
-        Button('清空 body').fontSize(11).height(28).onClick(() => {
-          // The proxy's own cleanup only reaches a listener in this process;
-          // with the tunnel up the files were written by the extension's proxy.
+      }.width('100%').alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        this.chip('刷新', false, () => { this.reconcileAndRefresh(); })
+        this.chip('清空 body', false, () => {
           cleanBodies(20);
           const ctx = this.context;
           if (ctx !== null) {
@@ -599,113 +734,191 @@ struct MihomoMitm {
           }
           this.refresh();
         })
-        Button('导出选中').fontSize(11).height(28).onClick(() => {
-          this.exportSelected();
-        })
-        Button(this.wizardOpen ? '返回抓包' : '证书向导').fontSize(11).height(28).onClick(() => {
-          this.openWizard(!this.wizardOpen);
-        })
-      }
-      .width('100%')
+        this.chip('导出选中', false, () => { this.exportSelected(); })
+        this.chip(this.wizardOpen ? '返回抓包' : '证书向导', false, () => { this.openWizard(!this.wizardOpen); })
+      }.width('100%')
 
       if (this.exportNotice.length > 0) {
-        Text(this.exportNotice).fontSize(10).fontColor(Color.Gray)
+        Text(this.exportNotice).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
       }
       if (this.wizardNotice.length > 0) {
-        Text(this.wizardNotice).fontSize(10).fontColor(Color.Gray)
+        Text(this.wizardNotice).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
       }
 
       if (this.wizardOpen) {
         this.certificateWizard()
       } else {
         TextArea({ text: this.hostsText, placeholder: '要解密的域名，逗号或换行分隔，如 api.example.com, *.example.org' })
-          .fontSize(12)
+          .fontSize(NativeUiTheme.CAPTION)
           .height(64)
+          .borderRadius(12)
+          .backgroundColor($r('app.color.native_surface'))
+          .border({ width: 1, color: $r('app.color.native_border') })
           .onChange((value: string) => {
             this.hostsText = value;
           })
-        Row({ space: 6 }) {
+        Row({ space: 8 }) {
           Text('VPN 运行中保存名单即时生效（代理名单与内核路由），失败时恢复原名单；其余流量走原规则。')
-            .fontSize(10).fontColor(Color.Gray)
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
             .layoutWeight(1)
-          Button('保存名单').fontSize(11)
-            .onClick(() => {
-              this.saveHosts();
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
+          this.chip('保存名单', true, () => { this.saveHosts(); })
+        }.width('100%').alignItems(VerticalAlign.Center)
 
-        Row({ space: 6 }) {
+        Row({ space: 8 }) {
           TextInput({
             text: this.upstreamText,
-            placeholder: '可选上游：解密流量经此转发，如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080'
+            placeholder: '可选上游：如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080'
           })
-            .fontSize(11)
+            .fontSize(NativeUiTheme.CAPTION)
+            .height(40)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.native_surface'))
+            .border({ width: 1, color: $r('app.color.native_border') })
             .layoutWeight(1)
             .onChange((value: string) => {
               this.upstreamText = value;
             })
-          Button('保存上游').fontSize(11)
-            .onClick(() => {
-              this.saveUpstream();
-            })
+          this.chip('保存上游', true, () => { this.saveUpstream(); })
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Text(this.upstreamNote).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+
+        Row({ space: 6 }) {
+          Text(`已加载 ${this.records.length} 条`).fontSize(NativeUiTheme.BODY_MEDIUM)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
+          Text(this.fullHistoryLoaded
+            ? `已载入全部历史（上限 ${MITM_MAX_RECORDS} 条）· 3 秒增量刷新 · 最新在上`
+            : `最近 ${RECENT_RECORD_LIMIT} 条 · 搜索时载入全部历史 · 最新在上`).fontSize(NativeUiTheme.MICRO)
+            .fontColor($r('app.color.native_muted')).layoutWeight(1)
+          if (!this.fullHistoryLoaded) {
+            this.chip('载入全部', false, () => { this.ensureFullHistory(); })
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        TextInput({ text: this.queryText, placeholder: '筛选：方法、域名、路径或状态码' })
+          .fontSize(NativeUiTheme.CAPTION)
+          .height(38)
+          .borderRadius(12)
+          .backgroundColor($r('app.color.native_surface'))
+          .border({ width: 1, color: $r('app.color.native_border') })
+          .onChange((value: string) => {
+            this.queryText = value;
+            if (value.trim().length > 0) {
+              this.ensureFullHistory();
+            }
+          })
+
+        if (this.visibleRecords().length === 0) {
+          Text(this.records.length === 0
+            ? '暂无记录：打开抓包代理并让名单内的应用产生 HTTPS 请求。'
+            : '没有匹配的记录，试试域名、路径或状态码。')
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
         }
-        .width('100%')
-        Text(this.upstreamNote).fontSize(10).fontColor(Color.Gray)
 
-        Text(`已捕获 ${this.records.length} 条（上限 ${MITM_MAX_RECORDS}，仅保留最近 50 条展示）`)
-          .fontSize(12).fontWeight(FontWeight.Medium)
-
-        List({ space: 6 }) {
-          ForEach(this.records, (record: MitmRecord) => {
-            ListItem() {
-              Column({ space: 2 }) {
+        Column({ space: 8 }) {
+          ForEach(this.visibleRecords(), (record: MitmRecord) => {
+            Column({ space: 4 }) {
                 Row({ space: 6 }) {
-                  Text(`${record.method} ${record.host}`).fontSize(12).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                  Text(record.tunneled ? '隧道' : '解密').fontSize(10)
-                    .fontColor(record.tunneled ? Color.Gray : '#15803D')
-                  Text(`${record.status}`).fontSize(11).fontColor(record.status >= 400 ? '#B91C1C' : '#15803D')
-                }
-                .width('100%')
-                Text(`${record.path} · ${record.durationMs}ms · ${this.bodyHint(record)}`).fontSize(10).fontColor(Color.Gray)
+                  Text(`${record.method} ${record.host}`).fontSize(NativeUiTheme.BODY_MEDIUM)
+                    .fontColor($r('app.color.native_text'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                  Text(record.tunneled ? '隧道' : '解密').fontSize(NativeUiTheme.MICRO)
+                    .fontColor(record.tunneled ? $r('app.color.native_muted') : $r('app.color.native_success'))
+                  Text(`${record.status}`).fontSize(NativeUiTheme.MICRO)
+                    .fontColor(record.status >= 400 ? $r('app.color.native_error') : $r('app.color.native_success'))
+                }.width('100%')
+                Text(`${record.path} · ${record.durationMs}ms · ${this.bodyHint(record)}`)
+                  .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (chainHint(record).length > 0) {
+                  Text(chainHint(record))
+                    .fontSize(NativeUiTheme.MICRO)
+                    .fontColor(record.stage === undefined ? $r('app.color.native_muted') : $r('app.color.native_error'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
               }
-              .padding(8)
+              .padding(12)
               .width('100%')
-              .backgroundColor('#F5F5F5')
-              .borderRadius(8)
+              .backgroundColor($r('app.color.native_surface'))
+              .borderRadius(12)
+              .border({ width: 1, color: $r('app.color.native_border') })
               .onClick(() => {
                 this.select(record);
               })
-            }
           }, (record: MitmRecord) => record.id)
         }
-        .layoutWeight(1)
         .width('100%')
 
         if (this.selected !== null) {
-          Text(`详情 ${this.selected.method} ${this.selected.host}${this.selected.path}`).fontSize(12).fontWeight(FontWeight.Medium)
-          Scroll() {
-            Column({ space: 6 }) {
-              Text('请求 body').fontSize(11).fontColor(Color.Gray)
-              Text(this.reqPreview.length === 0 ? '（空）' : this.reqPreview).fontSize(10).fontFamily('monospace')
-              Text('响应 body').fontSize(11).fontColor(Color.Gray)
-              Text(this.respPreview.length === 0 ? '（空）' : this.respPreview).fontSize(10).fontFamily('monospace')
+          Column({ space: 4 }) {
+            Text(`详情 ${this.selected.method} ${this.selected.host}${this.selected.path}`)
+              .fontSize(NativeUiTheme.CAPTION).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.native_text')).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            Text(this.chainVerdict(this.selected))
+              .fontSize(NativeUiTheme.MICRO)
+              .fontColor(this.selected.stage === undefined ? $r('app.color.native_muted') : $r('app.color.native_error'))
+              .width('100%')
+            if (this.detailSegments(this.selected).length > 0) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.detailSegments(this.selected), (segment: TimingSegment) => {
+                  Text(`${segment.label} ${segment.ms}ms`)
+                    .fontSize(NativeUiTheme.MICRO)
+                    .fontColor($r('app.color.native_text'))
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .margin({ right: 6, bottom: 4 })
+                    .borderRadius(8)
+                    .backgroundColor($r('app.color.native_background'))
+                    .border({ width: 1, color: $r('app.color.native_border') })
+                }, (segment: TimingSegment) => segment.label)
+              }.width('100%')
             }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
+            Scroll() {
+              Column({ space: 6 }) {
+                Text('请求 body').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                if (this.reqPreview.text.length > 0) {
+                  Text(this.reqPreview.text)
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text')).fontFamily('monospace')
+                }
+                if (bodyNotice(this.reqPreview, '（空）').length > 0) {
+                  Text(bodyNotice(this.reqPreview, '（空）'))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                }
+                if (bodyCaption(this.reqPreview).length > 0) {
+                  Text(bodyCaption(this.reqPreview))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                }
+                Text('响应 body').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                if (this.respPreview.text.length > 0) {
+                  Text(this.respPreview.text)
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text')).fontFamily('monospace')
+                }
+                if (bodyNotice(this.respPreview, '（空）').length > 0) {
+                  Text(bodyNotice(this.respPreview, '（空）'))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                }
+                if (bodyCaption(this.respPreview).length > 0) {
+                  Text(bodyCaption(this.respPreview))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                }
+              }.alignItems(HorizontalAlign.Start).width('100%')
+            }.height(140).width('100%')
           }
-          .height(140)
           .width('100%')
+          .padding(12)
+          .borderRadius(16)
+          .backgroundColor($r('app.color.native_surface'))
+          .border({ width: 1, color: $r('app.color.native_border') })
         }
       }
+      }
+      .padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 8, bottom: 16 })
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
     }
-    .padding(12)
     .width('100%')
     .height('100%')
-    .alignItems(HorizontalAlign.Start)
+    .backgroundColor($r('app.color.native_background'))
+    .scrollBar(BarState.Auto)
   }
 
   /** Opens or closes the wizard; opening re-reads the certificate and the user CA store. */
@@ -720,48 +933,66 @@ struct MihomoMitm {
   /** Export -> trust check -> install guide -> remove guide -> reset. Wording comes from MitmCertState. */
   @Builder
   certificateWizard() {
-    Scroll() {
-      Column({ space: 8 }) {
-        Text('① 证书与信任状态').fontSize(12).fontWeight(FontWeight.Medium)
-        if (this.caFingerprint.length === 0) {
-          Text('CA 尚未生成：打开一次「启用抓包代理」后，这里会显示证书指纹。').fontSize(11).fontColor(Color.Gray)
-        } else {
-          Text(`SHA-256 ${formatFingerprint(this.caFingerprint)}`).fontSize(10).fontFamily('monospace')
-        }
-        if (this.trust !== null) {
-          Text(trustHeadline(this.trust)).fontSize(12).fontWeight(FontWeight.Medium)
-            .fontColor(this.trust.state === 'present' ? '#15803D' : '#B45309')
-          Text(trustDetail(this.trust)).fontSize(10).fontColor(Color.Gray)
-        }
-        Row({ space: 8 }) {
-          Button('导出 CA…').fontSize(11).height(28).onClick(() => {
-            this.exportCa();
-          })
-          Button('重新检查').fontSize(11).height(28).onClick(() => {
-            this.refreshCertificateState();
-          })
-          Button('重置 CA…').fontSize(11).height(28).fontColor(Color.Red).onClick(() => {
-            this.confirmResetCa();
-          })
+    Column({ space: 10 }) {
+        Column({ space: 6 }) {
+          Text('① 证书与信任状态').fontSize(NativeUiTheme.BODY_MEDIUM)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
+          if (this.caFingerprint.length === 0) {
+            Text('CA 尚未生成：打开一次「启用抓包代理」后，这里会显示证书指纹。')
+              .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+          } else {
+            Text(`SHA-256 ${formatFingerprint(this.caFingerprint)}`).fontSize(NativeUiTheme.MICRO)
+              .fontColor($r('app.color.native_muted')).fontFamily('monospace')
+          }
+          if (this.trust !== null) {
+            Text(trustHeadline(this.trust)).fontSize(NativeUiTheme.CAPTION)
+              .fontColor(this.trust.state === 'present'
+                ? $r('app.color.native_success') : $r('app.color.native_warning'))
+            Text(trustDetail(this.trust)).fontSize(NativeUiTheme.MICRO)
+              .fontColor($r('app.color.native_muted'))
+          }
+          Row({ space: 8 }) {
+            this.chip('导出 CA…', false, () => { this.exportCa(); })
+            this.chip('重新检查', false, () => { this.refreshCertificateState(); })
+            this.chip('重置 CA…', false, () => { this.confirmResetCa(); })
+          }.width('100%')
         }
         .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
 
-        Text('② 安装到系统（需要你在系统设置中操作，应用不会静默安装）').fontSize(12).fontWeight(FontWeight.Medium)
-        ForEach(this.installSteps, (step: string) => {
-          Text(step).fontSize(10).fontColor(Color.Gray)
-        }, (step: string, index: number) => `${index}`)
+        Column({ space: 4 }) {
+          Text('② 安装到系统（需要你在系统设置中操作，应用不会静默安装）').fontSize(NativeUiTheme.CAPTION)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text')).width('100%')
+          ForEach(this.installSteps, (step: string) => {
+            Text(step).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+          }, (step: string, index: number) => `${index}`)
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
 
-        Text('③ 从系统移除（同样需要你在系统设置中操作）').fontSize(12).fontWeight(FontWeight.Medium)
-        ForEach(this.removeSteps, (step: string) => {
-          Text(step).fontSize(10).fontColor(Color.Gray)
-        }, (step: string, index: number) => `${index}`)
+        Column({ space: 4 }) {
+          Text('③ 从系统移除（同样需要你在系统设置中操作）').fontSize(NativeUiTheme.CAPTION)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text')).width('100%')
+          ForEach(this.removeSteps, (step: string) => {
+            Text(step).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+          }, (step: string, index: number) => `${index}`)
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
 
-        Text(PINNING_NOTE).fontSize(10).fontColor('#B45309')
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
+        Text(PINNING_NOTE).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_warning')).width('100%')
     }
-    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
     .width('100%')
   }
 }

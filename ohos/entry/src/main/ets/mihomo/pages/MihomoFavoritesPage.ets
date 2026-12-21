@@ -5,7 +5,6 @@
  * ConnectionLibrary 里保存的 `ConnectionRow`，点开仍进入 MihomoSessionDetail。
  * 收藏只保存内核已经上报且已脱敏的字段，不会为缺失的连接伪造报文。
  */
-import { common } from '@kit.AbilityKit';
 import { ConnectionRow, formatBytes } from '../data/ConnectionsModel';
 import {
   favoriteRows,
@@ -69,8 +68,12 @@ export struct MihomoFavoritesPage {
   aboutToAppear(): void {
     this.active = true;
     try {
-      this.filesDir = (getContext(this) as common.UIAbilityContext).filesDir;
+      const host = this.getUIContext().getHostContext();
+      this.filesDir = host === undefined ? '' : host.filesDir;
     } catch (_) {
+      this.filesDir = '';
+    }
+    if (this.filesDir.length === 0) {
       this.filesDir = AppStorage.get<string>('filesDir') ?? '';
     }
     this.reload();

@@ -102,6 +102,18 @@ func mitm_clean_bodies(keep C.int) C.int {
 	return C.int(currentProxy.rec.cleanBodies(int(keep)))
 }
 
+// mitm_body_preview_json turns one captured body file into a readable preview.
+// jsonRequest is a bodyPreviewRequest document; the reply is a bodyPreviewResult
+// document. The caller frees it with mitm_free_string.
+//
+//export mitm_body_preview_json
+func mitm_body_preview_json(jsonRequest *C.char) *C.char {
+	if jsonRequest == nil {
+		return C.CString(`{"ok":false,"kind":"error","reason":"request is required"}`)
+	}
+	return C.CString(previewBodyJSON(C.GoString(jsonRequest)))
+}
+
 // mitm_last_error returns the last start/stop error (empty when clean).
 //
 //export mitm_last_error

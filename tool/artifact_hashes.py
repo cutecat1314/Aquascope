@@ -32,15 +32,14 @@ REQUIRED_LIBS = [
     'libc++_shared.so',
     'libfastdev_quickjs_runtime.so',
     'libmihomo.so',
+    'libmihomo_script.so',
     'libmihomo_napi.so',
     'libmihomo_mitm.so',
     'libmihomo_mitm_napi.so',
 ]
-# Bundled rawfile artefacts must be fingerprinted with the same HAP, otherwise a
-# manifest can describe a package whose goja engine differs from the sources.
-REQUIRED_ASSETS = [
-    'resources/rawfile/engine/libmihomo_script.so',
-]
+# The goja engine ships as an app-signed native lib; HarmonyOS refuses to
+# dlopen a shared object copied into the app's private data directory.
+REQUIRED_ASSETS = []
 MODULE_CANDIDATES = [
     ROOT / 'ohos/entry/build/default/intermediates/merge_profile/default/module.json',
     ROOT / 'ohos/entry/build/default/intermediates/package/default/module.json',

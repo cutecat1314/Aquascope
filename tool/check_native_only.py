@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTIVE_TOOLS = ['tool/contract_extract.py', 'tool/storage_inventory.py',
                 'tool/build_ohos_native.ps1', 'ohos/build-native.ps1',
                 'tool/ci_native.ps1', 'tool/shadow_compare.ps1', 'tool/shadow_compare.py',
+                'tool/go_unit_tests.ps1',
                 'test/ohos_native_build_test.py', 'test/support/native_runtime.cjs']
 
 

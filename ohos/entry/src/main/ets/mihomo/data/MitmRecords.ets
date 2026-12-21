@@ -8,10 +8,9 @@
  * 本模块的解析、匹配与排序都是纯函数，文件访问走 RecordIo 缝，便于在 Node 下测试。
  */
 import fs from '@ohos.file.fs';
-import { MITM_CAPTURE_SUBDIR, MitmRecord } from './MitmApi';
+import { MITM_CAPTURE_SUBDIR, MitmRecord, MitmTiming } from './MitmApi';
 
 export const MITM_RECORD_LIMIT: number = 200;
-export const MITM_BODY_PREVIEW_BYTES: number = 8192;
 
 export interface RecordIo {
   list(dir: string): string[];
@@ -85,6 +84,27 @@ function booleanField(raw: Record<string, Object>, key: string): boolean {
   return value === true;
 }
 
+/** Stage breakdown of a record document; null when the build that wrote it had none. */
+function timingField(raw: Record<string, Object>, key: string): MitmTiming | undefined {
+  const value: Object | undefined = raw[key];
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  const source = value as Record<string, Object>;
+  const timing: MitmTiming = {
+    dnsMs: numberField(source, 'dnsMs'),
+    connectMs: numberField(source, 'connectMs'),
+    tlsMs: numberField(source, 'tlsMs'),
+    uploadMs: numberField(source, 'uploadMs'),
+    waitMs: numberField(source, 'waitMs'),
+    downloadMs: numberField(source, 'downloadMs'),
+    hooksMs: numberField(source, 'hooksMs'),
+    totalMs: numberField(source, 'totalMs'),
+    reused: booleanField(source, 'reused')
+  };
+  return timing;
+}
+
 function headersField(raw: Record<string, Object>, key: string): Record<string, Array<string>> {
   const out: Record<string, Array<string>> = {};
   const value: Object | undefined = raw[key];
@@ -147,6 +167,8 @@ export function parseRecordDocument(text: string): MitmRecord | null {
     respHeaders: headersField(raw, 'respHeaders'),
     reqBodyFile: optionalString(raw, 'reqBodyFile'),
     respBodyFile: optionalString(raw, 'respBodyFile'),
+    timing: timingField(raw, 'timing'),
+    stage: optionalString(raw, 'stage'),
     error: optionalString(raw, 'error')
   };
   return record;
@@ -161,6 +183,22 @@ export function matchRecords(records: MitmRecord[], rowHost: string): MitmRecord
     }
   }
   out.sort((a: MitmRecord, b: MitmRecord) => b.startedAt - a.startedAt);
+  return out;
+}
+
+/** 在已加载的记录里按方法、域名、路径或状态码做大小写不敏感筛选。 */
+export function filterRecords(records: MitmRecord[], query: string): MitmRecord[] {
+  const needle: string = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return records;
+  }
+  const out: MitmRecord[] = [];
+  for (const record of records) {
+    const haystack: string = `${record.method} ${record.host} ${record.path} ${record.status}`.toLowerCase();
+    if (haystack.indexOf(needle) >= 0) {
+      out.push(record);
+    }
+  }
   return out;
 }
 
@@ -193,6 +231,120 @@ export function recordLabel(record: MitmRecord): string {
   return `${method} ${path}${status}`;
 }
 
+/**
+ * 失败阶段的中文名。阶段由 Go 侧写入记录（stage 字段），页面只做翻译，
+ * 不去猜错误文本——同一个 `dial:` 前缀既可能是源站不可达，也可能是上游链断了。
+ */
+export function stageLabel(stage: string): string {
+  switch (stage) {
+    case 'request':
+      return '读取请求体';
+    case 'request-hooks':
+      return '应用请求改写';
+    case 'dial':
+      return '连接源站';
+    case 'tls':
+      return '源站 TLS 握手';
+    case 'timeout':
+      return '等待源站超时';
+    case 'rejected':
+      return '上游拒绝连接';
+    case 'origin':
+      return '源站读写';
+    case 'response':
+      return '读取响应';
+    case 'response-hooks':
+      return '应用响应改写';
+    case 'client':
+      return '写回客户端';
+    case 'client-tls':
+      return '客户端拒绝代理证书';
+    default:
+      return '';
+  }
+}
+
+/** 失败阶段的一句话说明；没有阶段（成功或旧记录）时返回空串。 */
+export function stageSummary(record: MitmRecord): string {
+  const stage: string | undefined = record.stage;
+  if (stage === undefined || stage.length === 0) {
+    return '';
+  }
+  const label: string = stageLabel(stage);
+  return label.length > 0 ? `失败于：${label}（${stage}）` : `失败于：${stage}`;
+}
+
+/** 链路分段的一段：名字与毫秒数，零值段不进列表。 */
+export interface TimingSegment {
+  label: string;
+  ms: number;
+}
+
+/**
+ * 有耗时的链路分段，按发生顺序排列。零值段被跳过：复用连接没有连接/TLS 段，
+ * 明文 http:// 源站没有 TLS 段，把它们显示成 `0ms` 会让人以为那一步真的跑了。
+ */
+export function timingSegments(timing: MitmTiming | undefined): TimingSegment[] {
+  const out: TimingSegment[] = [];
+  if (timing === undefined) {
+    return out;
+  }
+  const add = (label: string, ms: number): void => {
+    if (ms > 0) {
+      out.push({ label: label, ms: ms });
+    }
+  };
+  add('DNS', timing.dnsMs);
+  add('连接', timing.connectMs);
+  add('TLS', timing.tlsMs);
+  add('上传', timing.uploadMs);
+  add('等待', timing.waitMs);
+  add('下载', timing.downloadMs);
+  add('脚本', timing.hooksMs);
+  return out;
+}
+
+/** 分段耗时的一行摘要；没有分段时返回空串。 */
+export function timingSummary(timing: MitmTiming | undefined): string {
+  const segments: TimingSegment[] = timingSegments(timing);
+  const parts: string[] = [];
+  for (const segment of segments) {
+    parts.push(`${segment.label} ${segment.ms}ms`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * 最耗时的分段，用来在列表里一眼看出这条请求卡在哪：等待高是源站慢，
+ * 连接/TLS 高是网络或握手慢，下载高是响应体大。
+ */
+export function slowestSegment(timing: MitmTiming | undefined): TimingSegment | null {
+  const segments: TimingSegment[] = timingSegments(timing);
+  let best: TimingSegment | null = null;
+  for (const segment of segments) {
+    if (best === null || segment.ms > best.ms) {
+      best = segment;
+    }
+  }
+  return best;
+}
+
+/**
+ * 列表行的链路提示：成功时给出最慢的一段，失败时给出失败阶段。
+ * 旧记录（无 timing/stage）返回空串，列表保持原来的样子。
+ */
+export function chainHint(record: MitmRecord): string {
+  const failed: string = stageSummary(record);
+  if (failed.length > 0) {
+    return failed;
+  }
+  const slowest: TimingSegment | null = slowestSegment(record.timing);
+  if (slowest === null) {
+    return '';
+  }
+  return `最慢：${slowest.label} ${slowest.ms}ms`;
+}
+
 function pad2(value: number): string {
   return value < 10 ? `0${value}` : `${value}`;
 }
@@ -218,10 +370,20 @@ export function loadRecordsWith(io: RecordIo, dir: string, limit: number): MitmR
   } catch (err) {
     return out;
   }
+  const candidates: string[] = [];
   for (const name of names) {
     if (!name.endsWith('.json')) {
       continue;
     }
+    candidates.push(name);
+  }
+  // The documents are named `<startedAtMilli>-<seq>.json`. When the caller only
+  // needs the newest N, read those first and stop after N valid documents; the
+  // capture page refreshes every few seconds and must not parse all 200 files.
+  if (limit > 0) {
+    candidates.sort((a: string, b: string): number => fileMillis(b) - fileMillis(a));
+  }
+  for (const name of candidates) {
     let text = '';
     try {
       text = io.readText(`${dir}/${name}`);
@@ -231,12 +393,12 @@ export function loadRecordsWith(io: RecordIo, dir: string, limit: number): MitmR
     const record = parseRecordDocument(text);
     if (record !== null) {
       out.push(record);
+      if (limit > 0 && out.length >= limit) {
+        break;
+      }
     }
   }
   out.sort((a: MitmRecord, b: MitmRecord) => b.startedAt - a.startedAt);
-  if (limit > 0 && out.length > limit) {
-    return out.slice(0, limit);
-  }
   return out;
 }
 
@@ -296,7 +458,7 @@ class FsBodyFileIo implements BodyFileIo {
   }
 }
 
-function bodyNameMillis(name: string): number {
+function fileMillis(name: string): number {
   const base: string = name.split('.').slice(0, -1).join('.');
   const cut: number = base.lastIndexOf('-');
   const parsed: number = Number(cut > 0 ? base.substring(0, cut) : '');
@@ -315,7 +477,7 @@ export function cleanBodiesWith(io: BodyFileIo, dir: string, keep: number): numb
   }
   const names: string[] = io.list(dir).filter((name: string): boolean => name.endsWith('.req') || name.endsWith('.resp'));
   names.sort((a: string, b: string): number => {
-    const difference: number = bodyNameMillis(a) - bodyNameMillis(b);
+    const difference: number = fileMillis(a) - fileMillis(b);
     return difference !== 0 ? difference : (a < b ? -1 : (a > b ? 1 : 0));
   });
   let removed: number = 0;

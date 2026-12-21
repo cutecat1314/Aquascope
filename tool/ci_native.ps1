@@ -106,6 +106,14 @@ $env:TMP = $nativeTemp
 & "$PSScriptRoot/build_ohos_native.ps1" -Mode Host
 if ($LASTEXITCODE -ne 0) { throw 'Native host build/tests failed' }
 Stop-CiStage
+Start-CiStage 'go-unit'
+# The MITM proxy and the script bridge are Go packages compiled into a
+# c-shared library, so neither CMake/CTest nor `node --test` ever executes
+# their unit tests. Without this stage a bodypreview/rewrite/script regression
+# ships while the rest of the gate stays green; it was a manual step before.
+& (Join-Path $PSScriptRoot 'go_unit_tests.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Go unit tests failed' }
+Stop-CiStage
 Start-CiStage 'arkts-node'
 # Every top-level ArkTS test is part of the gate. Discovering them instead of
 # listing them keeps new suites from silently dropping out of CI. Obsolete
@@ -113,7 +121,10 @@ Start-CiStage 'arkts-node'
 $nodeTests = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'test') -Filter 'ohos_*_test.cjs' |
   Sort-Object Name | ForEach-Object { "test/$($_.Name)" })
 if ($nodeTests.Count -eq 0) { throw 'No ArkTS test files were found' }
-Invoke-Checked node (@('--test') + $nodeTests)
+# Run files in one process: the default per-file isolation spawns Node children
+# with piped stdio, which confined Windows runners reject with EPERM. The test
+# set is unchanged and still reports per-test results.
+Invoke-Checked node (@('--test', '--test-isolation=none') + $nodeTests)
 Stop-CiStage
 Start-CiStage 'material-policy'
 # Immersive material is disabled by module metadata, so no application source

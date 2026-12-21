@@ -1,9 +1,10 @@
 /**
  * mihomo kernel page.
  *
- * P0 part: start/stop the VPN extension, then pull the three read-only endpoints
- * through the same client the later phases use — it exists so a device test can
- * show, in order, the kernel version, the effective configs and the proxy list.
+ * P0 part: pull the three read-only endpoints through the same client the later
+ * phases use — it exists so a device test can show, in order, the kernel
+ * version, the effective configs and the proxy list. Starting and stopping the
+ * VPN is owned by VpnControl and exposed from the Dashboard and Requests tabs.
  *
  * P2 part: the schema-driven settings form. The page itself owns no field
  * knowledge: ConfigFormModel turns CONFIG_SCHEMA into rows, validates every edit
@@ -14,7 +15,6 @@ import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { MihomoApi, KernelVersion } from '../data/MihomoApi';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from '../core/MihomoController';
-import { requestMihomo } from '../core/MihomoSession';
 import { ConfigFormModel, ConfigRow } from '../config/ConfigFormModel';
 import { parseKernelConfigText } from '../config/ConfigPatch';
 import { DeviceReloadIo, kernelHomeDir, MAIN_CONFIG_FILE } from '../data/ConfigFiles';
@@ -27,8 +27,7 @@ import { ModuleRuleApplyResult, applyModuleRules, describeModuleRuleApply } from
 import { collectLegacySources, DeviceLegacyRuleIo, LegacyReport } from '../data/LegacyRules';
 import { parseNameservers, setNameservers } from '../config/YamlDns';
 import { buildRuleRows, ruleDisableBody, setRuleDisabled, RuleRow } from '../data/RuleListModel';
-import { MITM_PORT, isMitmListenerUp, proxyStatus, stopProxy } from '../data/MitmApi';
-import { releaseBeforeVpnStart } from '../data/MitmOwnership';
+import { MITM_PORT, isMitmListenerUp } from '../data/MitmApi';
 import {
   MitmRestorePlan,
   MitmRestoreResult,
@@ -41,7 +40,20 @@ import {
 } from '../data/MitmRestore';
 import { MihomoPolicy } from './MihomoPolicy';
 import { NativeUiStore } from '../../nativeui/NativeUiStore';
+import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
+import { NativeSystemBars } from '../../nativeui/NativeSystemBars';
+import {
+  AppearanceMode,
+  applyAppearanceMode,
+  appearanceLabel,
+  applyReduceMotion,
+  loadAppearanceMode,
+  loadReduceMotion,
+  saveAppearanceMode,
+  saveReduceMotion
+} from '../config/Appearance';
 const STAGES_KEY = 'p0-stages';
+const APPEARANCE_MODES: AppearanceMode[] = ['system', 'light', 'dark'];
 
 @Entry
 @Component
@@ -61,6 +73,8 @@ struct MihomoIndex {
   @State ruleStatus: string = '';
   @State dnsServers: string = '';
   @State dnsStatus: string = '';
+  @State appearanceMode: AppearanceMode = 'system';
+  @State reduceMotion: boolean = false;
 
   private form: ConfigFormModel | null = null;
   private api: MihomoApi | null = null;
@@ -90,10 +104,46 @@ struct MihomoIndex {
     } else if (this.focus === 'dns') {
       void this.readDns();
     }
+    void this.loadAppearance();
   }
 
   private showSection(name: string): boolean {
     return this.focus.length === 0 || this.focus === name;
+  }
+
+  private async loadAppearance(): Promise<void> {
+    const ctx = this.uiContext();
+    if (ctx === null) {
+      return;
+    }
+    this.appearanceMode = await loadAppearanceMode(ctx);
+    this.reduceMotion = await loadReduceMotion(ctx);
+    applyReduceMotion(this.reduceMotion);
+  }
+
+  private chooseAppearance(mode: AppearanceMode): void {
+    this.appearanceMode = mode;
+    const ctx = this.uiContext();
+    if (ctx === null) {
+      return;
+    }
+    // Persist before switching: forcing a color mode rebuilds the page, and the
+    // rebuilt page reads the stored value in aboutToAppear.
+    saveAppearanceMode(ctx, mode).then(() => {
+      applyAppearanceMode(ctx, mode);
+      NativeSystemBars.sync();
+    }).catch(() => {});
+  }
+
+  /** Reduce-motion is applied live; no page rebuild is needed for it. */
+  private chooseReduceMotion(value: boolean): void {
+    this.reduceMotion = value;
+    applyReduceMotion(value);
+    const ctx = this.uiContext();
+    if (ctx === null) {
+      return;
+    }
+    saveReduceMotion(ctx, value).catch(() => {});
   }
 
   private focusTitle(): string {
@@ -109,56 +159,7 @@ struct MihomoIndex {
     if (this.focus === 'dns') {
       return 'DNS nameserver';
     }
-    return 'mihomo kernel - P0 smoke test';
-  }
-
-  private async startVpn(): Promise<void> {
-    this.status = 'starting';
-    try {
-      const ctx = this.uiContext();
-      if (ctx === null) {
-        this.status = 'start failed';
-        this.detail = '页面上下文不可用（页面可能已销毁）';
-        return;
-      }
-      // The VPN extension binds the same MITM port. A listener left over in this
-      // process would make its start fail and it would inject no rule at all
-      // (KNOWN-ISSUES K22), so the page gives the port back first.
-      const own = proxyStatus();
-      let released = '';
-      if (releaseBeforeVpnStart(own !== null && own.running)) {
-        const stopped = stopProxy();
-        released = stopped.ok
-          ? '；已释放页面 MITM 代理端口'
-          : `；页面 MITM 代理停止失败：${stopped.error}`;
-      }
-      await requestMihomo(ctx, true);
-      // 脚本页据此触发 `event vpn-start`（进程内 goja，无 ArkWeb）。
-      AppStorage.setOrCreate<boolean>('mihomoTunnelActive', true);
-      this.status = 'vpn extension started';
-      this.detail = 'kernel readiness is reported by the extension in hilog' + released;
-    } catch (err) {
-      this.status = 'start failed';
-      this.detail = err instanceof Error ? err.message : JSON.stringify(err);
-    }
-  }
-
-  private async stopVpn(): Promise<void> {
-    try {
-      const ctx = this.uiContext();
-      if (ctx === null) {
-        this.status = 'stop failed';
-        this.detail = '页面上下文不可用（页面可能已销毁）';
-        return;
-      }
-      await requestMihomo(ctx, false);
-      AppStorage.setOrCreate<boolean>('mihomoTunnelActive', false);
-      this.status = 'stopped';
-      this.detail = 'the extension stops the kernel in onDestroy';
-    } catch (err) {
-      this.status = 'stop failed';
-      this.detail = err instanceof Error ? err.message : JSON.stringify(err);
-    }
+    return 'mihomo 内核';
   }
 
   private async readEndpoints(): Promise<void> {
@@ -176,7 +177,7 @@ struct MihomoIndex {
       const info: KernelVersion = version.data;
       this.versionText = `${info.version} (meta=${info.meta})`;
     } else {
-      this.versionText = `error ${version.status} ${version.error}`;
+      this.versionText = this.describeError(version.status);
     }
 
     const configs = await api.getConfigs();
@@ -184,17 +185,17 @@ struct MihomoIndex {
     // controller actually returns do contain hyphens, so this line shows the body.
     this.configsText = configs.ok && configs.data !== undefined
       ? JSON.stringify(configs.data)
-      : `error ${configs.status} ${configs.error}`;
+      : this.describeError(configs.status);
 
     const proxies = await api.getProxies();
     this.proxiesText = proxies.ok && proxies.data !== undefined
       ? `${Object.keys(proxies.data.proxies).length} nodes`
-      : `error ${proxies.status} ${proxies.error}`;
+      : this.describeError(proxies.status);
 
     const stages = await api.getStorage(STAGES_KEY);
     this.stagesText = stages.ok && stages.data !== undefined
       ? JSON.stringify(stages.data)
-      : `error ${stages.status} ${stages.error}`;
+      : this.describeError(stages.status);
   }
 
   private async readSettings(): Promise<void> {
@@ -209,7 +210,7 @@ struct MihomoIndex {
     }
     const json = await this.api.getConfigsJson();
     if (!json.ok || json.data === undefined) {
-      this.settingsStatus = `读取配置失败 ${json.status} ${json.error}`;
+      this.settingsStatus = `读取配置失败：${this.describeError(json.status)}`;
       return;
     }
     const parsed = parseKernelConfigText(json.data);
@@ -243,7 +244,7 @@ struct MihomoIndex {
     this.settingsStatus = '保存中…';
     const saved = await this.api.patchConfigs(patch.body);
     if (!saved.ok) {
-      this.settingsStatus = `保存失败 ${saved.status} ${saved.error}`;
+      this.settingsStatus = `保存失败：${this.describeError(saved.status)}`;
       return;
     }
     const json = await this.api.getConfigsJson();
@@ -374,7 +375,7 @@ struct MihomoIndex {
     }
     const res = await this.api.getRules();
     if (!res.ok || res.data === undefined) {
-      this.ruleStatus = `读取规则失败 ${res.status} ${res.error}`;
+      this.ruleStatus = `读取规则失败：${this.describeError(res.status)}`;
       return;
     }
     this.rules = buildRuleRows(res.data.rules, 50);
@@ -387,7 +388,7 @@ struct MihomoIndex {
     }
     const res = await this.api.patchRulesDisabled(ruleDisableBody(index, disabled));
     if (!res.ok) {
-      this.ruleStatus = `切换失败 ${res.status} ${res.error}`;
+      this.ruleStatus = `切换失败：${this.describeError(res.status)}`;
       return;
     }
     this.rules = setRuleDisabled(this.rules, index, disabled);
@@ -464,37 +465,167 @@ struct MihomoIndex {
     this.dnsStatus = outcome.promoted ? 'DNS 已保存并生效' : `已生效但写盘失败：${outcome.error}`;
   }
 
+  private statusLabel(): string {
+    if (this.status === 'idle') {
+      return '空闲';
+    }
+    if (this.status === 'starting') {
+      return '启动中';
+    }
+    if (this.status === 'vpn extension started') {
+      return '扩展已启动';
+    }
+    if (this.status === 'start failed') {
+      return '启动失败';
+    }
+    if (this.status === 'stopped') {
+      return '已停止';
+    }
+    if (this.status === 'stop failed') {
+      return '停止失败';
+    }
+    return this.status;
+  }
+
+  private describeError(status: number): string {
+    if (status === 0) {
+      return '内核未启动或控制器不可达';
+    }
+    return `HTTP ${status}`;
+  }
+
+  @Builder
+  pageHeader() {
+    Row({ space: 10 }) {
+      Button('‹')
+        .fontSize(26)
+        .fontColor($r('app.color.native_text'))
+        .width(40)
+        .height(40)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .onClick(() => { this.getUIContext().getRouter().back(); })
+      Column({ space: 2 }) {
+        Text(this.focusTitle()).fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.native_text')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('启动、配置与扩展').fontSize(NativeUiTheme.CAPTION)
+          .fontColor($r('app.color.native_muted'))
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+    }.width('100%').alignItems(VerticalAlign.Center).margin({ bottom: 10 })
+  }
+
+  @Builder
+  sectionTitle(title: string) {
+    Text(title).fontSize(NativeUiTheme.TITLE).fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.native_text')).width('100%').margin({ top: 8 })
+  }
+
+  @Builder
+  chip(label: string, primary: boolean, action: () => void) {
+    Text(label)
+      .fontSize(NativeUiTheme.BODY_MEDIUM)
+      .height(40)
+      .padding({ left: 18, right: 18 })
+      .borderRadius(20)
+      .fontColor(primary ? Color.White : $r('app.color.native_text'))
+      .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
+      .onClick(action)
+  }
+
+  @Builder
+  consoleCard() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('内核状态').fontSize(NativeUiTheme.CARD_TITLE).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.native_text')).layoutWeight(1)
+        Text(this.statusLabel()).fontSize(NativeUiTheme.CAPTION)
+          .fontColor($r('app.color.native_muted'))
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .borderRadius(10)
+          .backgroundColor($r('app.color.native_track'))
+      }.width('100%').alignItems(VerticalAlign.Center)
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        this.chip('读取端点', false, () => { void this.readEndpoints(); })
+        this.chip('实时连接', false, () => {
+          NativeUiStore.switchTab('requests');
+          this.getUIContext().getRouter().back();
+        })
+        this.chip('MITM 状态', false, () => {
+          this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoMitm' }).catch(() => {});
+        })
+        this.chip('脚本', false, () => {
+          this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoScripts' }).catch(() => {});
+        })
+        this.chip('插件包', false, () => {
+          this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoModules' }).catch(() => {});
+        })
+      }.width('100%')
+      Column({ space: 4 }) {
+        Text(`/version ${this.versionText}`).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).maxLines(2)
+        Text(`/configs ${this.configsText}`).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).maxLines(2)
+        Text(`/proxies ${this.proxiesText}`).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).maxLines(2)
+        Text(`/storage/p0-stages ${this.stagesText}`).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_muted')).maxLines(2)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Text('控制器密钥保存在应用偏好中，不在此展示').fontSize(NativeUiTheme.MICRO)
+        .fontColor($r('app.color.native_muted'))
+      if (this.detail.length > 0) {
+        Text(this.detail).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_error'))
+      }
+    }
+    .width('100%')
+    .padding(NativeUiTheme.CARD_PADDING)
+    .borderRadius(NativeUiTheme.CARD_RADIUS)
+    .backgroundColor($r('app.color.native_surface'))
+    .border({ width: 1, color: $r('app.color.native_border') })
+  }
+
   @Builder
   settingRow(row: ConfigRow) {
-    Column({ space: 4 }) {
+    Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Text(row.title).fontSize(14).width('35%')
+        Text(row.title).fontSize(NativeUiTheme.BODY_MEDIUM)
+          .fontColor($r('app.color.native_text')).width('38%')
         if (row.type === 'boolean') {
           Toggle({ type: ToggleType.Switch, isOn: row.value === 'true' })
+            .selectedColor($r('app.color.native_primary'))
             .onChange((isOn: boolean) => this.editSetting(row.key, isOn ? 'true' : 'false'))
         } else if (row.type === 'enum') {
-          Row({ space: 4 }) {
+          Row({ space: 6 }) {
             ForEach(row.options, (option: string) => {
-              Button(option)
-                .fontSize(12)
-                .fontColor(Color.White)
-                .backgroundColor(row.value === option ? Color.Blue : Color.Gray)
+              Text(option)
+                .fontSize(NativeUiTheme.CAPTION)
+                .height(30)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(15)
+                .fontColor(row.value === option ? Color.White : $r('app.color.native_text'))
+                .backgroundColor(row.value === option
+                  ? $r('app.color.native_primary') : $r('app.color.native_track'))
                 .onClick(() => this.editSetting(row.key, option))
             }, (option: string) => `${row.key}-${option}`)
           }
         } else {
           TextInput({ text: row.value })
-            .fontSize(14)
+            .fontSize(NativeUiTheme.BODY_MEDIUM)
+            .height(40)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.native_track'))
             .layoutWeight(1)
             .enabled(row.apply === 'patch')
             .onChange((text: string) => this.editSetting(row.key, text))
         }
-      }.width('100%')
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (row.error.length > 0) {
-        Text(row.error).fontSize(11).fontColor(Color.Red)
+        Text(row.error).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_error'))
       }
       if (row.apply !== 'patch') {
-        Text('该字段需要整份配置重载，暂不支持在此直接修改').fontSize(11).fontColor(Color.Gray)
+        Text('该字段需要整份配置重载，暂不支持在此直接修改')
+          .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
       }
     }.width('100%')
   }
@@ -502,113 +633,182 @@ struct MihomoIndex {
   @Builder
   ruleRow(row: RuleRow) {
     Row({ space: 8 }) {
-      Text(`#${row.index} ${row.type}`).fontSize(12).width('30%')
-      Text(row.payload).fontSize(11).layoutWeight(1)
-      Text(row.proxy).fontSize(11).fontColor(Color.Gray).width('18%')
+      Text(`#${row.index} ${row.type}`).fontSize(NativeUiTheme.CAPTION)
+        .fontColor($r('app.color.native_muted')).width('30%').maxLines(1)
+      Text(row.payload).fontSize(NativeUiTheme.MICRO)
+        .fontColor($r('app.color.native_text')).layoutWeight(1).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(row.proxy).fontSize(NativeUiTheme.MICRO)
+        .fontColor($r('app.color.native_muted')).width('18%').maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
       Toggle({ type: ToggleType.Switch, isOn: !row.disabled })
+        .selectedColor($r('app.color.native_primary'))
         .onChange((isOn: boolean) => { void this.toggleRule(row.index, !isOn); })
-    }.width('100%').padding({ top: 2, bottom: 2 })
+    }.width('100%').padding({ top: 3, bottom: 3 }).alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  settingsCard() {
+    Column({ space: 14 }) {
+      ForEach(this.settingsRows, (row: ConfigRow) => {
+        this.settingRow(row)
+      }, (row: ConfigRow) => row.key)
+    }
+    .width('100%')
+    .padding(NativeUiTheme.CARD_PADDING)
+    .borderRadius(NativeUiTheme.CARD_RADIUS)
+    .backgroundColor($r('app.color.native_surface'))
+    .border({ width: 1, color: $r('app.color.native_border') })
+  }
+
+  @Builder
+  rulesCard() {
+    Column({ space: 6 }) {
+      ForEach(this.rules, (row: RuleRow) => {
+        this.ruleRow(row)
+      }, (row: RuleRow) => `rule-${row.index}`)
+    }
+    .width('100%')
+    .padding(NativeUiTheme.CARD_PADDING)
+    .borderRadius(NativeUiTheme.CARD_RADIUS)
+    .backgroundColor($r('app.color.native_surface'))
+    .border({ width: 1, color: $r('app.color.native_border') })
   }
 
   build() {
     // The hub scrolls: the rules and DNS sections sit below the phone's fold.
-    Scroll() {
-      Column({ space: 12 }) {
-        Row({ space: 8 }) {
-          if (this.focus.length > 0) {
-            Button('‹').fontSize(22).width(40).height(40).backgroundColor(Color.Transparent)
-              .onClick(() => { this.getUIContext().getRouter().back(); })
+    Column() {
+      this.pageHeader()
+      List() {
+        ListItem() {
+          Column({ space: NativeUiTheme.SECTION_SPACE }) {
+          if (this.focus.length === 0) {
+            this.consoleCard()
           }
-          Text(this.focusTitle()).fontSize(20).fontWeight(FontWeight.Bold)
-        }.width('100%')
-        if (this.focus.length === 0) {
-          Text(`status: ${this.status}`).fontSize(14)
-          // Wrap instead of a fixed Row: the phone cannot reach buttons pushed off-screen.
-          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-            Button('start VPN').onClick(() => { void this.startVpn(); })
-            Button('stop VPN').onClick(() => { void this.stopVpn(); })
-            Button('read endpoints').onClick(() => { void this.readEndpoints(); })
-            Button('实时连接').onClick(() => {
-              NativeUiStore.switchTab('requests');
-              this.getUIContext().getRouter().back();
-            })
-            Button('MITM 状态').onClick(() => {
-              this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoMitm' }).catch(() => {});
-            })
-            Button('脚本').onClick(() => {
-              this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoScripts' }).catch(() => {});
-            })
-            Button('插件包').onClick(() => {
-              this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoModules' }).catch(() => {});
-            })
+
+          if (this.showSection('settings')) {
+            if (this.focus.length === 0) {
+              this.sectionTitle('常用设置')
+            }
+            Column({ space: 8 }) {
+              Text('外观').fontSize(NativeUiTheme.BODY_MEDIUM)
+                .fontColor($r('app.color.native_text')).width('100%')
+              Row({ space: 8 }) {
+                // Inline (not @Builder chip): a builder's value parameters do
+                // not re-render when @State appearanceMode changes after the
+                // async preference load, so the highlight would stick at 跟随系统.
+                ForEach(APPEARANCE_MODES, (mode: AppearanceMode) => {
+                  Text(appearanceLabel(mode))
+                    .fontSize(NativeUiTheme.BODY_MEDIUM)
+                    .height(40)
+                    .padding({ left: 18, right: 18 })
+                    .borderRadius(20)
+                    .fontColor(this.appearanceMode === mode ? Color.White : $r('app.color.native_text'))
+                    .backgroundColor(this.appearanceMode === mode ?
+                      $r('app.color.native_primary') : $r('app.color.native_track'))
+                    .onClick(() => this.chooseAppearance(mode))
+                }, (mode: AppearanceMode) => mode)
+              }.width('100%')
+              Text('切换后立即生效；选择保存在 preferences，冷启动继续沿用。')
+                .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+              Row({ space: 12 }) {
+                Column({ space: 2 }) {
+                  Text($r('app.string.native_motion_reduce')).fontSize(NativeUiTheme.BODY_MEDIUM)
+                    .fontColor($r('app.color.native_text')).width('100%')
+                  Text($r('app.string.native_motion_reduce_desc'))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Toggle({ type: ToggleType.Switch, isOn: this.reduceMotion })
+                  .selectedColor($r('app.color.native_primary'))
+                  .onChange((isOn: boolean) => this.chooseReduceMotion(isOn))
+              }.width('100%').alignItems(VerticalAlign.Center)
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(16)
+            .backgroundColor($r('app.color.native_surface'))
+            .border({ width: 1, color: $r('app.color.native_border') })
+            Row({ space: 8 }) {
+              this.chip('读取内核设置', true, () => { void this.readSettings(); })
+              this.chip('保存设置', false, () => { void this.saveSettings(); })
+              this.chip('还原', false, () => this.resetSettings())
+            }.width('100%')
+            Text(this.settingsStatus).fontSize(NativeUiTheme.CAPTION)
+              .fontColor($r('app.color.native_muted')).width('100%')
+            if (this.settingsRows.length > 0) {
+              this.settingsCard()
+            } else {
+              Text('点击「读取内核设置」后显示可编辑字段')
+                .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted')).width('100%')
+            }
           }
-          Text(`/version: ${this.versionText}`).fontSize(14)
-          Text(`/configs: ${this.configsText}`).fontSize(14)
-          Text(`/proxies: ${this.proxiesText}`).fontSize(14)
-          Text(`/storage/p0-stages: ${this.stagesText}`).fontSize(12)
-          Text('controller secret: stored in app preferences (not displayed)').fontSize(12).fontColor(Color.Gray)
-          Text(this.detail).fontSize(12).fontColor(Color.Gray)
-        }
 
-        if (this.showSection('settings')) {
-          Divider()
-          Text('常用设置（Schema 表单，PATCH /configs）').fontSize(18).fontWeight(FontWeight.Bold)
-          Row({ space: 8 }) {
-            Button('读取内核设置').onClick(() => { void this.readSettings(); })
-            Button('保存设置').onClick(() => { void this.saveSettings(); })
-            Button('还原').onClick(() => this.resetSettings())
+          if (this.showSection('subscription')) {
+            if (this.focus.length === 0) {
+              this.sectionTitle('订阅导入 / 更新')
+            }
+            TextInput({ text: this.subUrl, placeholder: 'https://…（Clash YAML 订阅）' })
+              .fontSize(NativeUiTheme.BODY_MEDIUM)
+              .height(NativeUiTheme.SEARCH_HEIGHT)
+              .borderRadius(NativeUiTheme.RADIUS_PILL)
+              .backgroundColor($r('app.color.native_surface'))
+              .border({ width: 1, color: $r('app.color.native_border') })
+              .onChange((text: string) => { this.subUrl = text; })
+            Row() {
+              this.chip('更新订阅', true, () => { void this.updateSubscription(); })
+            }.width('100%')
+            Text(this.subStatus).fontSize(NativeUiTheme.CAPTION)
+              .fontColor($r('app.color.native_muted')).width('100%')
           }
-          Text(this.settingsStatus).fontSize(12).fontColor(Color.Gray)
-          ForEach(this.settingsRows, (row: ConfigRow) => {
-            this.settingRow(row)
-          }, (row: ConfigRow) => row.key)
-        }
 
-        if (this.showSection('subscription')) {
-          Divider()
-          Text('订阅导入 / 更新（整份 YAML 校验后热加载）').fontSize(18).fontWeight(FontWeight.Bold)
-          TextInput({ text: this.subUrl, placeholder: 'https://…（Clash YAML 订阅）' })
-            .fontSize(14)
-            .onChange((text: string) => { this.subUrl = text; })
-          Button('更新订阅').onClick(() => { void this.updateSubscription(); })
-          Text(this.subStatus).fontSize(12).fontColor(Color.Gray)
-        }
-
-        if (this.focus.length === 0) {
-          Divider()
-          Text('代理组与节点选择（PUT /proxies + 延迟测速）').fontSize(18).fontWeight(FontWeight.Bold)
-          MihomoPolicy({ embedded: true })
-        }
-
-        if (this.showSection('rules')) {
-          Divider()
-          Text('规则列表与临时禁用（GET /rules + PATCH /rules/disable）').fontSize(18).fontWeight(FontWeight.Bold)
-          Row({ space: 8 }) {
-            Button('读取规则').onClick(() => { void this.readRules(); })
+          if (this.focus.length === 0) {
+            this.sectionTitle('代理组与节点')
+            MihomoPolicy({ embedded: true })
           }
-          Text(this.ruleStatus).fontSize(12).fontColor(Color.Gray)
-          ForEach(this.rules, (row: RuleRow) => {
-            this.ruleRow(row)
-          }, (row: RuleRow) => `rule-${row.index}`)
-        }
 
-        if (this.showSection('dns')) {
-          Divider()
-          Text('DNS nameserver（整份校验后热加载，可回滚）').fontSize(18).fontWeight(FontWeight.Bold)
-          Row({ space: 8 }) {
-            Button('读取 DNS').onClick(() => { void this.readDns(); })
-            Button('保存 DNS').onClick(() => { void this.saveDns(); })
+          if (this.showSection('rules')) {
+            if (this.focus.length === 0) {
+              this.sectionTitle('规则列表与临时禁用')
+            }
+            Row({ space: 8 }) {
+              this.chip('读取规则', true, () => { void this.readRules(); })
+            }.width('100%')
+            Text(this.ruleStatus).fontSize(NativeUiTheme.CAPTION)
+              .fontColor($r('app.color.native_muted')).width('100%')
+            if (this.rules.length > 0) {
+              this.rulesCard()
+            }
           }
-          Text(this.dnsStatus).fontSize(12).fontColor(Color.Gray)
-          TextInput({ text: this.dnsServers, placeholder: '223.5.5.5, 119.29.29.29' })
-            .fontSize(14)
-            .onChange((text: string) => { this.dnsServers = text; })
+
+          if (this.showSection('dns')) {
+            if (this.focus.length === 0) {
+              this.sectionTitle('DNS nameserver')
+            }
+            Row({ space: 8 }) {
+              this.chip('读取 DNS', true, () => { void this.readDns(); })
+              this.chip('保存 DNS', false, () => { void this.saveDns(); })
+            }.width('100%')
+            Text(this.dnsStatus).fontSize(NativeUiTheme.CAPTION)
+              .fontColor($r('app.color.native_muted')).width('100%')
+            TextInput({ text: this.dnsServers, placeholder: '223.5.5.5, 119.29.29.29' })
+              .fontSize(NativeUiTheme.BODY_MEDIUM)
+              .height(NativeUiTheme.SEARCH_HEIGHT)
+              .borderRadius(NativeUiTheme.RADIUS_PILL)
+              .backgroundColor($r('app.color.native_surface'))
+              .border({ width: 1, color: $r('app.color.native_border') })
+              .onChange((text: string) => { this.dnsServers = text; })
+          }
+          }.width('100%').padding({ bottom: 24 })
         }
-      }.padding(16).width('100%')
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .height('100%')
-    .scrollBar(BarState.Auto)
-    .edgeEffect(EdgeEffect.Spring)
+    .padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 8 })
+    .backgroundColor($r('app.color.native_background'))
   }
 }

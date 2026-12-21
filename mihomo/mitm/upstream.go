@@ -148,32 +148,40 @@ func holdsCertificate(data, ownDER []byte) bool {
 // have always used ("dial:", "tls handshake:"), whichever layer net/http
 // reported them from, and names the configured chain when one is in use.
 func (p *Proxy) describeOriginError(err error) string {
-	var verifyErr *tls.CertificateVerificationError
-	var opErr *net.OpError
+	class := p.originErrorClass(err)
 	text := err.Error()
-	class := "upstream"
-	switch {
-	case errors.As(err, &verifyErr):
-		class = "tls handshake"
-	case errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect"):
-		class = "dial"
-	case strings.Contains(text, "proxyconnect"), strings.HasPrefix(text, "socks connect"):
-		// net/http reports a SOCKS5 upstream that cannot be reached without
-		// wrapping the error.
-		class = "dial"
-	case p.upstream != nil && httpStatusPhrase(text) != "":
-		// net/http reports an upstream that answered the CONNECT with an error
-		// status as that status's reason phrase and nothing else.
-		class = "rejected"
-	case errors.Is(err, context.DeadlineExceeded):
-		class = "timeout"
-	}
 	if p.upstream != nil {
 		// The origin leg travels through the configured upstream: say so, so
 		// that a failing chain is never read as a failing origin.
 		return "proxy chain " + class + ": " + text
 	}
 	return class + ": " + text
+}
+
+// originErrorClass names the failing leg of the origin exchange. It is the one
+// place that classifies these errors: describeOriginError renders the class into
+// the message, and the record's Stage says the same thing machine-readably.
+func (p *Proxy) originErrorClass(err error) string {
+	var verifyErr *tls.CertificateVerificationError
+	var opErr *net.OpError
+	text := err.Error()
+	switch {
+	case errors.As(err, &verifyErr):
+		return "tls handshake"
+	case errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect"):
+		return "dial"
+	case strings.Contains(text, "proxyconnect"), strings.HasPrefix(text, "socks connect"):
+		// net/http reports a SOCKS5 upstream that cannot be reached without
+		// wrapping the error.
+		return "dial"
+	case p.upstream != nil && httpStatusPhrase(text) != "":
+		// net/http reports an upstream that answered the CONNECT with an error
+		// status as that status's reason phrase and nothing else.
+		return "rejected"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	return "upstream"
 }
 
 // httpStatusPhrase returns text when it is the reason phrase of an HTTP status

@@ -420,12 +420,66 @@ func (s *runtimeState) doneCall(call goja.FunctionCall) goja.Value {
 	return goja.Undefined()
 }
 
-func headersValue(m map[string]string) map[string]interface{} {
-	out := make(map[string]interface{}, len(m))
-	for k, v := range m {
-		out[k] = v
+// jsField is one property of an ordered JS object.
+type jsField struct {
+	key   string
+	value interface{}
+}
+
+// jsObject builds a real JS object and inserts its properties in the order
+// given. Handing a Go map to vm.Set makes goja enumerate the map in Go's
+// randomized order, so JSON.stringify($response) came out with a different key
+// order on every run: a script that hashed, compared or cached the serialized
+// value behaved non-deterministically, and the same held for $request.
+func jsObject(vm *goja.Runtime, fields ...jsField) *goja.Object {
+	obj := vm.NewObject()
+	for _, field := range fields {
+		_ = obj.Set(field.key, jsValue(vm, field.value))
 	}
-	return out
+	return obj
+}
+
+// jsValue converts a Go value into a JS value, keeping map keys in sorted
+// order so enumeration is stable. Scalars and slices fall through to goja.
+func jsValue(vm *goja.Runtime, value interface{}) goja.Value {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fields := make([]jsField, 0, len(keys))
+		for _, k := range keys {
+			fields = append(fields, jsField{k, typed[k]})
+		}
+		return jsObject(vm, fields...)
+	case map[string]string:
+		keys := make([]string, 0, len(typed))
+		for k := range typed {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fields := make([]jsField, 0, len(keys))
+		for _, k := range keys {
+			fields = append(fields, jsField{k, typed[k]})
+		}
+		return jsObject(vm, fields...)
+	case []interface{}:
+		out := make([]interface{}, len(typed))
+		for i, item := range typed {
+			out[i] = jsValue(vm, item)
+		}
+		return vm.ToValue(out)
+	default:
+		return vm.ToValue(value)
+	}
+}
+
+// headersValue turns a header map into a JS object with sorted keys, so the
+// property order a script sees never depends on Go's map iteration.
+func headersValue(vm *goja.Runtime, m map[string]string) *goja.Object {
+	return jsValue(vm, m).(*goja.Object)
 }
 
 // convertHeaders accepts {string:string}; undefined/null mean "unchanged".
@@ -489,18 +543,18 @@ func run(code string, phase Phase, scriptType ScriptType, req Request, resp Resp
 
 	// Surface the phase-appropriate side; both are set so a shared script
 	// can branch on the presence of $response, matching Surge.
-	vm.Set("$request", map[string]interface{}{
-		"url":     req.URL,
-		"method":  req.Method,
-		"headers": headersValue(req.Headers),
-		"body":    req.Body,
-	})
+	vm.Set("$request", jsObject(vm,
+		jsField{"url", req.URL},
+		jsField{"method", req.Method},
+		jsField{"headers", headersValue(vm, req.Headers)},
+		jsField{"body", req.Body},
+	))
 	if phase == PhaseResponse {
-		vm.Set("$response", map[string]interface{}{
-			"status":  resp.StatusCode,
-			"headers": headersValue(resp.Headers),
-			"body":    resp.Body,
-		})
+		vm.Set("$response", jsObject(vm,
+			jsField{"status", resp.StatusCode},
+			jsField{"headers", headersValue(vm, resp.Headers)},
+			jsField{"body", resp.Body},
+		))
 	}
 	if scriptType == TypeEvent || scriptType == TypeGeneric {
 		// Task scripts read the trigger through $event; keep it an object even
@@ -603,10 +657,10 @@ func run(code string, phase Phase, scriptType ScriptType, req Request, resp Resp
 			cb(goja.Undefined(), vm.ToValue(httpErr.Error()), goja.Undefined(), goja.Undefined())
 			return goja.Undefined()
 		}
-		cb(goja.Undefined(), goja.Null(), vm.ToValue(map[string]interface{}{
-			"status":  resp2.StatusCode,
-			"headers": headersValue(resp2.Headers),
-		}), vm.ToValue(resp2.Body))
+		cb(goja.Undefined(), goja.Null(), jsObject(vm,
+			jsField{"status", resp2.StatusCode},
+			jsField{"headers", headersValue(vm, resp2.Headers)},
+		), vm.ToValue(resp2.Body))
 		return goja.Undefined()
 	}
 	// Surge exposes per-verb helpers; all funnel into the same Go caller.

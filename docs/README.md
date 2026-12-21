@@ -2,7 +2,7 @@
 
 ## 开发入口
 
-- [路线图与发布决策（2026-12-19，待选择）](ROADMAP-20261219.md)
+- [路线图与发布决策（2026-12-19，已选路线 A）](ROADMAP-20261219.md)
 - [鸿蒙构建与完整门禁](../README_OHOS.md)
 - [代码结构与修改入口](project-structure.md)
 - [原生依赖与可复现构建清单](native-dependencies.md)
@@ -40,6 +40,7 @@
 - [mihomo P0 entry 集成与构建验证](../mihomo/docs/P0-ENTRY-INTEGRATION.md)
 - [mihomo P5 MCP Server（stdio）](P5-MCP-20261217.md)
 - [mihomo 任务书 P0–P5 完成度矩阵](../mihomo/docs/TASK-BOOK-STATUS.md)
+- [五栏 UI 对齐与分阶段真机记录（2026-12-19）](../mihomo/docs/UI-ALIGN-20261219.md)
 - [mihomo 交付与使用指南](../mihomo/docs/DELIVERY-GUIDE-20261217.md)
 - [mihomo 安全门槛 9 条核对](../mihomo/docs/SECURITY-GATES-20261217.md)
 - [mihomo 已知问题与平台限制](../mihomo/docs/KNOWN-ISSUES-20261217.md)

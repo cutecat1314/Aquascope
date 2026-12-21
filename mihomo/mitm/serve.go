@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -149,13 +150,15 @@ func (p *Proxy) serve(tlsConn *tls.Conn) {
 // the response back to the client.
 func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	maxBody := p.cfg.MaxBodyBytes
+	clock := newStageClock(time.Now())
 	rec := sessionRecord{
 		ID:         p.rec.newID(),
-		StartedAt:  time.Now().UnixMilli(),
+		StartedAt:  clock.start.UnixMilli(),
 		Host:       req.Host,
 		Method:     req.Method,
 		Path:       req.URL.RequestURI(),
 		ReqHeaders: maskHeaderValues(req.Header),
+		clock:      clock,
 	}
 	targetURL := "https://" + req.Host + req.URL.RequestURI()
 	if p.hook.Blocked(targetURL) {
@@ -199,6 +202,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	if p.hook.HasRequest() {
 		body, truncated, err := readBodyLimited(req.Body, maxBody)
 		if err != nil {
+			rec.Stage = stageRequest
 			p.fail(w, rec, bodyCapture, "read request body: "+err.Error(), req.Context().Err())
 			return
 		}
@@ -212,7 +216,9 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 			rec.Truncated = true
 		} else {
 			view := hookRequestView(req, "https", body)
+			hookStart := time.Now()
 			rewritten, synthetic, hookErrs := runRequestHooks(p.hook, view, maxBody)
+			clock.addHooks(time.Since(hookStart))
 			for _, hookErr := range hookErrs {
 				log.Printf("[mitm] request hook: %s", hookErr)
 			}
@@ -222,6 +228,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			if err := applyHookRequest(req, rewritten, maxBody); err != nil {
+				rec.Stage = stageRequestHooks
 				p.fail(w, rec, bodyCapture, "apply request hook: "+err.Error(), nil)
 				return
 			}
@@ -244,6 +251,9 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	out.URL.RawFragment = ""
 	out.Host = req.Host
 	removeHopByHopHeaders(out.Header)
+	// The stage clock follows the origin leg only: net/http reports its own
+	// connection reuse, DNS, connect, TLS, write and first-byte events.
+	out = out.WithContext(httptrace.WithClientTrace(out.Context(), clock.trace()))
 
 	resp, err := p.transport.RoundTrip(out)
 	if out.Body != nil {
@@ -252,7 +262,9 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		if ctxErr := req.Context().Err(); ctxErr != nil {
 			rec.Error = "client went away: " + ctxErr.Error()
+			rec.Stage = stageClient
 		} else {
+			rec.Stage = stageForOriginClass(p.originErrorClass(err))
 			rec.Error = p.describeOriginError(err)
 		}
 		p.fail(w, rec, bodyCapture, "", req.Context().Err())
@@ -263,6 +275,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	if p.hook.HasResponse() {
 		body, truncated, err := readBodyLimited(resp.Body, maxBody)
 		if err != nil {
+			rec.Stage = stageResponse
 			p.fail(w, rec, bodyCapture, "read response body: "+err.Error(), req.Context().Err())
 			return
 		}
@@ -272,12 +285,15 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 				fmt.Sprintf("response body exceeds %d bytes: response hooks skipped", maxBody))
 		} else {
 			view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
+			hookStart := time.Now()
 			rewritten, hookErrs := runResponseHooks(p.hook, hookRequestView(req, "https", nil), view, maxBody)
+			clock.addHooks(time.Since(hookStart))
 			for _, hookErr := range hookErrs {
 				log.Printf("[mitm] response hook: %s", hookErr)
 			}
 			rec.HookErrors = append(rec.HookErrors, hookErrs...)
 			if err := applyHookResponse(resp, rewritten, maxBody); err != nil {
+				rec.Stage = stageResponseHooks
 				p.fail(w, rec, bodyCapture, "apply response hook: "+err.Error(), nil)
 				return
 			}
@@ -296,6 +312,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	if resp.Body != nil && resp.Body != http.NoBody {
 		if _, err := io.Copy(io.MultiWriter(w, respCapture, respBytes), resp.Body); err != nil {
 			rec.Error = "write response: " + err.Error()
+			rec.Stage = stageClient
 		}
 	}
 	rec.ReqBytes = int64(requestHeaderSize(out)) + bodyCounter.n
@@ -316,7 +333,7 @@ func (p *Proxy) wrapBody(req *http.Request, counter *countingReadCloser, capture
 
 // finish stores bodies (bounded) and appends the record.
 func (p *Proxy) finish(rec sessionRecord, reqBody, respBody *cappedBuffer) {
-	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+	p.stampDuration(&rec)
 	if p.cfg.CaptureDir != "" {
 		if reqBody != nil && len(reqBody.buf) > 0 {
 			rec.ReqBodyFile = p.rec.saveBody(rec.ID, "req", reqBody.buf)
@@ -328,6 +345,17 @@ func (p *Proxy) finish(rec sessionRecord, reqBody, respBody *cappedBuffer) {
 	p.rec.add(rec)
 	if p.cfg.BodyKeep > 0 {
 		p.rec.cleanBodies(p.cfg.BodyKeep)
+	}
+}
+
+// stampDuration freezes the exchange total and renders the stage clock into the
+// record. Every path that appends a record goes through it, so a record either
+// carries a complete breakdown or none at all.
+func (p *Proxy) stampDuration(rec *sessionRecord) {
+	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+	if rec.clock != nil {
+		rec.Timing = rec.clock.snapshot(time.Duration(rec.DurationMs) * time.Millisecond)
+		rec.clock = nil
 	}
 }
 
@@ -355,7 +383,7 @@ func (p *Proxy) respondSynthetic(client net.Conn, rec sessionRecord, resp script
 	rec.Status = status
 	rec.RespBytes = int64(len(body))
 	rec.RespHeaders = maskHeaderValues(header)
-	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+	p.stampDuration(&rec)
 	p.rec.add(rec)
 }
 
@@ -385,7 +413,7 @@ func (p *Proxy) writeSynthetic(w http.ResponseWriter, rec sessionRecord, resp sc
 	rec.Status = status
 	rec.RespBytes = int64(len(body))
 	rec.RespHeaders = maskHeaderValues(header)
-	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
+	p.stampDuration(&rec)
 	out := w.Header()
 	for key, values := range header {
 		out[key] = values

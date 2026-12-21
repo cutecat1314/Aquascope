@@ -9,7 +9,7 @@
 
 ```powershell
 # 内核 arm64 c-shared + NAPI 适配层（Release 剥离调试信息；Debug 版默认）
-# 同一脚本还会构建 goja 引擎并自动复制到 entry 的 rawfile/engine（随 HAP 内置，无需单独命令）
+# 同一脚本还会构建 goja 引擎并复制到 entry 的 libs/arm64-v8a（随 HAP 内置，无需单独命令）
 powershell -NoProfile -ExecutionPolicy Bypass -File mihomo/core/build_so.ps1 -Release
 
 # HAP（内部会调用上面两步并做 ARM64 一致性与符号检查）
@@ -17,7 +17,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File ohos/build-native.ps1 -Configurati
 ```
 
 产物：`.so` 在 `build/arm64/<Debug|Release>/`，HAP 在 `build/native-delivery/<Debug|Release>/`。
-引擎 `libmihomo_script.so`（13.65 MB）随包内置，Release HAP 约 103 MB、Debug 约 109 MB。
+引擎 `libmihomo_script.so`（13.66 MB）作为签名 libs 随包内置，Release HAP 约 104 MB、Debug 约 110 MB。
+注意：HarmonyOS 只允许 dlopen 应用 `libs` 下的 .so；放在 `filesDir` 或 rawfile 再改权限都无法加载。
 签名配置由用户环境提供，本仓库不读取、不打印签名材料（见 `AGENTS.md`）。
 API 20 兼容构建每次会生成数 GB 的 `build/sdk-compat/api20-*` 隔离树（18:24 曾占满系统盘）；
 CI 默认只保留最新一份，要保留全部时设 `AQUASCOPE_KEEP_SDK_COMPAT=1`。

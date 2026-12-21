@@ -58,6 +58,9 @@ docs/appstore/
 /.workbuddy/
 /.codeartsdoer/
 /.trae/
+/.box-agent/
+/.box-agent-scratch/
+/.dsh-orch/
 
 # Root-level Go/OHOS toolchain cache (mihomo/.tools is ignored by mihomo/.gitignore).
 /.tools/

@@ -371,3 +371,36 @@ func TestExecuteRejectsUnknownType(t *testing.T) {
 		t.Fatalf("bad: %+v", d)
 	}
 }
+
+// TestScriptObjectsEnumerateInStableOrder pins the property order a script sees.
+// Handing goja a Go map made JSON.stringify($response) vary between runs, so a
+// script that hashed or compared the serialized value was non-deterministic.
+func TestScriptObjectsEnumerateInStableOrder(t *testing.T) {
+	code := `$done({body: JSON.stringify($response) + "|" + Object.keys($response).join(",")});`
+	const want = `{"status":200,"headers":{"Content-Type":"text/html","X-Keep":"1"},"body":"old body"}|status,headers,body`
+	for i := 0; i < 40; i++ {
+		d := RunResponse(code, baseRequest(), baseResponse(), Limits{}, NopHost{})
+		if d.Kind != KindResponse {
+			t.Fatalf("run %d: kind=%s error=%s", i, d.Kind, d.Error)
+		}
+		if d.Response.Body != want {
+			t.Fatalf("run %d: unstable object order\n got: %s\nwant: %s", i, d.Response.Body, want)
+		}
+	}
+}
+
+// TestRequestObjectEnumeratesInStableOrder covers the request side too: the
+// script rewrites nothing, it only reads the order.
+func TestRequestObjectEnumeratesInStableOrder(t *testing.T) {
+	code := `$done({body: Object.keys($request).join(",") + "|" + Object.keys($request.headers).join(",")});`
+	const want = `url,method,headers,body|Accept,X-Keep`
+	for i := 0; i < 40; i++ {
+		d := RunRequest(code, baseRequest(), Limits{}, NopHost{})
+		if d.Kind != KindRequest {
+			t.Fatalf("run %d: kind=%s error=%s", i, d.Kind, d.Error)
+		}
+		if d.Request.Body != want {
+			t.Fatalf("run %d: unstable request order\n got: %s\nwant: %s", i, d.Request.Body, want)
+		}
+	}
+}
