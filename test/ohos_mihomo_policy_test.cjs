@@ -161,7 +161,7 @@ test('select mode reports the group now so a restart can be asserted against it'
 test('the packaged template and the canonical template both enable selection persistence', async () => {
   for (const file of ['mihomo/core/config/config.min.yaml', 'ohos/entry/src/main/resources/rawfile/config.min.yaml']) {
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    assert.match(text, /profile:\n {2}store-selected: true/, file);
+    assert.match(text, /profile:\r?\n {2}store-selected: true/, file);
     assert.match(text, /proxies: \[\]/, file);
   }
 });

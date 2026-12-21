@@ -20,9 +20,9 @@ import { NativeUiStore } from '../../nativeui/NativeUiStore';
 import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
 import {
   VpnAppFilter,
-  VPN_APP_FILTER_LIMIT,
   isBundleName,
-  sanitizeVpnAppFilter
+  sanitizeVpnAppFilter,
+  vpnAppFilterLimitForMode
 } from '../data/VpnAppFilter';
 import { loadVpnAppFilter, saveVpnAppFilter } from '../data/VpnAppFilterStore';
 
@@ -91,8 +91,11 @@ export struct MihomoAppFilter {
       this.input = '';
       return;
     }
-    if (this.bundles.length >= VPN_APP_FILTER_LIMIT) {
-      this.error = `最多添加 ${VPN_APP_FILTER_LIMIT} 个应用。`;
+    const limit: number = this.effectiveLimit();
+    if (this.bundles.length >= limit) {
+      this.error = this.mode === 'block'
+        ? `排除选中模式需为 Aquascope 自身保留 1 个名额，最多添加 ${limit} 个应用。`
+        : `最多添加 ${limit} 个应用。`;
       return;
     }
     this.bundles = this.bundles.concat([name]);
@@ -116,8 +119,13 @@ export struct MihomoAppFilter {
       return;
     }
     const clean: VpnAppFilter = sanitizeVpnAppFilter(this.mode, this.bundles);
+    const limit: number = this.effectiveLimit();
     if (clean.mode !== 'off' && clean.bundles.length === 0) {
       this.error = '该模式至少需要选择一个应用；如不需要过滤请选择“关闭”。';
+      return;
+    }
+    if (clean.bundles.length > limit) {
+      this.error = `当前模式最多保存 ${limit} 个应用（排除选中模式需为 Aquascope 自身保留 1 个名额），请先移除多余项。`;
       return;
     }
     this.busy = true;
@@ -135,6 +143,10 @@ export struct MihomoAppFilter {
     } finally {
       this.busy = false;
     }
+  }
+
+  private effectiveLimit(): number {
+    return vpnAppFilterLimitForMode(this.mode, this.selfBundle);
   }
 
   private modeLabel(mode: string): string {
@@ -215,7 +227,7 @@ export struct MihomoAppFilter {
       Row() {
         Text('已选应用').fontSize(NativeUiTheme.BODY_MEDIUM).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.native_text')).layoutWeight(1)
-        Text(`${this.bundles.length} / ${VPN_APP_FILTER_LIMIT}`).fontSize(NativeUiTheme.CAPTION)
+        Text(`${this.bundles.length} / ${this.effectiveLimit()}`).fontSize(NativeUiTheme.CAPTION)
           .fontColor($r('app.color.native_muted'))
       }.width('100%')
       ForEach(this.bundles, (name: string) => {

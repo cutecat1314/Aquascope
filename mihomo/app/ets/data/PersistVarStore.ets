@@ -65,14 +65,22 @@ export class DevicePersistVarIo implements PersistVarIo {
 
   writeText(path: string, text: string): void {
     const tmp: string = `${path}.tmp`;
-    const file = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, text);
-    } finally {
-      fs.closeSync(file.fd);
+      const file = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, text);
+      } finally {
+        try {
+          fs.closeSync(file.fd);
+        } catch (_) {
+          // Best-effort close on unwind.
+        }
+      }
+      // 0 replaces an existing destination; 1 would reject a second save.
+      fs.moveFileSync(tmp, path, 0);
+    } catch (err) {
+      throw err as Error;
     }
-    // 0 replaces an existing destination; 1 would reject a second save.
-    fs.moveFileSync(tmp, path, 0);
   }
 
   readText(path: string): string {

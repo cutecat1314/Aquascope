@@ -87,15 +87,23 @@ export class DevicePersistIo implements PersistIo {
 
   writeAtomic(path: string, text: string): void {
     const tmp: string = `${path}.tmp`;
-    const file = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, text);
-    } finally {
-      fs.closeSync(file.fd);
+      const file = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, text);
+      } finally {
+        try {
+          fs.closeSync(file.fd);
+        } catch (_) {
+          // Best-effort close on unwind.
+        }
+      }
+      // Replace the old rule in one step so the proxy never reads half a rule.
+      // moveFileSync's third argument 0 overwrites an existing destination.
+      fs.moveFileSync(tmp, path, 0);
+    } catch (err) {
+      throw err as Error;
     }
-    // Replace the old rule in one step so the proxy never reads half a rule.
-    // moveFileSync's third argument 0 overwrites an existing destination.
-    fs.moveFileSync(tmp, path, 0);
   }
 
   size(path: string): number {

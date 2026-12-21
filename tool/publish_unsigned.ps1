@@ -175,6 +175,13 @@ Write-Utf8 (Join-Path $dist 'RELEASE_NOTES.md') $notes
 
 Write-Output "Artifact: $target ($sizeText, sha256 $hash)"
 
+$verifyArgs = @((Join-Path $repoRoot 'tool/verify_unsigned_manifest.py'), '--dir', $dist, '--expected-version', $Version)
+if ($commit -and $commit -ne 'unknown') {
+  $verifyArgs += @('--expected-commit', $commit)
+}
+& python @verifyArgs
+if ($LASTEXITCODE -ne 0) { throw 'Unsigned manifest verification failed' }
+
 $gitResult = Invoke-Git -Arguments @('add', '--', 'dist/unsigned')
 if ($gitResult.ExitCode -ne 0) { throw "git add failed: $($gitResult.Output)" }
 

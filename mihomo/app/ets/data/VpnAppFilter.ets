@@ -76,12 +76,19 @@ export function sanitizeVpnAppFilter(mode: string, bundles: string[]): VpnAppFil
   return { mode: normalizeVpnAppMode(mode), bundles: clean };
 }
 
+/** Maximum user-selected bundles for a mode (block reserves one slot for self). */
+export function vpnAppFilterLimitForMode(mode: string, selfBundle: string): number {
+  return normalizeVpnAppMode(mode) === 'block' && selfBundle.trim().length > 0
+    ? VPN_APP_FILTER_LIMIT - 1
+    : VPN_APP_FILTER_LIMIT;
+}
+
 /** Reduces a stored filter to the one list VpnConfig may carry. */
 export function buildVpnAppSelection(filter: VpnAppFilter, selfBundle: string): VpnAppSelection {
   const self: string = selfBundle.trim();
   const mode: VpnAppFilterMode = normalizeVpnAppMode(filter.mode);
   // A block filter spends one slot on Aquascope itself.
-  const cap: number = mode === 'block' && self.length > 0 ? VPN_APP_FILTER_LIMIT - 1 : VPN_APP_FILTER_LIMIT;
+  const cap: number = vpnAppFilterLimitForMode(mode, self);
   const selected: string[] = [];
   for (const raw of filter.bundles) {
     const name: string = raw.trim();

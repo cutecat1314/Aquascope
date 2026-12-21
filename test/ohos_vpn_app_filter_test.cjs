@@ -96,3 +96,55 @@ test('formatBundleList round-trips through parseBundleList', () => {
 test('default filter is off with no selected bundles', () => {
   assert.deepEqual(model.defaultVpnAppFilter(), { mode: 'off', bundles: [] });
 });
+
+test('vpnAppFilterLimitForMode reserves one slot for self in block mode only', () => {
+  assert.equal(model.vpnAppFilterLimitForMode('block', SELF), model.VPN_APP_FILTER_LIMIT - 1);
+  assert.equal(model.vpnAppFilterLimitForMode('allow', SELF), model.VPN_APP_FILTER_LIMIT);
+  assert.equal(model.vpnAppFilterLimitForMode('off', SELF), model.VPN_APP_FILTER_LIMIT);
+  assert.equal(model.vpnAppFilterLimitForMode('block', ''), model.VPN_APP_FILTER_LIMIT);
+});
+
+test('VpnAppFilterStore round-trips saved filters and falls back on corrupted preferences', async () => {
+  const kv = new Map();
+  let flushed = 0;
+  let shouldThrow = false;
+  const storeFixture = fixture();
+  storeFixture.stubs['@kit.ArkData'] = {
+    preferences: {
+      async getPreferences(_ctx, name) {
+        assert.equal(name, 'aquascope.vpn.filter');
+        if (shouldThrow) throw new Error('disk io error');
+        return {
+          async get(key, def) { return kv.has(key) ? kv.get(key) : def; },
+          async put(key, val) { kv.set(key, val); },
+          async flush() { flushed += 1; }
+        };
+      }
+    }
+  };
+  const filterStore = storeFixture.load('VpnAppFilterStore', path.join(ROOT, 'ohos/entry/src/main/ets/mihomo/data'));
+
+  assert.deepEqual(await filterStore.loadVpnAppFilter({}), { mode: 'off', bundles: [] });
+
+  await filterStore.saveVpnAppFilter({}, {
+    mode: 'allow',
+    bundles: ['com.example.browser', 'bad/name', 'com.example.browser', 'com.example.music']
+  });
+  assert.equal(flushed, 1);
+  assert.deepEqual(await filterStore.loadVpnAppFilter({}), {
+    mode: 'allow',
+    bundles: ['com.example.browser', 'com.example.music']
+  });
+
+  // Corrupted stored values normalize cleanly without crashing.
+  kv.set('filter.mode', 'INVALID_MODE');
+  kv.set('filter.bundles', '123bad com.ok.app ../evil');
+  assert.deepEqual(await filterStore.loadVpnAppFilter({}), {
+    mode: 'off',
+    bundles: ['com.ok.app']
+  });
+
+  // Unreadable preferences store falls back to default filter.
+  shouldThrow = true;
+  assert.deepEqual(await filterStore.loadVpnAppFilter({}), { mode: 'off', bundles: [] });
+});

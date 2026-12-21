@@ -2898,3 +2898,15 @@ P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"
 3. **HAP 指纹（CI 自动产出，已与实文件大小及 SHA-256 回读比对）**：`build/artifact-hashes-debug.json` → `build/native-delivery/Debug/entry-default-signed.hap` **110,739,626 B / `3e73c2d61527ef28536c24ea76e1b8102ec988a5209d5c2519b9bdbea5b37954`**；`build/artifact-hashes-release.json` → `build/native-delivery/Release/entry-default-signed.hap` **104,147,235 B / `f1d7819063bbbcdd9f7c350853553bd0a902bac930b598b56d4e4f50147d8c07`**。日志与清单为被忽略的本地构建证据；指纹不是字节级复现证明，也不代表当前树已在设备运行。
 4. **边界与未完成**：最新完整设备 `20261219-115732-run-all` 12/12 对应 A2/A3 之前的 HAP；本轮 HAP 没有新设备 `run-all`。应用过滤保存后需重启 VPN、`block` UI 256 与实际 255 个外部应用不一致，存储/页面行为测试待补；`NativeBrandLaunch.finish()` 不等待 `homeReady`，慢初始化可能露出 loading，外观/减弱动效和异步初始化仍需当前包真机；脚本实际执行、D2/D3/D5/D9 与 K22 人工项仍待验证。旧 C++ 代理源集仍在 HAP，`NativeUiStore` 仍有启动/前台 `getSnapshot` 与 `setCapture`，≤60 MB 目标未达；`dist/unsigned`/1.1.0 版本/tag/法务/发布均未执行。R18 定向搜索见 `NativeEditorState.ets` 仍在且仅有自身定义，A1 零引用清零未重新证实，不擅自删除。`design/brand` 是源资产，归属待定；本轮未删除或移动。
 5. **仓库**：原 68 个已跟踪改动 + 30 个未跟踪条目（R18 文档是第 30 个）来自此前工作树；本轮变更仅叠加必要代码/测试/文档与 `.gitignore`，未暂存、未 commit/push/tag，也未读取签名配置。
+
+## 主线合并与 P0–P3 收口（2026-12-21）
+
+1. **主线合并与推送**：`chore/a0-hygiene` 经完整 `tool/ci_native.ps1`（CTest 69/69、Go 2 模块、`COMPAT_OK api=20`、Debug/Release `MIHOMO_HAP_OK`、审计 `blocking=0`）后提交 `d882205`，fast-forward 合入 `master` 并推送至 `origin/master`（`d6c601d..d882205`）；清理 3 个残留 worktree（`dsh-*`）与临时目录 `$BOX_AGENT_SCRATCH_DIR`。
+2. **P0 真机验收（设备 `5MT0226331013880`，API 26，`SGT-AL10`）**：对主线 `d882205` Debug HAP（`44,599,463 B`，sha256 `E22FAA57…`）执行 `mihomo/tools/device/run-all.ps1 -BundleName com.aquascope.app -InstallHap -RunHap -Cycles 20`，证据目录 `mihomo/build/device-evidence/20261221-220259-run-all/`。结果：**11/12 通过**（`preflight`、`tri-interface`、`start-stop`、`stage-timing` 85 ms、`tun-forwarding`、`background-recovery`、`hap-package`、`startup-baseline`、`auto-recovery`、`policy-persistence`、`mcp-device` 11 pass / 0 fail）；`mitm-device` 自动项 **17/18 通过、1 项失败**（`kernel -> proxy hop (browser request)` 未收到新记录，需在亮屏/解锁浏览器前景下专项复测）。人工项 D2/D3/D5/D9 与 K22 保持未验证，`unverified=11` 未改。
+3. **P1 缺陷修复与测试补齐**：
+   - `MitmPersist.ets` 与 `PersistVarStore.ets`（双树同步）补齐 `try/catch`，消除 ArkTS 编译期 `Function may throw exceptions` 告警（8→0）。
+   - `VpnAppFilter.ets` 新增 `vpnAppFilterLimitForMode`；`MihomoAppFilter.ets`（双树同步）在 `block` 模式下显式按 255 上限校验与展示（为 Aquascope 自身保留 1 个名额）。
+   - `NativeBrandLaunch.ets` 修正 `homeReady` 注释与 1.6s 有界交接实现一致。
+   - 新增 `test/ohos_appearance_test.cjs`（3 例，覆盖 `Appearance.ets` 读写/同步读/损坏回退/`AppStorage` 发布）并在 `test/ohos_vpn_app_filter_test.cjs` 补齐 `VpnAppFilterStore` 持久化与损坏回退测试（共 17/17 通过）。
+4. **P2 发布链一致性守卫**：新增 `tool/verify_unsigned_manifest.py` 与 7 项变异/注入测试 `test/test_unsigned_manifest.py`（校验 `artifact`/`sizeBytes`/`sha256`/`.sha256`/无签名段/`module.json` 元数据/`gitCommit`），已接入 `tool/publish_unsigned.ps1` 与 `tool/ci_native.ps1`。版本升级（如 `1.1.0`）、重建 `dist/unsigned` 与打 tag 仍待发布窗口授权。
+5. **P3 包体与旧库依赖盘点**：新增 `docs/ohos-a3-size-and-core-inventory.md`。实测开启 `compressNativeLibs: true` 后 Release HAP 压缩体积为 **41.26 MB（39.35 MiB）**，已达成 `≤ 60 MB` 目标；旧 C++ 栈压缩后仅占 **3.31 MB（8.0%）**，且 ArkTS 侧仅 `NativeUiStore.ets` 与 `OhosDocuments.ets` 两个调用点。

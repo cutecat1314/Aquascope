@@ -82,7 +82,10 @@ export function launchFrameAt(progress: number): LaunchFrame {
 @Component
 export struct NativeBrandLaunch {
   @StorageLink('nativeReduceMotion') reduceMotion: boolean = false;
-  /** The home page is ready; the fade waits for it so no loading state flashes. */
+  /**
+   * The home page is ready; the handover starts at LAUNCH_SETTLE once true, and
+   * finishes at MOTION_LAUNCH (1.6 s) regardless so a slow init never hangs the veil.
+   */
   @Prop homeReady: boolean = false;
   onFinished: () => void = () => {};
   /** Called when the veil starts to fade, so the page underneath may be shown. */
