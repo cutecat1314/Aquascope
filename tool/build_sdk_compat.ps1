@@ -120,33 +120,11 @@ $json = $projectProfile | ConvertTo-Json -Depth 8
 
 $entryProfile = [ordered]@{
   apiType = 'stageMode'
+  buildOption = [ordered]@{}
   targets = @([ordered]@{ name = 'default'; runtimeOS = 'HarmonyOS' })
-}
-if (-not $ArkTsOnly) {
-  $entryProfile['buildOption'] = [ordered]@{
-    externalNativeOptions = [ordered]@{
-      path = './src/main/cpp/CMakeLists.txt'
-      arguments = ''
-      cppFlags = ''
-      abiFilters = @('arm64-v8a')
-    }
-  }
 }
 [System.IO.File]::WriteAllText((Join-Path $workRoot 'entry/build-profile.json5'),
   ($entryProfile | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
-
-# The temporary project is at a different relative depth. Point its generated
-# CMake file at the original read-only native sources and prebuilt OpenSSL.
-if (-not $ArkTsOnly) {
-  $cmakePath = Join-Path $workRoot 'entry/src/main/cpp/CMakeLists.txt'
-  $cmake = [System.IO.File]::ReadAllText($cmakePath)
-  $repoCmake = $repoRoot.Replace('\', '/')
-  $cmake = [regex]::Replace($cmake, 'set\(BRIDGE_ROOT "[^"]+"\)', "set(BRIDGE_ROOT `"$repoCmake/third_party/quickjs-c-bridge/cxx`")")
-  $cmake = [regex]::Replace($cmake, 'set\(ZSTD_ROOT "[^"]+"\)', "set(ZSTD_ROOT `"$repoCmake/third_party/zstd`")")
-  $cmake = [regex]::Replace($cmake, 'set\(AQUASCOPE_NATIVE "[^"]+"\)', "set(AQUASCOPE_NATIVE `"$repoCmake/native-backend`")")
-  $cmake = [regex]::Replace($cmake, 'set\(NATIVE_OPENSSL "[^"]+"\)', "set(NATIVE_OPENSSL `"$repoCmake/build/openssl-src/openssl-openssl-3.0.15`")")
-  [System.IO.File]::WriteAllText($cmakePath, $cmake, (New-Object System.Text.UTF8Encoding($false)))
-}
 
 $studio = Split-Path -Parent $SdkRoot
 $env:DEVECO_SDK_HOME = $SdkRoot

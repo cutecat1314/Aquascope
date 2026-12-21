@@ -71,6 +71,12 @@ switch ($Mode) {
   "FullHap" {
     $sdk = Resolve-SdkRoot
     $env:DEVECO_SDK_HOME = $sdk
+    $cxxRuntime = Join-Path $sdk 'default/openharmony/native/llvm/lib/aarch64-linux-ohos/libc++_shared.so'
+    if (Test-Path -LiteralPath $cxxRuntime) {
+      $libsDir = Join-Path $repoRoot 'ohos/entry/libs/arm64-v8a'
+      New-Item -ItemType Directory -Path $libsDir -Force | Out-Null
+      Copy-Item -LiteralPath $cxxRuntime -Destination (Join-Path $libsDir 'libc++_shared.so') -Force
+    }
     $studio = Split-Path -Parent $sdk
     if (-not $env:JAVA_HOME) { $env:JAVA_HOME = Join-Path $studio 'jbr' }
     $bundledNode = Join-Path $studio 'tools/node/node.exe'

@@ -115,7 +115,8 @@ test('the capture home and connections pages are replaced by the five tab shell'
     assert.match(navigation, new RegExp(`this\\.destination\\('${tab}'`));
   }
   const hub = read(path.join(OHOS, 'ets/nativeui/NativeFeatureHub.ets'));
-  assert.doesNotMatch(hub, /openToolbox/, 'the toolbox entry was deleted');
-  assert.match(hub, /NativeUiStore\.openTool\(item\.id\)/, 'the quick tools stay reachable from the directory');
-  assert.match(hub, /NativeUiStore\.openNativeConfig\(\)/);
+  assert.doesNotMatch(hub, /openToolbox|openTool|openNativeConfig/, 'legacy C++ toolbox/config entries were retired');
+  for (const target of ['MihomoIndex', 'MihomoArchive', 'MihomoMitm', 'MihomoModules', 'MihomoScripts', 'appFilter', 'history', 'favorites', 'about']) {
+    assert.match(hub, new RegExp(target), `${target} stays reachable from the settings hub`);
+  }
 });

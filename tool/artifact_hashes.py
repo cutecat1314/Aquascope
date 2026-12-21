@@ -27,10 +27,7 @@ SDK_METADATA = [
     Path('ets/oh-uni-package.json'),
 ]
 REQUIRED_LIBS = [
-    'libaquascope_core.so',
-    'libaquascope_zstd.so',
     'libc++_shared.so',
-    'libfastdev_quickjs_runtime.so',
     'libmihomo.so',
     'libmihomo_script.so',
     'libmihomo_napi.so',

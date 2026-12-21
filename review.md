@@ -2910,3 +2910,11 @@ P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"
    - 新增 `test/ohos_appearance_test.cjs`（3 例，覆盖 `Appearance.ets` 读写/同步读/损坏回退/`AppStorage` 发布）并在 `test/ohos_vpn_app_filter_test.cjs` 补齐 `VpnAppFilterStore` 持久化与损坏回退测试（共 17/17 通过）。
 4. **P2 发布链一致性守卫**：新增 `tool/verify_unsigned_manifest.py` 与 7 项变异/注入测试 `test/test_unsigned_manifest.py`（校验 `artifact`/`sizeBytes`/`sha256`/`.sha256`/无签名段/`module.json` 元数据/`gitCommit`），已接入 `tool/publish_unsigned.ps1` 与 `tool/ci_native.ps1`。版本升级（如 `1.1.0`）、重建 `dist/unsigned` 与打 tag 仍待发布窗口授权。
 5. **P3 包体与旧库依赖盘点**：新增 `docs/ohos-a3-size-and-core-inventory.md`。实测开启 `compressNativeLibs: true` 后 Release HAP 压缩体积为 **41.26 MB（39.35 MiB）**，已达成 `≤ 60 MB` 目标；旧 C++ 栈压缩后仅占 **3.31 MB（8.0%）**，且 ArkTS 侧仅 `NativeUiStore.ets` 与 `OhosDocuments.ets` 两个调用点。
+
+## 彻底删除旧 C++ 栈（纯 mihomo 单栈落地，2026-12-21）
+
+依据用户明确裁决（一步彻底删除旧 C++ 栈及全部旧工具/规则编辑页，只保留纯 mihomo 客户端功能）：
+1. **删除旧栈源码与依赖**：彻底移除 `native-backend/`、`third_party/`（`brotli`、`zstd`、`quickjs-c-bridge`）、`ohos/entry/src/main/cpp/{CMakeLists.txt,napi_init.cpp}`、`ohos/entry/build-profile.json5` 的 `externalNativeOptions`、`ohos/entry/src/main/ets/backend/`、`platform/{NativeUiPorts,OhosDocuments,OhosBackground}.ets`、30 个旧 `nativeui/` 页面/模型/编解码文件以及 11 个旧 C++ UI/ABI 测试。
+2. **纯 mihomo ArkTS 壳层**：重构 `NativeUiStore.ets`、`NativeFeatureHub.ets`、`NativeWorkspace.ets`、`EntryAbility.ets`、`pages/Index.ets`，零 `NativeCore`/`libaquascope_core.so` 依赖；`tool/build_ohos_native.ps1` 自动同步 NDK 的 `libc++_shared.so` 至 `ohos/entry/libs/arm64-v8a/` 以满足 `libmihomo_napi.so` / `libmihomo_mitm_napi.so` 依赖。
+3. **门禁与包体守卫**：`tool/check_hap_contents.ps1` 与 `test/ohos_native_build_test.py` 改为断言仅包含 6 个纯 mihomo 库并明令禁止 `libaquascope_core.so` / `libfastdev_quickjs_runtime.so` / `libaquascope_zstd.so`；`tool/ci_native.ps1` 收口为纯 mihomo 门禁。
+4. **验证证据**：完整 `tool/ci_native.ps1` 退出码 **0**，总耗时 **43.89s**（Go 2 模块、Node **579/579**、`MATERIAL_POLICY_OK`、`API26_ADAPTATION_OK`、`MIHOMO_ENTRY_OK`、API 20 兼容包 + Debug/Release HAP 双包 `MIHOMO_HAP_OK` + `ohos_native_build_test.py` 7/7 × 3）。新包体积：Debug HAP **39,084,522 B（37.27 MiB）**、Release HAP **37,354,586 B（35.62 MiB）**（较删除前 Release 41.26 MB 减少 3.91 MB）。

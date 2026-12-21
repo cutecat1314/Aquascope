@@ -31,7 +31,7 @@ def check(root=ROOT):
         for index, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
             if re.search(r'(?:^\s*import|extends\s+)', line) and forbidden.search(line):
                 errors.append(f'previous-runtime import: {path.relative_to(root)}:{index}')
-    for relative in ['ohos/oh-package.json5', 'ohos/oh-package-lock.json5', 'ohos/hvigorfile.ts', 'ohos/entry/src/main/cpp/CMakeLists.txt']:
+    for relative in ['ohos/oh-package.json5', 'ohos/oh-package-lock.json5', 'ohos/hvigorfile.ts', 'ohos/entry/build-profile.json5']:
         path = root / relative
         if not path.is_file():
             errors.append(f'native build input missing: {relative}')

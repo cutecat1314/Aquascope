@@ -41,20 +41,24 @@ try {
   [System.IO.Compression.ZipFile]::ExtractToDirectory($hapPath, $temp)
 
   $forbidden = $entries | Where-Object {
-    $_ -match '(?i)(^|/)(flutter|flutter_assets|libflutter|libdart|libapp\.so|libcode_forge|vm_snapshot|isolate_snapshot|code_forge|dart)|\.dart$'
+    $_ -match '(?i)(^|/)(flutter|flutter_assets|libflutter|libdart|libapp\.so|libcode_forge|vm_snapshot|isolate_snapshot|code_forge|dart|libaquascope_core\.so|libfastdev_quickjs_runtime\.so|libaquascope_zstd\.so)|\.dart$'
   }
   if ($forbidden) {
-    Write-Output "Forbidden Flutter/Dart artifacts found:"
+    Write-Output "Forbidden legacy Flutter/Dart or retired C++ stack artifacts found:"
     $forbidden | ForEach-Object { Write-Output "  $_" }
     exit 1
   }
 
   $required = @("ets/modules.abc", "module.json")
   if ($ExpectNativeOnly) {
-    $required += @("libs/arm64-v8a/libaquascope_core.so",
-      "libs/arm64-v8a/libfastdev_quickjs_runtime.so",
-      "libs/arm64-v8a/libaquascope_zstd.so", "libs/arm64-v8a/libc++_shared.so",
-      "libs/arm64-v8a/libmihomo_script.so")
+    $required += @(
+      "libs/arm64-v8a/libmihomo.so",
+      "libs/arm64-v8a/libmihomo_mitm.so",
+      "libs/arm64-v8a/libmihomo_script.so",
+      "libs/arm64-v8a/libmihomo_napi.so",
+      "libs/arm64-v8a/libmihomo_mitm_napi.so",
+      "libs/arm64-v8a/libc++_shared.so"
+    )
     if (-not $ReadElf -or -not (Test-Path -LiteralPath $ReadElf)) {
       throw "Native-only delivery requires llvm-readelf; dependency verification cannot be skipped."
     }
@@ -82,7 +86,7 @@ try {
   }
 
   if (-not $probeLib) {
-    $coreLib = $libs | Where-Object { $_ -like "*libaquascope_core.so" } | Select-Object -First 1
+    $coreLib = $libs | Where-Object { $_ -like "*libmihomo_napi.so" } | Select-Object -First 1
     if ($coreLib) { $probeLib = Join-Path $temp $coreLib }
   }
 
@@ -97,7 +101,7 @@ try {
       exit 1
     }
     if ($ExpectNativeOnly) {
-      $allowed = @('libace_napi.z.so', 'libc++_shared.so', 'libc.so', 'libm.so', 'libdl.so', 'libfastdev_quickjs_runtime.so', 'libz.so', 'libaquascope_zstd.so')
+      $allowed = @('libace_napi.z.so', 'libc++_shared.so', 'libc.so', 'libm.so', 'libdl.so')
       foreach ($line in $needed) {
         if ($line -match '\[([^]]+)\]' -and $Matches[1] -notin $allowed) {
           throw "Unexpected native core dependency: $($Matches[1])"

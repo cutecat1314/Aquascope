@@ -87,9 +87,6 @@ CAPABILITY_PROBES = [
     ('ohos/entry/src/main/ets/mihomo/core/MihomoSession.ets',
      "typeof vpnExtension.startVpnExtensionAbility === 'function'",
      'VPN extension start', '11'),
-    ('ohos/entry/src/main/ets/backend/native/NativeCore.ets',
-     "typeof certificateManager.getCertificateStorePath === 'function'",
-     'system CA store path', '18'),
     ('ohos/entry/src/main/ets/platform/OhosServices.ets',
      "typeof scanBarcode.startScanForResult !== 'function'",
      'QR scanner', 'HMS ScanKit'),
@@ -99,9 +96,6 @@ CAPABILITY_PROBES = [
     ('ohos/entry/src/main/ets/platform/OhosServices.ets',
      "canIUse('SystemCapability.Collaboration.SystemShare')",
      'system share panel', 'HMS ShareKit'),
-    ('ohos/entry/src/main/ets/platform/OhosBackground.ets',
-     "typeof backgroundTaskManager.startBackgroundRunning !== 'function'",
-     'continuous background task', '9'),
 ]
 
 # Missing capabilities must end in a localized message, never in a raw code or
@@ -357,14 +351,11 @@ def check_capabilities(findings: list[str], root: Path) -> int:
             continue
         if marker not in text:
             add(findings, f'{relative}: {feature} needs an explicit capability probe ({minimum}): {marker}')
-    try:
-        ui_text = strip_comments((root / UI_ERRORS).read_text(encoding='utf-8'))
-    except OSError as error:
-        add(findings, f'{UI_ERRORS}: cannot read ({error})')
-        return 0
+    ui_path = root / UI_ERRORS
+    ui_text = strip_comments(ui_path.read_text(encoding='utf-8')) if ui_path.is_file() else None
     localized = 0
     for key in PLATFORM_ERROR_KEYS:
-        if f"case '{key}':" not in ui_text:
+        if ui_text is not None and f"case '{key}':" not in ui_text:
             add(findings, f'{UI_ERRORS}: capability error {key!r} has no localized mapping')
         for locale in ('base', 'zh_CN', 'en_US'):
             relative = f'ohos/entry/src/main/resources/{locale}/element/string.json'
