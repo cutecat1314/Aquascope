@@ -25,6 +25,8 @@ import (
 	"time"
 )
 
+const maxLeafCacheEntries = 512
+
 // certificateAuthority is a self-signed CA used to sign per-host leaf certs.
 type certificateAuthority struct {
 	cert    *x509.Certificate
@@ -33,6 +35,7 @@ type certificateAuthority struct {
 
 	mu    sync.Mutex
 	cache map[string]*tls.Certificate
+	order []string
 }
 
 // loadOrCreateCA reads ca.crt/ca.key from dir, generating them on first use.
@@ -134,11 +137,16 @@ func randomSerial() (*big.Int, error) {
 }
 
 // leafFor returns a cached TLS certificate for host, signed by the CA.
+// The returned chain includes the CA certificate so strict clients can verify
+// it, and the cache is bounded to maxLeafCacheEntries with expiry checks.
 func (ca *certificateAuthority) leafFor(host string) (*tls.Certificate, error) {
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
 	if cert, ok := ca.cache[host]; ok {
-		return cert, nil
+		if cert.Leaf != nil && time.Now().Add(time.Hour).Before(cert.Leaf.NotAfter) {
+			return cert, nil
+		}
+		delete(ca.cache, host)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -166,8 +174,21 @@ func (ca *certificateAuthority) leafFor(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	cert := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	leaf, _ := x509.ParseCertificate(der)
+	cert := &tls.Certificate{
+		Certificate: [][]byte{der, ca.cert.Raw},
+		PrivateKey:  key,
+		Leaf:        leaf,
+	}
+	if len(ca.cache) >= maxLeafCacheEntries {
+		for len(ca.order) > 0 && len(ca.cache) >= maxLeafCacheEntries {
+			oldest := ca.order[0]
+			ca.order = ca.order[1:]
+			delete(ca.cache, oldest)
+		}
+	}
 	ca.cache[host] = cert
+	ca.order = append(ca.order, host)
 	return cert, nil
 }
 

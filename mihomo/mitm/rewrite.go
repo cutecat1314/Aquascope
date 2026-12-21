@@ -68,6 +68,9 @@ func (s *scriptSet) RewriteRequest(target string) (string, int, bool) {
 		if !rule.pattern.MatchString(target) {
 			continue
 		}
+		if _, isReject := rejectShortcutResponse(rule.replacement); isReject {
+			return rule.replacement, 0, true
+		}
 		rewritten := rule.pattern.ReplaceAllString(target, rule.replacement)
 		return rewritten, rule.status, true
 	}

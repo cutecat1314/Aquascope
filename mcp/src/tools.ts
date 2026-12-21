@@ -283,6 +283,103 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       await client.updateSubscription(name);
       return { name, updated: true };
     }
+  },
+  {
+    name: 'get_rules',
+    description: '返回当前内核生效的路由规则列表（支持按关键字过滤和条数上限）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '可选过滤关键字（匹配规则类型/载荷/策略）' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: '返回条数上限，默认 100' }
+      },
+      additionalProperties: false
+    },
+    recovery: 'use limit<=500 and an optional string "query".',
+    async handler(client, args) {
+      const limit = optionalInt(args, 'limit', 1, 500, 100);
+      const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const raw = await client.getRules();
+      const all = Array.isArray(raw.rules) ? (raw.rules as Array<Record<string, unknown>>) : [];
+      const filtered = q.length === 0
+        ? all
+        : all.filter((r) => `${String(r.type ?? '')} ${String(r.payload ?? '')} ${String(r.proxy ?? '')}`.toLowerCase().includes(q));
+      return { total: all.length, returned: Math.min(filtered.length, limit), rules: filtered.slice(0, limit) };
+    }
+  },
+  {
+    name: 'close_connection',
+    description: '强制断开指定 ID 的活跃连接。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: '活跃连接 ID（来自 get_recent_connections）' } },
+      required: ['id'],
+      additionalProperties: false
+    },
+    recovery: 'call get_recent_connections first to obtain a live connection id.',
+    async handler(client, args) {
+      const id = requireString(args, 'id', 'call get_recent_connections to get a connection id');
+      await client.closeConnection(id);
+      return { id, closed: true };
+    }
+  },
+  {
+    name: 'get_configs',
+    description: '返回当前内核运行模式、端口与日志级别等只读配置摘要（已脱敏）。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    recovery: 'get_configs takes no arguments.',
+    async handler(client) {
+      return await client.getConfigs();
+    }
+  },
+  {
+    name: 'mitm_status',
+    description: '返回 MITM 解密代理运行状态、记录数、加载的钩子与上游链（需转发 8898 端口）。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    recovery: 'ensure MITM is enabled and forward port 8898 (hdc fport tcp:8898 tcp:8898) or set AQUASCOPE_MITM_ADMIN_URL.',
+    async handler(client) {
+      return await client.getMitmStatus();
+    }
+  },
+  {
+    name: 'mitm_list_requests',
+    description: '列出最近的 MITM 抓包记录（已脱敏，支持按 host/method/status/errorsOnly 筛选）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: '返回条数，默认 30' },
+        host: { type: 'string', description: '按主机名子串筛选' },
+        method: { type: 'string', description: '按 HTTP 方法筛选（GET/POST 等）' },
+        status: { type: 'integer', minimum: 100, maximum: 599, description: '按状态码筛选' },
+        errorsOnly: { type: 'boolean', description: '仅返回失败或 >=400 的记录' }
+      },
+      additionalProperties: false
+    },
+    recovery: 'ensure MITM is running and port 8898 is forwarded; check filter argument types.',
+    async handler(client, args) {
+      const limit = optionalInt(args, 'limit', 1, 200, 30);
+      const query: Record<string, string> = { limit: String(limit) };
+      if (typeof args.host === 'string' && args.host.trim().length > 0) query.host = args.host.trim();
+      if (typeof args.method === 'string' && args.method.trim().length > 0) query.method = args.method.trim().toUpperCase();
+      if (args.status !== undefined) query.status = String(optionalInt(args, 'status', 100, 599, 200));
+      if (args.errorsOnly === true) query.errorsOnly = '1';
+      return await client.listMitmRecords(query);
+    }
+  },
+  {
+    name: 'mitm_get_request_detail',
+    description: '查看单条 MITM 抓包记录的脱敏请求/响应头、阶段耗时与解码后的正文预览。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: '抓包记录 ID（来自 mitm_list_requests）' } },
+      required: ['id'],
+      additionalProperties: false
+    },
+    recovery: 'call mitm_list_requests first to get a valid record id.',
+    async handler(client, args) {
+      const id = requireString(args, 'id', 'call mitm_list_requests to get a record id');
+      return await client.getMitmRecordDetail(id);
+    }
   }
 ];
 

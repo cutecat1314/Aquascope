@@ -5,6 +5,7 @@ import { MihomoConfigHome } from '../mihomo/pages/MihomoConfigHome';
 import { MihomoHistoryPage } from '../mihomo/pages/MihomoHistoryPage';
 import { MihomoFavoritesPage } from '../mihomo/pages/MihomoFavoritesPage';
 import { MihomoAppFilter } from '../mihomo/pages/MihomoAppFilter';
+import { MihomoMcpGuide } from '../mihomo/pages/MihomoMcpGuide';
 import { DeepLinkTarget, takeDeepLink } from '../mihomo/data/MihomoDeepLink';
 import { NativeFeatureHub } from './NativeFeatureHub';
 import { NativeAboutPage } from './NativeAboutPage';
@@ -117,6 +118,8 @@ export struct NativeWorkspace {
               MihomoFavoritesPage().width('100%').height('100%')
             } else if (this.feature === 'appFilter') {
               MihomoAppFilter().width('100%').height('100%')
+            } else if (this.feature === 'mcpGuide') {
+              MihomoMcpGuide().width('100%').height('100%')
             } else {
               NativeFeatureHub({ view: 'settings' }).width('100%').height('100%')
             }

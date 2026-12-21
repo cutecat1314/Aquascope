@@ -41,6 +41,9 @@ export interface MitmConfig {
    * means the origin is dialed directly, which is the default.
    */
   upstream?: string;
+  /** Optional loopback read-only admin listener for MCP inspection. */
+  adminListen?: string;
+  adminSecret?: string;
 }
 
 export interface MitmStatus {
@@ -94,6 +97,7 @@ export interface MitmTiming {
 }
 
 export const MITM_PORT: number = 8899;
+export const MITM_ADMIN_PORT: number = 8898;
 export const MITM_CA_SUBDIR: string = 'mitm/ca';
 export const MITM_CAPTURE_SUBDIR: string = 'mitm/capture';
 export const MITM_SCRIPTS_SUBDIR: string = 'mitm/scripts';
@@ -394,7 +398,7 @@ export function allowListPath(filesDir: string): string {
  * left empty.
  */
 export function buildConfig(filesDir: string, allowHosts: string[], scriptsEnabled: boolean,
-  upstream: string = '', allowFile: string = ''): MitmConfig {
+  upstream: string = '', allowFile: string = '', adminSecret: string = ''): MitmConfig {
   const cfg: MitmConfig = {
     listen: `127.0.0.1:${MITM_PORT}`,
     caDir: `${filesDir}/mihomo/${MITM_CA_SUBDIR}`,
@@ -413,6 +417,11 @@ export function buildConfig(filesDir: string, allowHosts: string[], scriptsEnabl
     cfg.allowHosts = [];
     cfg.allowHostsFile = allowFile;
   }
+  const secret: string = adminSecret.trim();
+  if (secret.length > 0) {
+    cfg.adminListen = `127.0.0.1:${MITM_ADMIN_PORT}`;
+    cfg.adminSecret = secret;
+  }
   return cfg;
 }
 
@@ -424,7 +433,7 @@ export function buildConfig(filesDir: string, allowHosts: string[], scriptsEnabl
  * result says so through `console.warn`.
  */
 export function startProxyWithAllowList(filesDir: string, hosts: string[], scriptsEnabled: boolean,
-  upstream: string): MitmResult {
+  upstream: string, adminSecret: string = ''): MitmResult {
   const path: string = allowListPath(filesDir);
   let allowFile: string = '';
   try {
@@ -433,7 +442,7 @@ export function startProxyWithAllowList(filesDir: string, hosts: string[], scrip
   } catch (err) {
     console.warn(`mihomo-mitm allow-list file not written: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return startProxy(buildConfig(filesDir, allowFile.length > 0 ? [] : hosts, scriptsEnabled, upstream, allowFile));
+  return startProxy(buildConfig(filesDir, allowFile.length > 0 ? [] : hosts, scriptsEnabled, upstream, allowFile, adminSecret));
 }
 
 /**

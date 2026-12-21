@@ -179,14 +179,21 @@ export function mitmRuleLineFor(host: string): string {
   return `${ruleFor(host)},${valueFor(host)},MITM`;
 }
 
+/** Rejects UDP/443 (QUIC/HTTP3) for an allow-listed host so clients fall back to TCP HTTPS. */
+export function quicRejectRuleLineFor(host: string): string {
+  return `AND,((NETWORK,UDP),(DST-PORT,443),(${ruleFor(host)},${valueFor(host)})),REJECT`;
+}
+
 /**
- * The two line shapes `injectMitmRoutes` writes. Removal only ever touches these
+ * The line shapes `injectMitmRoutes` writes. Removal only ever touches these
  * exact shapes, so a configuration that defines its own `MITM` proxy in block
  * style, or a rule with a different layout, is left alone.
  */
 const MITM_PROXY_LINE: RegExp =
   /^\s*-\s*\{\s*name:\s*MITM\s*,\s*type:\s*http\s*,\s*server:\s*127\.0\.0\.1\s*,\s*port:\s*\d+\s*\}\s*$/;
 const MITM_RULE_LINE: RegExp = /^\s*-\s*(DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+,MITM\s*$/;
+const MITM_QUIC_RULE_LINE: RegExp =
+  /^\s*-\s*AND,\(\(NETWORK,UDP\),\(DST-PORT,443\),\((DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+\)\),REJECT\s*$/;
 
 export interface MitmStrip {
   text: string;
@@ -226,7 +233,7 @@ export function stripMitmRoutes(yaml: string): MitmStrip {
       removedProxy = true;
       continue;
     }
-    if (MITM_RULE_LINE.test(line)) {
+    if (MITM_RULE_LINE.test(line) || MITM_QUIC_RULE_LINE.test(line)) {
       removed++;
       continue;
     }
@@ -268,7 +275,8 @@ export function removeMitmRoutes(yaml: string): string {
  * This is what makes host or port changes, and disabling capture, take effect on
  * the next kernel start without leaving stale rules behind.
  */
-export function applyMitmRoutes(yaml: string, enabled: boolean, hosts: string[], port: number): MitmInjection {
+export function applyMitmRoutes(yaml: string, enabled: boolean, hosts: string[], port: number,
+  rejectQuic: boolean = false): MitmInjection {
   const strip: MitmStrip = stripMitmRoutes(yaml);
   const base: string = strip.text;
   if (!enabled) {
@@ -277,7 +285,7 @@ export function applyMitmRoutes(yaml: string, enabled: boolean, hosts: string[],
   if (hosts.length === 0) {
     return injection(base, false, `no allow-listed hosts; stripped=${strip.removed}`);
   }
-  const result: MitmInjection = injectMitmRoutes(base, hosts, port);
+  const result: MitmInjection = injectMitmRoutes(base, hosts, port, rejectQuic);
   if (!result.applied) {
     return injection(base, false, `${result.reason}; stripped=${strip.removed}`);
   }
@@ -297,7 +305,8 @@ function topLevelKeyIndex(lines: string[], key: string): number {
  * Adds the MITM proxy and one rule per host to `yaml`. Pure string work: no
  * file or network access, so the UI and the VPN ability can both call it.
  */
-export function injectMitmRoutes(yaml: string, hosts: string[], port: number): MitmInjection {
+export function injectMitmRoutes(yaml: string, hosts: string[], port: number,
+  rejectQuic: boolean = false): MitmInjection {
   if (hosts.length === 0) return injection(yaml, false, 'no allow-listed hosts');
   if (yaml.indexOf('name: MITM') >= 0) return injection(yaml, false, 'already injected');
 
@@ -325,6 +334,9 @@ export function injectMitmRoutes(yaml: string, hosts: string[], port: number): M
 
   const ruleLines: string[] = [];
   for (const host of hosts) {
+    if (rejectQuic) {
+      ruleLines.push(`  - ${quicRejectRuleLineFor(host)}`);
+    }
     ruleLines.push(`  - ${mitmRuleLineFor(host)}`);
   }
   lines.splice(rulesAt + 1, 0, ruleLines.join('\n'));

@@ -22,6 +22,7 @@ function httpRequested(): boolean {
 
 async function main(): Promise<void> {
   const rawUrl = process.env.AQUASCOPE_CONTROLLER_URL ?? 'http://127.0.0.1:9090';
+  const rawMitmUrl = process.env.AQUASCOPE_MITM_ADMIN_URL ?? 'http://127.0.0.1:8898';
   const secret = (process.env.AQUASCOPE_CONTROLLER_SECRET ?? '').trim();
   if (secret.length === 0) {
     process.stderr.write(
@@ -30,14 +31,16 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   let controllerUrl: string;
+  let mitmAdminUrl: string;
   try {
     controllerUrl = normalizeBaseUrl(rawUrl);
+    mitmAdminUrl = normalizeBaseUrl(rawMitmUrl);
   } catch (err) {
     process.stderr.write(`aquascope-mcp: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(2);
   }
   if (!httpRequested()) {
-    await runStdio({ controllerUrl, secret });
+    await runStdio({ controllerUrl, secret, mitmAdminUrl });
     return;
   }
   const port = Number(process.env.AQUASCOPE_MCP_HTTP_PORT ?? '9091');

@@ -262,3 +262,67 @@ test('http origin policy: missing header allowed, unknown/malformed origins 403'
   assert.equal(decideOrigin('not-a-url', ['https://a.example']).status, 403);
   assert.deepEqual(decideOrigin('https://a.example', ['https://a.example']), { allowed: true, status: 200 });
 });
+
+test('new diagnostic and MITM MCP tools are registered and call loopback endpoints', async () => {
+  const { ControllerClient } = await load('controller');
+  const { TOOL_DEFINITIONS, findTool } = await load('tools');
+
+  for (const name of ['get_rules', 'close_connection', 'get_configs', 'mitm_status', 'mitm_list_requests', 'mitm_get_request_detail']) {
+    assert.ok(findTool(name), `missing MCP tool: ${name}`);
+  }
+  assert.equal(TOOL_DEFINITIONS.length, 14);
+
+  const kernel = await startServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/rules') {
+      res.end(JSON.stringify({ rules: [{ type: 'DOMAIN-SUFFIX', payload: 'example.com', proxy: 'MITM' }, { type: 'MATCH', payload: '', proxy: 'DIRECT' }] }));
+      return;
+    }
+    if (req.method === 'DELETE' && req.url === '/connections/conn-1') {
+      res.end('');
+      return;
+    }
+    if (req.url === '/configs') {
+      res.end(JSON.stringify({ mode: 'rule', port: 7890 }));
+      return;
+    }
+    res.end('{}');
+  });
+  const mitmAdmin = await startServer((req, res) => {
+    assert.equal(req.headers.authorization, 'Bearer s3cret');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/mitm/status') {
+      res.end(JSON.stringify({ running: true, records: 1 }));
+      return;
+    }
+    if (req.url.startsWith('/mitm/records?')) {
+      res.end(JSON.stringify({ total: 1, records: [{ id: 'rec-1', host: 'example.com', method: 'GET', status: 200 }] }));
+      return;
+    }
+    if (req.url === '/mitm/records/rec-1') {
+      res.end(JSON.stringify({ record: { id: 'rec-1', host: 'example.com' }, respPreview: { ok: true, kind: 'json', text: '{"ok":true}' } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+
+  try {
+    const client = new ControllerClient({ baseUrl: kernel.url, mitmAdminUrl: mitmAdmin.url, secret: 's3cret' });
+    const rulesRes = await findTool('get_rules').handler(client, { query: 'example' });
+    assert.equal(rulesRes.returned, 1);
+    const closed = await findTool('close_connection').handler(client, { id: 'conn-1' });
+    assert.equal(closed.closed, true);
+    const cfg = await findTool('get_configs').handler(client, {});
+    assert.equal(cfg.mode, 'rule');
+    const st = await findTool('mitm_status').handler(client, {});
+    assert.equal(st.running, true);
+    const list = await findTool('mitm_list_requests').handler(client, { host: 'example.com', limit: 10 });
+    assert.equal(list.records.length, 1);
+    const detail = await findTool('mitm_get_request_detail').handler(client, { id: 'rec-1' });
+    assert.equal(detail.respPreview.kind, 'json');
+  } finally {
+    await kernel.close();
+    await mitmAdmin.close();
+  }
+});

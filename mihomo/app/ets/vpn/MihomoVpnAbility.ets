@@ -13,7 +13,7 @@
 import { vpnExtension, VpnExtensionAbility } from '@kit.NetworkKit';
 import { common, Want } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
-import { MihomoController } from '../core/MihomoController';
+import { loadControllerSecret, MihomoController } from '../core/MihomoController';
 import * as core from '../core/MihomoBridge';
 import { loadKernelConfig } from '../core/RawConfig';
 import { recordStartup } from '../core/StartupMetrics';
@@ -422,7 +422,13 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
       } else {
         console.info('mihomo-mitm hooks skipped: script switch off');
       }
-      const result = startProxyWithAllowList(this.context.filesDir, hosts, hooksEnabled, prefs.upstream);
+      let adminSecret: string = '';
+      try {
+        adminSecret = await loadControllerSecret(this.context);
+      } catch (_) {
+        adminSecret = '';
+      }
+      const result = startProxyWithAllowList(this.context.filesDir, hosts, hooksEnabled, prefs.upstream, adminSecret);
       console.info(`mihomo-mitm hooks scripts=${scriptCount} rewrites=${rewrites.length} ` +
         `blocks=${legacyRules === null ? 0 : legacyRules.blocks.length} ` +
         `maps=${legacyRules === null ? 0 : legacyRules.maps.length} enabled=${hooksEnabled}`);

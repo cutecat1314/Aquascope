@@ -155,7 +155,7 @@ test('the MITM page lists, exports and cleans through the on-disk records, not o
 test('the MITM page refreshes on a timer and filters the loaded records', () => {
   const source = require('node:fs').readFileSync(path.join(ROOT, 'mihomo/app/ets/pages/MihomoMitm.ets'), 'utf8');
   assert.match(source, /setInterval\(\(\) => \{\s*this\.refresh\(\);/, 'automatic refresh polls the disk');
-  assert.match(source, /filterRecords\(this\.records, this\.queryText\)/, 'the visible list is filtered');
+  assert.match(source, /filterRecords(?:ByFacet)?\(this\.records, this\.queryText/, 'the visible list is filtered');
   assert.match(source, /TextInput\(\{ text: this\.queryText/, 'the page offers a filter field');
   assert.match(source, /最新在上/, 'the page tells the user where new records appear');
 });

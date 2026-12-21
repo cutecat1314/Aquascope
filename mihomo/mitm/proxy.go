@@ -51,6 +51,10 @@ type Config struct {
 	// tunnels and plain http:// requests are not affected. A failing upstream
 	// answers 502 and is recorded; nothing falls back to a direct connection.
 	Upstream string `json:"upstream"`
+	// AdminListen / AdminSecret enable an optional loopback-only read-only HTTP
+	// API for MCP inspection (`/mitm/status`, `/mitm/records`, `/mitm/records/{id}`).
+	AdminListen string `json:"adminListen,omitempty"`
+	AdminSecret string `json:"adminSecret,omitempty"`
 }
 
 // Proxy is the loopback MITM proxy.
@@ -58,7 +62,7 @@ type Proxy struct {
 	cfg  Config
 	ca   *certificateAuthority
 	rec  *recorder
-	hook *scriptSet
+	hook atomic.Pointer[scriptSet]
 	// roots verifies origin certificates; nil is never allowed (Start builds
 	// it, and a pool without any anchor is rejected).
 	roots *x509.CertPool
@@ -76,8 +80,11 @@ type Proxy struct {
 	done chan struct{}
 	// serving maps each decrypted connection handed to srv to a channel the
 	// ConnState hook closes once the server is done with it.
-	serving sync.Map
-	ln      net.Listener
+	serving     sync.Map
+	ln          net.Listener
+	adminLn     net.Listener
+	adminSrv    *http.Server
+	adminSecret string
 	mu      sync.Mutex
 	conn    map[net.Conn]struct{}
 	wg      sync.WaitGroup
@@ -161,7 +168,6 @@ func Start(cfg Config) (*Proxy, error) {
 		cfg:       cfg,
 		ca:        ca,
 		rec:       newRecorder(cfg.CaptureDir, int(cfg.MaxBodyBytes), cfg.MaxRecords),
-		hook:      hooks,
 		roots:     roots,
 		upstream:  upstream,
 		ln:        ln,
@@ -169,12 +175,21 @@ func Start(cfg Config) (*Proxy, error) {
 		done:      make(chan struct{}),
 		startedAt: time.Now(),
 	}
+	p.hook.Store(hooks)
 	p.hosts.Store(matcher)
 	p.transport = p.newTransport()
 	p.srv = p.newServer()
 	if cfg.AllowHostsFile != "" {
 		p.wg.Add(1)
 		go p.watchAllowFile()
+	}
+	if cfg.ScriptsDir != "" {
+		p.wg.Add(1)
+		go p.watchScriptsDir()
+	}
+	if err := p.startAdmin(cfg.AdminListen, cfg.AdminSecret); err != nil {
+		p.Stop()
+		return nil, err
 	}
 	p.wg.Add(1)
 	go p.acceptLoop()
@@ -209,6 +224,12 @@ func (p *Proxy) Stop() {
 	if p.srv != nil {
 		_ = p.srv.Close()
 	}
+	if p.adminSrv != nil {
+		_ = p.adminSrv.Close()
+	}
+	if p.adminLn != nil {
+		_ = p.adminLn.Close()
+	}
 	if p.transport != nil {
 		p.transport.CloseIdleConnections()
 	}
@@ -226,6 +247,62 @@ func (p *Proxy) CAPath() string {
 // Recent returns the newest captured records.
 func (p *Proxy) Recent(limit int) []sessionRecord { return p.rec.list() }
 
+// currentHooks returns the active hook/rewrite snapshot (nil when none loaded).
+func (p *Proxy) currentHooks() *scriptSet {
+	return p.hook.Load()
+}
+
+// watchScriptsDir polls ScriptsDir/manifest.json and atomically swaps the
+// compiled hooks/rewrites/blocks/maps on change, keeping the previous set on error.
+func (p *Proxy) watchScriptsDir() {
+	defer p.wg.Done()
+	manifestPath := filepath.Join(p.cfg.ScriptsDir, "manifest.json")
+	lastRaw, _ := os.ReadFile(manifestPath)
+	ticker := time.NewTicker(allowFilePollInterval)
+	defer ticker.Stop()
+	lastErr := ""
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-ticker.C:
+		}
+		raw, err := os.ReadFile(manifestPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				if len(lastRaw) > 0 {
+					lastRaw = nil
+					p.hook.Store(&scriptSet{})
+					log.Printf("[mitm] manifest removed; hooks cleared")
+				}
+				lastErr = ""
+				continue
+			}
+			if err.Error() != lastErr {
+				log.Printf("[mitm] scripts manifest read: %v (previous hooks kept)", err)
+				lastErr = err.Error()
+			}
+			continue
+		}
+		if bytes.Equal(raw, lastRaw) {
+			continue
+		}
+		next, err := loadScripts(p.cfg.ScriptsDir)
+		if err != nil {
+			if err.Error() != lastErr {
+				log.Printf("[mitm] scripts manifest reload: %v (previous hooks kept)", err)
+				lastErr = err.Error()
+			}
+			continue
+		}
+		lastRaw = raw
+		lastErr = ""
+		p.hook.Store(next)
+		log.Printf("[mitm] hooks manifest reloaded: %d script(s), %d rewrite(s), %d block(s), %d map(s)",
+			len(next.Names()), len(next.rewrites), len(next.blocks), len(next.maps))
+	}
+}
+
 // StatusJSON describes the running proxy for the ArkTS/NAPI layer.
 func (p *Proxy) StatusJSON() string {
 	payload, _ := json.Marshal(map[string]any{
@@ -234,7 +311,7 @@ func (p *Proxy) StatusJSON() string {
 		"caPath":    p.CAPath(),
 		"startedAt": p.startedAt.UnixMilli(),
 		"records":   len(p.rec.list()),
-		"hooks":     p.hook.Names(),
+		"hooks":     p.currentHooks().Names(),
 		// The upstream without its credentials; empty while the origin leg
 		// dials directly.
 		"upstream": upstreamLabel(p.upstream),
@@ -407,7 +484,8 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		clock:      clock,
 	}
 	targetURL := req.URL.String()
-	if p.hook.Blocked(targetURL) {
+	hooks := p.currentHooks()
+	if hooks.Blocked(targetURL) {
 		p.stampDuration(&rec)
 		p.respondSynthetic(client, rec, script.Response{
 			StatusCode: http.StatusForbidden,
@@ -416,7 +494,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		})
 		return
 	}
-	if mapped, ok := p.hook.MatchMap(targetURL); ok {
+	if mapped, ok := hooks.MatchMap(targetURL); ok {
 		p.stampDuration(&rec)
 		p.respondSynthetic(client, rec, script.Response{
 			StatusCode: mapped.status,
@@ -425,7 +503,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		})
 		return
 	}
-	if target, status, ok := p.hook.RewriteRequest(targetURL); ok {
+	if target, status, ok := hooks.RewriteRequest(targetURL); ok {
 		if status > 0 {
 			rec.Status = status
 			fmt.Fprintf(client, "HTTP/1.1 %d %s\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n",
@@ -440,7 +518,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 			rec.Path = parsed.RequestURI()
 		}
 	}
-	if p.hook.HasRequest() {
+	if hooks.HasRequest() {
 		body, _, err := readBodyLimited(req.Body, p.cfg.MaxBodyBytes)
 		if err != nil {
 			rec.Error = "read request body: " + err.Error()
@@ -452,7 +530,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		}
 		view := hookRequestView(req, "http", body)
 		hookStart := time.Now()
-		rewritten, synthetic, hookErrs := runRequestHooks(p.hook, view, p.cfg.MaxBodyBytes)
+		rewritten, synthetic, hookErrs := runRequestHooks(hooks, view, p.cfg.MaxBodyBytes)
 		clock.addHooks(time.Since(hookStart))
 		for _, hookErr := range hookErrs {
 			log.Printf("[mitm] request hook: %s", hookErr)
@@ -507,7 +585,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		} else {
 			clock.markFirstByte(time.Now())
 			rec.Status = resp.StatusCode
-			if p.hook.HasResponse() {
+			if hooks.HasResponse() {
 				body, truncated, readErr := readBodyLimited(resp.Body, p.cfg.MaxBodyBytes)
 				if readErr != nil {
 					rec.Error = "read response body: " + readErr.Error()
@@ -518,7 +596,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 				}
 				view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
 				hookStart := time.Now()
-				rewritten, hookErrs := runResponseHooks(p.hook, hookRequestView(req, "http", nil), view, p.cfg.MaxBodyBytes)
+				rewritten, hookErrs := runResponseHooks(hooks, hookRequestView(req, "http", nil), view, p.cfg.MaxBodyBytes)
 				clock.addHooks(time.Since(hookStart))
 				for _, hookErr := range hookErrs {
 					log.Printf("[mitm] response hook: %s", hookErr)

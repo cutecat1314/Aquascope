@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -60,11 +61,17 @@ func (p *Proxy) newServer() *http.Server {
 
 // connState releases the connection goroutine once the server is done with a
 // decrypted connection: after the last HTTP/1.1 response, or after the
-// HTTP/2 connection sent its GOAWAY or hit a read error.
+// HTTP/2 connection sent its GOAWAY or hit a read error. Hijacked connections
+// (WebSocket) release themselves when serveWebSocket returns so handle() does
+// not close the underlying socket early.
 func (p *Proxy) connState(c net.Conn, state http.ConnState) {
-	if state != http.StateClosed && state != http.StateHijacked {
+	if state != http.StateClosed {
 		return
 	}
+	p.releaseServed(c)
+}
+
+func (p *Proxy) releaseServed(c net.Conn) {
 	if done, ok := p.serving.LoadAndDelete(c); ok {
 		close(done.(chan struct{}))
 	}
@@ -161,7 +168,8 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		clock:      clock,
 	}
 	targetURL := "https://" + req.Host + req.URL.RequestURI()
-	if p.hook.Blocked(targetURL) {
+	hooks := p.currentHooks()
+	if hooks.Blocked(targetURL) {
 		p.writeSynthetic(w, rec, script.Response{
 			StatusCode: http.StatusForbidden,
 			Headers:    map[string]string{"Content-Type": "text/plain"},
@@ -169,7 +177,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		})
 		return
 	}
-	if mapped, ok := p.hook.MatchMap(targetURL); ok {
+	if mapped, ok := hooks.MatchMap(targetURL); ok {
 		p.writeSynthetic(w, rec, script.Response{
 			StatusCode: mapped.status,
 			Headers:    mapped.headers,
@@ -177,7 +185,11 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		})
 		return
 	}
-	if target, status, ok := p.hook.RewriteRequest(targetURL); ok {
+	if target, status, ok := hooks.RewriteRequest(targetURL); ok {
+		if synth, isReject := rejectShortcutResponse(target); isReject {
+			p.writeSynthetic(w, rec, synth)
+			return
+		}
 		if status > 0 {
 			// Like the plain http:// leg: the record keeps the requested
 			// path and status, the target travels in the Location header.
@@ -195,11 +207,20 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	if hooks.ApplyHeaderRewrites("request", targetURL, req.Header) {
+		rec.ReqHeaders = maskHeaderValues(req.Header)
+	}
+
+	if isWebSocketUpgrade(req) {
+		p.serveWebSocket(w, req, rec)
+		return
+	}
+
 	// Counters count what travels, capture buffers keep at most maxBody of it.
 	bodyCounter := &countingReadCloser{rc: req.Body}
 	bodyCapture := &cappedBuffer{limit: int(maxBody)}
 	p.wrapBody(req, bodyCounter, bodyCapture)
-	if p.hook.HasRequest() {
+	if hooks.HasRequest() {
 		body, truncated, err := readBodyLimited(req.Body, maxBody)
 		if err != nil {
 			rec.Stage = stageRequest
@@ -217,7 +238,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		} else {
 			view := hookRequestView(req, "https", body)
 			hookStart := time.Now()
-			rewritten, synthetic, hookErrs := runRequestHooks(p.hook, view, maxBody)
+			rewritten, synthetic, hookErrs := runRequestHooks(hooks, view, maxBody)
 			clock.addHooks(time.Since(hookStart))
 			for _, hookErr := range hookErrs {
 				log.Printf("[mitm] request hook: %s", hookErr)
@@ -272,7 +293,26 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	}
 	defer resp.Body.Close()
 	rec.Status = resp.StatusCode
-	if p.hook.HasResponse() {
+	streaming := isStreamingResponse(resp)
+	hooks.ApplyHeaderRewrites("response", targetURL, resp.Header)
+	if !streaming && hooks.HasBodyRewrites("response", targetURL) {
+		body, truncated, err := readBodyLimited(resp.Body, maxBody)
+		if err != nil {
+			rec.Stage = stageResponse
+			p.fail(w, rec, bodyCapture, "read response body: "+err.Error(), req.Context().Err())
+			return
+		}
+		if truncated {
+			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), resp.Body))
+			rec.Truncated = true
+		} else {
+			updated, _ := hooks.ApplyBodyRewrites("response", targetURL, body)
+			resp.Body = io.NopCloser(bytes.NewReader(updated))
+			resp.ContentLength = int64(len(updated))
+			resp.Header.Set("Content-Length", strconv.Itoa(len(updated)))
+		}
+	}
+	if hooks.HasResponse() && !streaming {
 		body, truncated, err := readBodyLimited(resp.Body, maxBody)
 		if err != nil {
 			rec.Stage = stageResponse
@@ -286,7 +326,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		} else {
 			view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
 			hookStart := time.Now()
-			rewritten, hookErrs := runResponseHooks(p.hook, hookRequestView(req, "https", nil), view, maxBody)
+			rewritten, hookErrs := runResponseHooks(hooks, hookRequestView(req, "https", nil), view, maxBody)
 			clock.addHooks(time.Since(hookStart))
 			for _, hookErr := range hookErrs {
 				log.Printf("[mitm] response hook: %s", hookErr)
@@ -307,11 +347,22 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		header[key] = values
 	}
 	w.WriteHeader(resp.StatusCode)
+	flusher, canFlush := w.(http.Flusher)
+	if streaming && canFlush {
+		flusher.Flush()
+	}
 	respCapture := &cappedBuffer{limit: int(maxBody)}
 	respBytes := &countingWriter{}
 	if resp.Body != nil && resp.Body != http.NoBody {
-		if _, err := io.Copy(io.MultiWriter(w, respCapture, respBytes), resp.Body); err != nil {
-			rec.Error = "write response: " + err.Error()
+		dst := io.MultiWriter(w, respCapture, respBytes)
+		var copyErr error
+		if streaming && canFlush {
+			copyErr = copyFlushing(dst, resp.Body, flusher)
+		} else {
+			_, copyErr = io.Copy(dst, resp.Body)
+		}
+		if copyErr != nil {
+			rec.Error = "write response: " + copyErr.Error()
 			rec.Stage = stageClient
 		}
 	}
@@ -319,6 +370,138 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	rec.RespBytes = int64(responseHeaderSize(resp)) + respBytes.n
 	rec.Truncated = rec.Truncated || bodyCapture.truncated || respCapture.truncated
 	p.finish(rec, bodyCapture, respCapture)
+}
+
+func isStreamingResponse(resp *http.Response) bool {
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	return strings.HasPrefix(ct, "text/event-stream")
+}
+
+func copyFlushing(dst io.Writer, src io.Reader, flusher http.Flusher) error {
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return werr
+			}
+			flusher.Flush()
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return nil
+			}
+			return rerr
+		}
+	}
+}
+
+func isWebSocketUpgrade(req *http.Request) bool {
+	if !strings.EqualFold(strings.TrimSpace(req.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	for _, token := range strings.Split(req.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
+// serveWebSocket tunnels a decrypted HTTP/1.1 WebSocket upgrade (wss://)
+// directly to the origin over verified TLS and records the handshake + byte totals.
+func (p *Proxy) serveWebSocket(w http.ResponseWriter, req *http.Request, rec sessionRecord) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		rec.Stage = stageClient
+		p.fail(w, rec, nil, "websocket upgrade unsupported on this protocol", nil)
+		return
+	}
+	targetAddr := ensurePort(req.Host, "443")
+	serverName := req.Host
+	if h, _, err := net.SplitHostPort(targetAddr); err == nil {
+		serverName = h
+	}
+	rawConn, err := (&net.Dialer{Timeout: upstreamDialTimeout, KeepAlive: 30 * time.Second}).DialContext(req.Context(), "tcp", targetAddr)
+	if err != nil {
+		rec.Stage = stageDial
+		p.fail(w, rec, nil, "dial: "+err.Error(), req.Context().Err())
+		return
+	}
+	originConn := tls.Client(rawConn, &tls.Config{
+		ServerName: serverName,
+		RootCAs:    p.roots,
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"http/1.1"},
+	})
+	if err := originConn.HandshakeContext(req.Context()); err != nil {
+		_ = rawConn.Close()
+		rec.Stage = stageTLS
+		p.fail(w, rec, nil, "tls handshake: "+err.Error(), req.Context().Err())
+		return
+	}
+	defer originConn.Close()
+
+	outReq := req.Clone(req.Context())
+	outReq.RequestURI = ""
+	outReq.URL.Scheme = ""
+	outReq.URL.Host = ""
+	if err := outReq.Write(originConn); err != nil {
+		rec.Stage = stageOrigin
+		p.fail(w, rec, nil, "write websocket upgrade: "+err.Error(), req.Context().Err())
+		return
+	}
+	originReader := bufio.NewReader(originConn)
+	resp, err := http.ReadResponse(originReader, outReq)
+	if err != nil {
+		rec.Stage = stageOrigin
+		p.fail(w, rec, nil, "read websocket upgrade: "+err.Error(), req.Context().Err())
+		return
+	}
+	rec.Status = resp.StatusCode
+	rec.RespHeaders = maskHeaderValues(resp.Header)
+
+	clientConn, clientRW, err := hijacker.Hijack()
+	if err != nil {
+		_ = resp.Body.Close()
+		rec.Stage = stageClient
+		rec.Error = "hijack websocket client: " + err.Error()
+		p.finish(rec, nil, nil)
+		return
+	}
+	defer func() {
+		_ = clientConn.Close()
+		p.releaseServed(clientConn)
+	}()
+
+	if err := resp.Write(clientConn); err != nil {
+		rec.Stage = stageClient
+		rec.Error = "write websocket response: " + err.Error()
+		p.finish(rec, nil, nil)
+		return
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		p.finish(rec, nil, nil)
+		return
+	}
+	var upBytes, downBytes int64
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		n, _ := io.Copy(originConn, clientRW)
+		upBytes = n
+		_ = originConn.CloseWrite()
+	}()
+	go func() {
+		defer wg.Done()
+		n, _ := io.Copy(clientConn, originReader)
+		downBytes = n
+	}()
+	wg.Wait()
+	rec.ReqBytes = upBytes
+	rec.RespBytes = downBytes
+	p.finish(rec, nil, nil)
 }
 
 // wrapBody routes a request body through the byte counter and the capture buffer.

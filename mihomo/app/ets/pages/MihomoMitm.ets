@@ -77,16 +77,21 @@ import {
 } from '../data/MitmCertState';
 import { DeviceCaFilesIo, DeviceCaStoreIo, PlatformCaDigestIo, readCaPem } from '../data/MitmCertStore';
 import {
+  MitmRecordFacet,
   TimingSegment,
   chainHint,
   cleanBodiesOnDisk,
   filterRecords,
+  filterRecordsByFacet,
   loadRecordsFromDisk,
   mergeRecords,
+  recordToCurl,
+  recordsToHar,
   stageSummary,
   timingSegments,
   timingSummary
 } from '../data/MitmRecords';
+import { NativeUiStore } from '../../nativeui/NativeUiStore';
 import { SystemSharePanel, shareExportedRecordWith } from '../data/MitmShare';
 import { MihomoApi } from '../data/MihomoApi';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from '../core/MihomoController';
@@ -129,6 +134,7 @@ function upstreamSavedNote(upstream: string): string {
 @Entry
 @Component
 struct MihomoMitm {
+  @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
   @State hostsText: string = '';
   @State proxyEnabled: boolean = false;
   @State running: boolean = false;
@@ -136,6 +142,7 @@ struct MihomoMitm {
   @State caPathText: string = '';
   @State records: MitmRecord[] = [];
   @State queryText: string = '';
+  @State facet: MitmRecordFacet = 'all';
   /** True after a search loaded the retained 200-record history once. */
   @State fullHistoryLoaded: boolean = false;
   @State selected: MitmRecord | null = null;
@@ -370,7 +377,7 @@ struct MihomoMitm {
 
   /** Newest first: an auto-refreshed record appears at the top without scrolling. */
   private visibleRecords(): MitmRecord[] {
-    const matched: MitmRecord[] = filterRecords(this.records, this.queryText);
+    const matched: MitmRecord[] = filterRecordsByFacet(this.records, this.queryText, this.facet);
     const newestFirst: MitmRecord[] = [];
     for (let i = matched.length - 1; i >= 0; i--) {
       newestFirst.push(matched[i]);
@@ -806,6 +813,21 @@ struct MihomoMitm {
               this.ensureFullHistory();
             }
           })
+        Row({ space: 6 }) {
+          ForEach(['all', 'decrypted', 'errors', 'post'], (item: string) => {
+            Button(item === 'all' ? '全部' : item === 'decrypted' ? '仅解密' : item === 'errors' ? '仅错误' : 'POST')
+              .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+              .padding({ left: 10, right: 10 })
+              .backgroundColor(this.facet === item ? this.accent : $r('app.color.native_surface'))
+              .fontColor(this.facet === item ? Color.White : $r('app.color.native_text'))
+              .onClick(() => {
+                this.facet = item as MitmRecordFacet;
+                if (this.facet !== 'all') {
+                  this.ensureFullHistory();
+                }
+              })
+          }, (item: string) => item)
+        }.width('100%')
 
         if (this.visibleRecords().length === 0) {
           Text(this.records.length === 0
@@ -858,6 +880,26 @@ struct MihomoMitm {
               .fontSize(NativeUiTheme.MICRO)
               .fontColor(this.selected.stage === undefined ? $r('app.color.native_muted') : $r('app.color.native_error'))
               .width('100%')
+            Row({ space: 8 }) {
+              Button('复制 cURL').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
+                .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+                .onClick(() => {
+                  if (this.selected === null) return;
+                  const cmd: string = recordToCurl(this.selected, this.reqPreview.text);
+                  void NativeUiStore.invoke('copyText', cmd).then((ok: boolean) => {
+                    this.exportNotice = ok ? '已复制 cURL 命令' : '复制 cURL 失败';
+                  });
+                })
+              Button('复制 HAR').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
+                .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+                .onClick(() => {
+                  if (this.selected === null) return;
+                  const har: string = recordsToHar([this.selected]);
+                  void NativeUiStore.invoke('copyText', har).then((ok: boolean) => {
+                    this.exportNotice = ok ? '已复制 HAR 1.2 JSON' : '复制 HAR 失败';
+                  });
+                })
+            }.width('100%')
             if (this.detailSegments(this.selected).length > 0) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(this.detailSegments(this.selected), (segment: TimingSegment) => {

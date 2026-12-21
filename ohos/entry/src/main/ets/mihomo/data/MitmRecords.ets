@@ -502,3 +502,188 @@ export function cleanBodiesOnDisk(filesDir: string, keep: number): number {
     return 0;
   }
 }
+
+export type MitmRecordFacet = 'all' | 'decrypted' | 'errors' | 'post';
+
+/** Filters records by facet chip and text query. */
+export function filterRecordsByFacet(records: MitmRecord[], query: string, facet: MitmRecordFacet): MitmRecord[] {
+  const base: MitmRecord[] = filterRecords(records, query);
+  if (facet === 'all') {
+    return base;
+  }
+  const out: MitmRecord[] = [];
+  for (let i = 0; i < base.length; i++) {
+    const rec: MitmRecord = base[i];
+    if (facet === 'decrypted' && !rec.tunneled && rec.method !== 'CONNECT') {
+      out.push(rec);
+    } else if (facet === 'errors' && ((rec.error !== undefined && rec.error.length > 0) || rec.status >= 400)) {
+      out.push(rec);
+    } else if (facet === 'post' && rec.method.toUpperCase() === 'POST') {
+      out.push(rec);
+    }
+  }
+  return out;
+}
+
+function shellEscape(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/** Formats one captured exchange as a reproducible cURL command (masked headers stay masked). */
+export function recordToCurl(rec: MitmRecord, reqBody: string = ''): string {
+  const scheme: string = rec.tunneled ? 'https' : 'https';
+  const pathPart: string = rec.path.startsWith('/') ? rec.path : `/${rec.path}`;
+  const url: string = `${scheme}://${rec.host}${pathPart}`;
+  const parts: string[] = ['curl', '-X', rec.method.toUpperCase(), shellEscape(url)];
+  const keys: string[] = Object.keys(rec.reqHeaders).sort();
+  for (let i = 0; i < keys.length; i++) {
+    const key: string = keys[i];
+    const lower: string = key.toLowerCase();
+    if (lower === 'host' || lower === 'content-length') {
+      continue;
+    }
+    const values: string[] = rec.reqHeaders[key] ?? [];
+    for (let j = 0; j < values.length; j++) {
+      parts.push('-H', shellEscape(`${key}: ${values[j]}`));
+    }
+  }
+  if (reqBody.length > 0) {
+    parts.push('--data-raw', shellEscape(reqBody));
+  }
+  return parts.join(' ');
+}
+
+interface HarNameValue {
+  name: string;
+  value: string;
+}
+
+interface HarContent {
+  size: number;
+  mimeType: string;
+}
+
+interface HarRequest {
+  method: string;
+  url: string;
+  httpVersion: string;
+  headers: HarNameValue[];
+  queryString: HarNameValue[];
+  cookies: HarNameValue[];
+  headersSize: number;
+  bodySize: number;
+}
+
+interface HarResponse {
+  status: number;
+  statusText: string;
+  httpVersion: string;
+  headers: HarNameValue[];
+  cookies: HarNameValue[];
+  content: HarContent;
+  redirectURL: string;
+  headersSize: number;
+  bodySize: number;
+}
+
+interface HarTimings {
+  dns: number;
+  connect: number;
+  ssl: number;
+  send: number;
+  wait: number;
+  receive: number;
+}
+
+interface HarEmptyCache {}
+
+interface HarEntry {
+  startedDateTime: string;
+  time: number;
+  request: HarRequest;
+  response: HarResponse;
+  cache: HarEmptyCache;
+  timings: HarTimings;
+}
+
+interface HarCreator {
+  name: string;
+  version: string;
+}
+
+interface HarLog {
+  version: string;
+  creator: HarCreator;
+  entries: HarEntry[];
+}
+
+interface HarDocument {
+  log: HarLog;
+}
+
+function headersToHar(headers: Record<string, Array<string>>): HarNameValue[] {
+  const out: HarNameValue[] = [];
+  const keys: string[] = Object.keys(headers).sort();
+  for (let i = 0; i < keys.length; i++) {
+    const key: string = keys[i];
+    const values: string[] = headers[key] ?? [];
+    for (let j = 0; j < values.length; j++) {
+      const nv: HarNameValue = { name: key, value: values[j] };
+      out.push(nv);
+    }
+  }
+  return out;
+}
+
+/** Exports captured MITM records as a standard HAR 1.2 JSON document. */
+export function recordsToHar(records: MitmRecord[]): string {
+  const entries: HarEntry[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const rec: MitmRecord = records[i];
+    const pathPart: string = rec.path.startsWith('/') ? rec.path : `/${rec.path}`;
+    const content: HarContent = { size: rec.respBytes, mimeType: '' };
+    const req: HarRequest = {
+      method: rec.method,
+      url: `https://${rec.host}${pathPart}`,
+      httpVersion: 'HTTP/1.1',
+      headers: headersToHar(rec.reqHeaders),
+      queryString: [],
+      cookies: [],
+      headersSize: -1,
+      bodySize: rec.reqBytes
+    };
+    const resp: HarResponse = {
+      status: rec.status,
+      statusText: '',
+      httpVersion: 'HTTP/1.1',
+      headers: headersToHar(rec.respHeaders),
+      cookies: [],
+      content: content,
+      redirectURL: '',
+      headersSize: -1,
+      bodySize: rec.respBytes
+    };
+    const timings: HarTimings = {
+      dns: rec.timing !== undefined ? rec.timing.dnsMs : -1,
+      connect: rec.timing !== undefined ? rec.timing.connectMs : -1,
+      ssl: rec.timing !== undefined ? rec.timing.tlsMs : -1,
+      send: rec.timing !== undefined ? rec.timing.uploadMs : 0,
+      wait: rec.timing !== undefined ? rec.timing.waitMs : 0,
+      receive: rec.timing !== undefined ? rec.timing.downloadMs : 0
+    };
+    const cache: HarEmptyCache = {};
+    const entry: HarEntry = {
+      startedDateTime: new Date(rec.startedAt).toISOString(),
+      time: rec.durationMs,
+      request: req,
+      response: resp,
+      cache: cache,
+      timings: timings
+    };
+    entries.push(entry);
+  }
+  const creator: HarCreator = { name: 'Aquascope', version: '1.1.0' };
+  const log: HarLog = { version: '1.2', creator: creator, entries: entries };
+  const har: HarDocument = { log: log };
+  return JSON.stringify(har, null, 2);
+}

@@ -2921,3 +2921,21 @@ P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"
 5. **纯 mihomo 新包真机完整验收（2026-12-21 22:40–22:46）**：设备 `5MT0226331013880`（API 26，`SGT-AL10`，亮屏唤醒 `AWAKE`）安装纯 mihomo Debug HAP（`39,084,524 B`，sha256 `DFAA01ABF954853F…`），执行 `mihomo/tools/device/run-all.ps1 -BundleName com.aquascope.app -InstallHap -RunHap -Cycles 20`，退出码 **0**，**12/12 `RUN_ALL_PASSED`**，证据目录 `mihomo/build/device-evidence/20261221-224054-run-all/`：
    - `preflight`、`tri-interface`、`start-stop`、`stage-timing`（总耗时 **48 ms**，较删除旧栈前 85 ms 显著缩短）、`tun-forwarding`、`background-recovery`、`hap-package`、`startup-baseline`（冷启动 `abilityMs` 最快 **153 ms**）、`auto-recovery`、`policy-persistence`、`mcp-device`（**11 pass / 0 fail**）全部通过。
    - `mitm-device` 自动项 **18 pass / 0 fail / 0 blocked（`MITM_DEVICE_OK`）**，包含 `kernel -> proxy hop (browser request)` 通过（证明浏览器流量经内核跳至 MITM 代理；D2/D3/D5/D9 人工信任 CA 与 UI 项仍按规范保持人工边界）。
+
+## 阶段 1–4 收官：MITM 协议/改写/工作流升级 + MCP 14 工具闭环（2026-12-21）
+
+1. **阶段 1（MITM 协议闭环与热更新）**：
+   - `mihomo/mitm/ca.go`：叶子证书附带 `ca.cert.Raw` 证书链，缓存改为 512 条有界淘汰 + 有效期校验。
+   - `mihomo/mitm/serve.go`：支持 `text/event-stream`（SSE）逐块 `Flusher.Flush()` 实时流式推送；支持 `101 Switching Protocols`（`wss://` WebSocket）双向透传，并修复 `connState` 在 `StateHijacked` 时提前关闭底层连接的问题。
+   - `mihomo/mitm/proxy.go`：`Proxy.hook` 改为 `atomic.Pointer[scriptSet]`，新增 `watchScriptsDir()` 500ms 原子热重载 `manifest.json`（改脚本/改写规则免重启 VPN）。
+   - `MitmRoutes.ets`（双树同步）：新增 `quicRejectRuleLineFor` 及可选 `rejectQuic` 注入/清除逻辑（UDP 443 → REJECT 迫使 QUIC 回落 TCP HTTPS）。
+   - 单测：`mihomo/mitm/stage1_test.go`（4 项全通过）。
+2. **阶段 2（声明式改写与抓包工作流）**：
+   - `mihomo/mitm/declarative.go` + `rewrite.go` + `scripts.go`：支持 Loon/Surge 快捷拒绝（`reject-200`/`reject-img`/`reject-dict`/`reject-array`/`reject`）、请求/响应 Header 增删改替换、响应 Body 正则替换。
+   - `MitmRecords.ets` + `MihomoMitm.ets`（双树同步）：新增 `filterRecordsByFacet`（全部/仅解密/仅错误/POST 筛选芯片）、`recordToCurl`（复制 cURL）、`recordsToHar`（复制标准 HAR 1.2 JSON）。
+   - 单测：`mihomo/mitm/stage23_test.go`、`test/ohos_mihomo_mitm_workflow_test.cjs`（全通过）。
+3. **阶段 3（MCP 14 工具与 App 内连接助手）**：
+   - `mihomo/mitm/admin.go`：新增仅回环监听 + Bearer 密钥鉴权的只读 MITM 管理 API（`127.0.0.1:8898`，`/mitm/status`、`/mitm/records`、`/mitm/records/{id}` 含解码 Body 预览），由 `MihomoVpnAbility` 自动注入当前 `controllerSecret`。
+   - `mcp/src/{controller,tools,server,index}.ts`：扩展至 **14 项 MCP 工具**（新增 `get_rules`、`close_connection`、`get_configs`、`mitm_status`、`mitm_list_requests`、`mitm_get_request_detail`），`tsc` 构建通过。
+   - 新增纯 ArkTS 页面 `MihomoMcpGuide.ets`（双树同步，入口「设置 → MCP 智能体连接」），支持脱敏密钥查看/一键复制、`hdc fport` 命令复制及 `mcpServers` JSON 配置复制。
+4. **验证与产物**：交叉编译发布版 arm64 `libmihomo_mitm.so`（`15,892,032 B`）；完整 `tool/ci_native.ps1` 退出码 **0**，总耗时 **46.49s**（Go 2 模块全通过、Node **584/584**、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + `ohos_native_build_test.py` 7/7 × 3）。

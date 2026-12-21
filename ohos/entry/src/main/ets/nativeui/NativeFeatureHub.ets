@@ -87,6 +87,15 @@ const ENTRIES: SettingsEntry[] = [
     feature: 'favorites'
   },
   {
+    id: 'mcpGuide',
+    group: 'app',
+    title: 'MCP 智能体连接',
+    hint: '14 项代理与 MITM 抓包工具、端口转发与客户端 JSON 配置',
+    symbol: $r('sys.symbol.link'),
+    keywords: 'mcp ai agent claude cursor antigravity secret fport 智能体',
+    feature: 'mcpGuide'
+  },
+  {
     id: 'about',
     group: 'app',
     title: '关于 Aquascope',

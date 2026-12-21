@@ -56,11 +56,13 @@ type manifestMap struct {
 
 // scriptSet is the compiled snapshot for one proxy instance.
 type scriptSet struct {
-	request  []*compiledHook
-	response []*compiledHook
-	rewrites []*rewriteRule
-	blocks   []*blockRule
-	maps     []*mapRule
+	request        []*compiledHook
+	response       []*compiledHook
+	rewrites       []*rewriteRule
+	blocks         []*blockRule
+	maps           []*mapRule
+	headerRewrites []*headerRewriteRule
+	bodyRewrites   []*bodyRewriteRule
 }
 
 // loadScripts reads dir/manifest.json. A missing directory or manifest means
@@ -78,10 +80,12 @@ func loadScripts(dir string) (*scriptSet, error) {
 		return nil, fmt.Errorf("read script manifest: %w", err)
 	}
 	var manifest struct {
-		Scripts  []manifestScript `json:"scripts"`
-		Rewrites []string         `json:"rewrites"`
-		Blocks   []string         `json:"blocks"`
-		Maps     []manifestMap    `json:"maps"`
+		Scripts        []manifestScript        `json:"scripts"`
+		Rewrites       []string                `json:"rewrites"`
+		Blocks         []string                `json:"blocks"`
+		Maps           []manifestMap           `json:"maps"`
+		HeaderRewrites []manifestHeaderRewrite `json:"headerRewrites"`
+		BodyRewrites   []manifestBodyRewrite   `json:"bodyRewrites"`
 	}
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, fmt.Errorf("parse script manifest: %w", err)
@@ -131,6 +135,16 @@ func loadScripts(dir string) (*scriptSet, error) {
 		return nil, fmt.Errorf("map manifest: %w", err)
 	}
 	set.maps = maps
+	headerRewrites, err := loadHeaderRewrites(manifest.HeaderRewrites)
+	if err != nil {
+		return nil, fmt.Errorf("header rewrite manifest: %w", err)
+	}
+	set.headerRewrites = headerRewrites
+	bodyRewrites, err := loadBodyRewrites(manifest.BodyRewrites)
+	if err != nil {
+		return nil, fmt.Errorf("body rewrite manifest: %w", err)
+	}
+	set.bodyRewrites = bodyRewrites
 	return set, nil
 }
 

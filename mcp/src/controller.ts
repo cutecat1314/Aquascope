@@ -10,6 +10,7 @@
 export interface ControllerConfig {
   baseUrl: string;
   secret: string;
+  mitmAdminUrl?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -65,12 +66,14 @@ function errorOf(status: number, body: string): ControllerError {
 
 export class ControllerClient {
   private readonly baseUrl: string;
+  private readonly mitmAdminUrl: string;
   private readonly secret: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(config: ControllerConfig) {
     this.baseUrl = normalizeBaseUrl(config.baseUrl);
+    this.mitmAdminUrl = normalizeBaseUrl(config.mitmAdminUrl ?? 'http://127.0.0.1:8898');
     this.secret = (config.secret ?? '').trim();
     if (this.secret.length === 0) {
       throw new Error('controller secret is empty; configure the secret in Aquascope settings first');
@@ -79,11 +82,11 @@ export class ControllerClient {
     this.fetchImpl = config.fetchImpl ?? fetch;
   }
 
-  private async request(method: string, path: string, query: Record<string, string> = {}, body?: unknown): Promise<unknown> {
+  private async requestUrl(base: string, method: string, path: string, query: Record<string, string> = {}, body?: unknown): Promise<unknown> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) params.set(key, value);
     const suffix = params.toString().length > 0 ? `?${params.toString()}` : '';
-    const response = await this.fetchImpl(`${this.baseUrl}${path}${suffix}`, {
+    const response = await this.fetchImpl(`${base}${path}${suffix}`, {
       method,
       headers: {
         Authorization: `Bearer ${this.secret}`,
@@ -101,6 +104,10 @@ export class ControllerClient {
     } catch {
       throw new Error(`controller returned non-JSON payload for ${method} ${path}`);
     }
+  }
+
+  private async request(method: string, path: string, query: Record<string, string> = {}, body?: unknown): Promise<unknown> {
+    return this.requestUrl(this.baseUrl, method, path, query, body);
   }
 
   async getVersion(): Promise<{ version: string }> {
@@ -137,5 +144,29 @@ export class ControllerClient {
 
   async updateSubscription(name: string): Promise<void> {
     await this.request('PUT', `/providers/proxies/${encodeURIComponent(name)}`);
+  }
+
+  async getRules(): Promise<Record<string, unknown>> {
+    return (await this.request('GET', '/rules')) as Record<string, unknown>;
+  }
+
+  async closeConnection(id: string): Promise<void> {
+    await this.request('DELETE', `/connections/${encodeURIComponent(id)}`);
+  }
+
+  async getConfigs(): Promise<Record<string, unknown>> {
+    return (await this.request('GET', '/configs')) as Record<string, unknown>;
+  }
+
+  async getMitmStatus(): Promise<Record<string, unknown>> {
+    return (await this.requestUrl(this.mitmAdminUrl, 'GET', '/mitm/status')) as Record<string, unknown>;
+  }
+
+  async listMitmRecords(query: Record<string, string>): Promise<Record<string, unknown>> {
+    return (await this.requestUrl(this.mitmAdminUrl, 'GET', '/mitm/records', query)) as Record<string, unknown>;
+  }
+
+  async getMitmRecordDetail(id: string): Promise<Record<string, unknown>> {
+    return (await this.requestUrl(this.mitmAdminUrl, 'GET', `/mitm/records/${encodeURIComponent(id)}`)) as Record<string, unknown>;
   }
 }

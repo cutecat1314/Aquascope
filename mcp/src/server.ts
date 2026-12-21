@@ -14,10 +14,15 @@ import { serializeForMcp, TOOL_DEFINITIONS, findTool } from './tools.ts';
 export interface ServerOptions {
   controllerUrl: string;
   secret: string;
+  mitmAdminUrl?: string;
 }
 
 export function createServer(options: ServerOptions): Server {
-  const client = new ControllerClient({ baseUrl: options.controllerUrl, secret: options.secret });
+  const client = new ControllerClient({
+    baseUrl: options.controllerUrl,
+    secret: options.secret,
+    mitmAdminUrl: options.mitmAdminUrl
+  });
   const server = new Server({ name: 'aquascope-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
