@@ -23,6 +23,7 @@ using FnStop = int (*)();
 using FnStatusJson = char* (*)();
 using FnRecentJson = char* (*)(int);
 using FnCaPath = char* (*)();
+using FnEnsureCa = char* (*)(const char*);
 using FnCleanBodies = int (*)(int);
 using FnBodyPreviewJson = char* (*)(const char*);
 using FnLastError = char* (*)();
@@ -34,6 +35,7 @@ struct MitmApi {
     FnStatusJson status_json = nullptr;
     FnRecentJson recent_json = nullptr;
     FnCaPath ca_path = nullptr;
+    FnEnsureCa ensure_ca = nullptr;
     FnCleanBodies clean_bodies = nullptr;
     FnBodyPreviewJson body_preview_json = nullptr;
     FnLastError last_error = nullptr;
@@ -67,6 +69,7 @@ bool LoadMitm() {
               Resolve(handle, "mitm_status_json", &g_api.status_json) &&
               Resolve(handle, "mitm_recent_json", &g_api.recent_json) &&
               Resolve(handle, "mitm_ca_path", &g_api.ca_path) &&
+              Resolve(handle, "mitm_ensure_ca", &g_api.ensure_ca) &&
               Resolve(handle, "mitm_clean_bodies", &g_api.clean_bodies) &&
               Resolve(handle, "mitm_body_preview_json", &g_api.body_preview_json) &&
               Resolve(handle, "mitm_last_error", &g_api.last_error) &&
@@ -174,6 +177,16 @@ napi_value MitmCaPath(napi_env env, napi_callback_info info) {
     return MakeResult(env, true, std::string(), MakeString(env, TakeString(g_api.ca_path())));
 }
 
+napi_value MitmEnsureCa(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    std::string ca_dir = GetArgsOrEmpty(env, info, argv, 1);
+    if (ca_dir.empty()) return MakeResult(env, false, "caDir is required", nullptr);
+    if (!LoadMitm()) return MakeResult(env, false, g_api.load_error, nullptr);
+    std::string path = TakeString(g_api.ensure_ca(ca_dir.c_str()));
+    if (path.empty()) return MakeResult(env, false, LastMitmError(), nullptr);
+    return MakeResult(env, true, std::string(), MakeString(env, path));
+}
+
 napi_value MitmCleanBodies(napi_env env, napi_callback_info info) {
     int keep = GetIntArg(env, info, 100);
     if (!LoadMitm()) return MakeResult(env, false, g_api.load_error, nullptr);
@@ -203,6 +216,7 @@ napi_value InitModule(napi_env env, napi_value exports) {
         {"statusJson", MitmStatusJson},
         {"recentJson", MitmRecentJson},
         {"caPath", MitmCaPath},
+        {"ensureCa", MitmEnsureCa},
         {"cleanBodies", MitmCleanBodies},
         {"bodyPreviewJson", MitmBodyPreviewJson},
         {"lastError", MitmLastError},

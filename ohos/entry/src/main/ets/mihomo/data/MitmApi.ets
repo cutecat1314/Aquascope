@@ -166,6 +166,23 @@ export function stopProxy(): MitmResult {
   return mitm.stop() as MitmResult;
 }
 
+/**
+ * Creates `<filesDir>/mihomo/mitm/ca/ca.crt` + `ca.key` if missing (or replaces
+ * an incomplete/corrupt pair) without binding any listener port.
+ */
+export function ensureCa(filesDir: string): MitmResult {
+  try {
+    const dir: string = `${filesDir}/mihomo/${MITM_CA_SUBDIR}`;
+    return mitm.ensureCa(dir) as MitmResult;
+  } catch (err) {
+    const failed: MitmResult = {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
+    return failed;
+  }
+}
+
 /** Null when the proxy is not running or the bridge is unavailable. */
 export function proxyStatus(): MitmStatus | null {
   const result = mitm.statusJson() as MitmResult;

@@ -11,6 +11,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -94,6 +95,15 @@ func parseCA(certPEM, keyPEM []byte) (*certificateAuthority, error) {
 	return &certificateAuthority{cert: cert, key: key, pemCert: certPEM, cache: map[string]*tls.Certificate{}}, nil
 }
 
+func subjectKeyID(pub *ecdsa.PublicKey) []byte {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	sum := sha256.Sum256(der)
+	return sum[:20]
+}
+
 func generateCA() (*certificateAuthority, []byte, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -103,6 +113,7 @@ func generateCA() (*certificateAuthority, []byte, []byte, error) {
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	ski := subjectKeyID(&key.PublicKey)
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
@@ -113,6 +124,8 @@ func generateCA() (*certificateAuthority, []byte, []byte, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLenZero:        true,
+		SubjectKeyId:          ski,
+		AuthorityKeyId:        ski,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -158,12 +171,14 @@ func (ca *certificateAuthority) leafFor(host string) (*tls.Certificate, error) {
 	}
 	now := time.Now()
 	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: host},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.AddDate(1, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SerialNumber:   serial,
+		Subject:        pkix.Name{CommonName: host},
+		NotBefore:      now.Add(-time.Hour),
+		NotAfter:       now.AddDate(1, 0, 0),
+		KeyUsage:       x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SubjectKeyId:   subjectKeyID(&key.PublicKey),
+		AuthorityKeyId: ca.cert.SubjectKeyId,
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		tmpl.IPAddresses = []net.IP{ip}

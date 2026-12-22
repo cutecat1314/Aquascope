@@ -29,6 +29,7 @@ import {
   bodyCaption,
   bodyNotice,
   cleanBodies,
+  ensureCa,
   exportFileName,
   exportRecord,
   isMitmListenerUp,
@@ -109,6 +110,7 @@ import {
 import { NativeUiStore } from '../../nativeui/NativeUiStore';
 import { SystemSharePanel, shareExportedRecordWith } from '../data/MitmShare';
 import { MihomoApi } from '../data/MihomoApi';
+import { startMihomoVpn, stopMihomoVpn } from '../data/VpnControl';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from '../core/MihomoController';
 import {
   buildAndWriteHookManifestAsync,
@@ -166,6 +168,8 @@ struct MihomoMitm {
   @State respPreview: MitmBodyPreview = new MitmBodyPreview();
   @State exportNotice: string = '';
   @State reconcileNotice: string = '';
+  @State actionNotice: string = '';
+  @State toggleBusy: boolean = false;
   @State scriptsEnabled: boolean = true;
   @State wizardOpen: boolean = false;
   @State trust: MitmCaTrust | null = null;
@@ -192,6 +196,7 @@ struct MihomoMitm {
   @State ownershipNote: string = '';
   /** A tunnel session owns the proxy: its CA lives in the extension process. */
   private tunnelRunning: boolean = false;
+  private syncingToggle: boolean = false;
   private context: common.Context | null = null;
   private recordTimer: number = -1;
 
@@ -235,7 +240,7 @@ struct MihomoMitm {
     }
     const prefs = await loadMitmPrefs(ctx);
     this.hostsText = formatHosts(prefs.hosts);
-    this.proxyEnabled = prefs.enabled;
+    this.setToggleState(prefs.enabled);
     this.scriptsEnabled = prefs.scriptsEnabled;
     this.upstreamText = prefs.upstream;
     this.chainKernel = prefs.chainKernel;
@@ -342,6 +347,56 @@ struct MihomoMitm {
     });
   }
 
+  private setToggleState(on: boolean): void {
+    this.syncingToggle = true;
+    this.proxyEnabled = on;
+    this.syncingToggle = false;
+  }
+
+  private async generateCaNow(): Promise<boolean> {
+    const ctx = this.context;
+    if (ctx === null) {
+      this.wizardNotice = '页面上下文不可用（页面可能已销毁）';
+      return false;
+    }
+    const res = ensureCa(ctx.filesDir);
+    if (!res.ok) {
+      this.wizardNotice = `CA 生成失败：${res.error}`;
+      this.exportNotice = this.wizardNotice;
+      return false;
+    }
+    if (res.value !== undefined && res.value.length > 0) {
+      this.caPathText = res.value;
+    }
+    await this.refreshCertificateState();
+    this.wizardNotice = this.caFingerprint.length > 0
+      ? 'CA 证书已就绪，可直接点击「导出 CA…」并到系统设置中安装信任。'
+      : 'CA 文件已写入，但指纹读取失败，请点击「重新检查」。';
+    return this.caFingerprint.length > 0;
+  }
+
+  private async restartVpnForMitm(ctx: common.Context, on: boolean): Promise<boolean> {
+    const uiCtx = ctx as common.UIAbilityContext;
+    this.actionNotice = on ? '正在重启 VPN 以启用抓包代理并注入规则…' : '正在重启 VPN 以停止抓包代理并清理规则…';
+    const stopped = await stopMihomoVpn(uiCtx);
+    if (!stopped.ok) {
+      this.actionNotice = `停止 VPN 失败：${stopped.detail}；请返回首页手动重启 VPN`;
+      return false;
+    }
+    await new Promise<void>((done: () => void) => {
+      setTimeout(done, 1200);
+    });
+    const secret = await loadControllerSecret(ctx);
+    const api = new MihomoApi(CONTROLLER_ENDPOINT_PORT, secret);
+    const started = await startMihomoVpn(uiCtx, api);
+    if (!started.ok) {
+      this.actionNotice = `重启 VPN 失败：${started.detail}；请返回首页手动启动 VPN`;
+      return false;
+    }
+    this.tunnelRunning = await this.kernelReachable();
+    return true;
+  }
+
   private async resetCa(): Promise<void> {
     const ctx = this.context;
     if (ctx === null) {
@@ -356,7 +411,7 @@ struct MihomoMitm {
     // A listener in this process still signs with the CA it loaded at start.
     const own = proxyStatus();
     if (own !== null && own.running) {
-      this.proxyEnabled = false;
+      this.setToggleState(false);
       stopProxy();
     }
     await this.refreshCertificateState();
@@ -720,91 +775,118 @@ struct MihomoMitm {
   }
 
   private async toggle(on: boolean): Promise<void> {
+    if (this.toggleBusy) {
+      return;
+    }
+    this.toggleBusy = true;
     this.reconcileNotice = '';
-    const ctx = this.context;
-    if (ctx === null) {
-      this.statusLine = '页面上下文不可用（页面可能已销毁）';
-      return;
-    }
-    // The upstream on screen travels with a capture start; an unacceptable
-    // one is reported instead of silently kept as it was.
-    const upstreamSaved: boolean = await this.saveUpstream();
-    if (on && !upstreamSaved) {
-      this.proxyEnabled = false;
-      this.statusLine = '上游设置无效，请先改正或清空';
-      return;
-    }
-    const hosts = parseHosts(this.hostsText);
-    if (on && hosts.length === 0) {
-      this.proxyEnabled = false;
-      this.statusLine = '请先填写要解密的域名（每行或逗号分隔）';
-      return;
-    }
-    await saveMitmPrefs(ctx, on, hosts);
-    this.hostsText = formatHosts(hosts);
-    const prefs = await loadMitmPrefs(ctx);
-    this.scriptsEnabled = prefs.scriptsEnabled;
-    const kernelRunning = await this.kernelReachable();
-    this.tunnelRunning = kernelRunning;
-    const action = pageToggleAction(on, kernelRunning);
-    if (action === MITM_ACTION_START) {
-      const additions = loadEnabledModuleAdditions(ctx);
-      const merged = hosts.slice();
-      for (const host of additions.hosts) {
-        if (merged.indexOf(host) < 0) { merged.push(host); }
-      }
-      // Master switch off: no snapshot is written and the proxy gets no scripts
-      // directory, so neither hooks nor module rewrites can run.
-      let hooksEnabled = false;
-      const legacy: LegacyReport = collectLegacySources(new DeviceLegacyRuleIo(), ctx.filesDir);
-      // LegacyMitmAdditions, not the narrower MitmRuleAdditions: the legacy
-      // rewrites are merged below, and only the wide type carries them.
-      const legacyRules: LegacyMitmAdditions | null = legacy.ok ? legacy.mitm : null;
-      const legacyActive: boolean = legacyRules !== null &&
-        (legacyRules.blocks.length > 0 || legacyRules.maps.length > 0 || legacyRules.rewrites.length > 0);
-      const rewrites: string[] = additions.rewrites.slice();
-      if (legacyRules !== null) {
-        for (let i = 0; i < legacyRules.rewrites.length; i++) {
-          rewrites.push(legacyRules.rewrites[i]);
-        }
-      }
-      if (this.scriptsEnabled || legacyActive) {
-        const declarations = await loadScriptDeclarations(ctx);
-        const combined = mergeHookDeclarations(declarations, additions.declarations);
-        const snapshot = await buildAndWriteHookManifestAsync(
-          ctx, combined, rewrites, additions.scriptArguments, legacyRules);
-        if (!snapshot.ok) {
-          this.statusLine = `脚本快照跳过：${snapshot.error}`;
-        }
-        hooksEnabled = snapshot.ok && (snapshot.scripts > 0 || rewrites.length > 0 || legacyActive);
-      }
-      const prefsNow = await loadMitmPrefs(ctx);
-      const effectiveUpstream: string = prefsNow.upstream.length > 0
-        ? prefsNow.upstream
-        : (prefsNow.chainKernel ? MITM_BYPASS_UPSTREAM : '');
-      const result = startProxyWithAllowList(ctx.filesDir, merged, hooksEnabled, effectiveUpstream);
-      if (!result.ok) {
-        this.proxyEnabled = false;
-        this.statusLine = `启动失败：${result.error}`;
+    this.actionNotice = '';
+    try {
+      const ctx = this.context;
+      if (ctx === null) {
+        this.actionNotice = '页面上下文不可用（页面可能已销毁）';
+        this.setToggleState(!on);
         return;
       }
-    } else if (action === MITM_ACTION_STOP) {
-      const result = stopProxy();
-      if (!result.ok) {
-        this.statusLine = `停止失败：${result.error}`;
-        this.refresh();
+      // Always make sure the CA exists when turning capture on, so certificate
+      // export never fails with "CA not generated yet".
+      if (on) {
+        const caRes = ensureCa(ctx.filesDir);
+        if (caRes.ok && caRes.value !== undefined && caRes.value.length > 0) {
+          this.caPathText = caRes.value;
+        }
+        await this.refreshCertificateState();
+      }
+      // The upstream on screen travels with a capture start; an unacceptable
+      // one is reported instead of silently kept as it was.
+      const upstreamSaved: boolean = await this.saveUpstream();
+      if (on && !upstreamSaved) {
+        this.setToggleState(false);
+        this.actionNotice = '上游设置无效，请先改正或清空';
         return;
       }
+      const hosts = parseHosts(this.hostsText);
+      if (on && hosts.length === 0) {
+        this.setToggleState(false);
+        this.actionNotice = 'CA 证书已就绪；请先在下方填写要解密的域名（或点击快捷填入 example.com）后再开启抓包代理';
+        return;
+      }
+      await saveMitmPrefs(ctx, on, hosts);
+      this.hostsText = formatHosts(hosts);
+      const prefs = await loadMitmPrefs(ctx);
+      this.scriptsEnabled = prefs.scriptsEnabled;
+      const kernelRunning = await this.kernelReachable();
+      this.tunnelRunning = kernelRunning;
+      const action = pageToggleAction(on, kernelRunning);
+      if (action === MITM_ACTION_START) {
+        const additions = loadEnabledModuleAdditions(ctx);
+        const merged = hosts.slice();
+        for (const host of additions.hosts) {
+          if (merged.indexOf(host) < 0) { merged.push(host); }
+        }
+        // Master switch off: no snapshot is written and the proxy gets no scripts
+        // directory, so neither hooks nor module rewrites can run.
+        let hooksEnabled = false;
+        const legacy: LegacyReport = collectLegacySources(new DeviceLegacyRuleIo(), ctx.filesDir);
+        // LegacyMitmAdditions, not the narrower MitmRuleAdditions: the legacy
+        // rewrites are merged below, and only the wide type carries them.
+        const legacyRules: LegacyMitmAdditions | null = legacy.ok ? legacy.mitm : null;
+        const legacyActive: boolean = legacyRules !== null &&
+          (legacyRules.blocks.length > 0 || legacyRules.maps.length > 0 || legacyRules.rewrites.length > 0);
+        const rewrites: string[] = additions.rewrites.slice();
+        if (legacyRules !== null) {
+          for (let i = 0; i < legacyRules.rewrites.length; i++) {
+            rewrites.push(legacyRules.rewrites[i]);
+          }
+        }
+        if (this.scriptsEnabled || legacyActive) {
+          const declarations = await loadScriptDeclarations(ctx);
+          const combined = mergeHookDeclarations(declarations, additions.declarations);
+          const snapshot = await buildAndWriteHookManifestAsync(
+            ctx, combined, rewrites, additions.scriptArguments, legacyRules);
+          if (!snapshot.ok) {
+            this.actionNotice = `脚本快照跳过：${snapshot.error}`;
+          }
+          hooksEnabled = snapshot.ok && (snapshot.scripts > 0 || rewrites.length > 0 || legacyActive);
+        }
+        const prefsNow = await loadMitmPrefs(ctx);
+        const effectiveUpstream: string = prefsNow.upstream.length > 0
+          ? prefsNow.upstream
+          : (prefsNow.chainKernel ? MITM_BYPASS_UPSTREAM : '');
+        const result = startProxyWithAllowList(ctx.filesDir, merged, hooksEnabled, effectiveUpstream);
+        if (!result.ok) {
+          this.setToggleState(false);
+          this.actionNotice = `启动失败：${result.error}`;
+          return;
+        }
+        this.setToggleState(true);
+        this.actionNotice = toggleActionMessage(action, kernelRunning);
+      } else if (action === MITM_ACTION_DEFER || (action === MITM_ACTION_STOP && kernelRunning)) {
+        // VPN is already running: restart it cleanly so the VPN extension
+        // immediately starts/stops the MITM proxy and reconciles kernel rules.
+        this.setToggleState(on);
+        const restarted: boolean = await this.restartVpnForMitm(ctx, on);
+        if (restarted) {
+          this.actionNotice = on
+            ? '抓包代理已生效（VPN 已自动重启并注入 MITM 规则）'
+            : '抓包代理已关闭（VPN 已自动重启并移除 MITM 规则）';
+        }
+      } else if (action === MITM_ACTION_STOP) {
+        const result = stopProxy();
+        if (!result.ok) {
+          this.actionNotice = `停止失败：${result.error}`;
+          this.refresh();
+          return;
+        }
+        this.setToggleState(false);
+        this.actionNotice = toggleActionMessage(action, kernelRunning);
+      }
+      await this.refreshCertificateState();
+      this.refresh();
+      await this.refreshOwnership();
+    } finally {
+      this.toggleBusy = false;
     }
-    // A deferred toggle persists the preference only: starting a listener here would
-    // hold the port the extension needs and no rule would ever be injected.
-    this.proxyEnabled = on;
-    const own = proxyStatus();
-    const pageProxyRunning = own !== null && own.running;
-    this.statusLine = toggleActionMessage(action, kernelRunning) +
-      (action === MITM_ACTION_DEFER ? deferHint(pageProxyRunning) : '');
-    this.refresh();
-    await this.refreshOwnership();
   }
 
   private select(record: MitmRecord): void {
@@ -816,16 +898,24 @@ struct MihomoMitm {
 
   private async exportCa(): Promise<void> {
     const ctx = this.context;
+    if (ctx === null) {
+      this.exportNotice = '页面上下文不可用（页面可能已销毁）';
+      return;
+    }
     const status = proxyStatus();
     // The extension's proxy is invisible here (separate library instances), so
     // the path falls back to the sandbox file that proxy writes.
-    const path: string = caPathFor(ctx === null ? '' : ctx.filesDir, MITM_CA_SUBDIR, status === null ? '' : status.caPath);
-    if (ctx === null || readCaPem(path).length === 0) {
-      this.exportNotice = 'CA 尚未生成（先启动一次抓包代理）';
-      return;
+    let path: string = caPathFor(ctx.filesDir, MITM_CA_SUBDIR, status === null ? '' : status.caPath);
+    if (readCaPem(path).length === 0) {
+      const generated: boolean = await this.generateCaNow();
+      if (!generated) {
+        return;
+      }
+      path = caPathFor(ctx.filesDir, MITM_CA_SUBDIR, this.caPathText);
     }
     const result = await exportCaToPicker(path, CA_EXPORT_FILE_NAME);
     this.exportNotice = result.ok ? `CA 已导出到 ${result.uri}` : result.error;
+    this.wizardNotice = this.exportNotice;
   }
 
   private async exportSelected(): Promise<void> {
@@ -918,6 +1008,10 @@ struct MihomoMitm {
         Text(this.statusLine).fontSize(NativeUiTheme.BODY_MEDIUM)
           .fontColor(this.running ? $r('app.color.native_success') : $r('app.color.native_warning'))
           .width('100%')
+        if (this.actionNotice.length > 0) {
+          Text(this.actionNotice).fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_primary')).width('100%')
+        }
         if (this.reconcileNotice.length > 0) {
           Text(this.reconcileNotice).fontSize(NativeUiTheme.CAPTION)
             .fontColor($r('app.color.native_warning')).width('100%')
@@ -945,12 +1039,17 @@ struct MihomoMitm {
       .border({ width: 1, color: $r('app.color.native_border') })
 
       Row({ space: 8 }) {
-        Text('启用抓包代理').fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text'))
+        Text(this.toggleBusy ? '正在切换抓包代理…' : '启用抓包代理')
+          .fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text'))
         Toggle({ type: ToggleType.Switch, isOn: this.proxyEnabled })
           .selectedColor($r('app.color.native_primary'))
+          .enabled(!this.toggleBusy)
           .onChange((on: boolean) => {
+            if (this.syncingToggle || this.toggleBusy || on === this.proxyEnabled) {
+              return;
+            }
             this.proxyEnabled = on;
-            this.toggle(on);
+            void this.toggle(on);
           })
         Blank()
       }.width('100%').alignItems(VerticalAlign.Center)
@@ -1005,6 +1104,11 @@ struct MihomoMitm {
           Text('VPN 运行中保存名单即时生效（代理名单与内核路由），失败时恢复原名单；其余流量走原规则。')
             .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
             .layoutWeight(1)
+          if (this.hostsText.trim().length === 0) {
+            this.chip('+ example.com', false, () => {
+              this.hostsText = 'example.com';
+            })
+          }
           this.chip('保存名单', true, () => { this.saveHosts(); })
         }.width('100%').alignItems(VerticalAlign.Center)
 
@@ -1251,12 +1355,19 @@ struct MihomoMitm {
     .scrollBar(BarState.Auto)
   }
 
-  /** Opens or closes the wizard; opening re-reads the certificate and the user CA store. */
+  /** Opens or closes the wizard; opening auto-generates the CA if missing and checks the user CA store. */
   private openWizard(open: boolean): void {
     this.wizardOpen = open;
     if (open) {
       this.wizardNotice = '';
-      this.refreshCertificateState();
+      void this.ensureAndRefreshWizard();
+    }
+  }
+
+  private async ensureAndRefreshWizard(): Promise<void> {
+    await this.refreshCertificateState();
+    if (this.caFingerprint.length === 0) {
+      await this.generateCaNow();
     }
   }
 
@@ -1268,7 +1379,7 @@ struct MihomoMitm {
           Text('① 证书与信任状态').fontSize(NativeUiTheme.BODY_MEDIUM)
             .fontWeight(FontWeight.Medium).fontColor($r('app.color.native_text'))
           if (this.caFingerprint.length === 0) {
-            Text('CA 尚未生成：打开一次「启用抓包代理」后，这里会显示证书指纹。')
+            Text('CA 尚未生成：点击下方「生成 CA 证书」即可立即创建，无需先启动抓包代理。')
               .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
           } else {
             Text(`SHA-256 ${formatFingerprint(this.caFingerprint)}`).fontSize(NativeUiTheme.MICRO)
@@ -1282,8 +1393,11 @@ struct MihomoMitm {
               .fontColor($r('app.color.native_muted'))
           }
           Row({ space: 8 }) {
-            this.chip('导出 CA…', false, () => { this.exportCa(); })
-            this.chip('重新检查', false, () => { this.refreshCertificateState(); })
+            if (this.caFingerprint.length === 0) {
+              this.chip('生成 CA 证书', true, () => { void this.generateCaNow(); })
+            }
+            this.chip('导出 CA…', this.caFingerprint.length > 0, () => { void this.exportCa(); })
+            this.chip('重新检查', false, () => { void this.refreshCertificateState(); })
             this.chip('重置 CA…', false, () => { this.confirmResetCa(); })
           }.width('100%')
         }

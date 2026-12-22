@@ -9,6 +9,8 @@ import "C"
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"unsafe"
 )
 
@@ -90,6 +92,29 @@ func mitm_ca_path() *C.char {
 		return C.CString("")
 	}
 	return C.CString(currentProxy.CAPath())
+}
+
+// mitm_ensure_ca generates ca.crt and ca.key in caDir if missing (or replaces
+// an incomplete/corrupt pair) without binding any network port. Returns the
+// path to ca.crt on success, or "" on failure (details in mitm_last_error).
+//
+//export mitm_ensure_ca
+func mitm_ensure_ca(caDir *C.char) *C.char {
+	if caDir == nil {
+		_ = setErr(errorsNew("caDir is required"))
+		return C.CString("")
+	}
+	dir := strings.TrimSpace(C.GoString(caDir))
+	if dir == "" {
+		_ = setErr(errorsNew("caDir is required"))
+		return C.CString("")
+	}
+	if _, err := loadOrCreateCA(dir); err != nil {
+		_ = setErr(err)
+		return C.CString("")
+	}
+	_ = setErr(nil)
+	return C.CString(filepath.Join(dir, "ca.crt"))
 }
 
 // mitm_clean_bodies prunes captured body files to the newest keep entries.
