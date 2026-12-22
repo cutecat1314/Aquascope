@@ -21,6 +21,8 @@ param(
     [string]$EvidenceDir = '',
     [int]$LocalPort = 19090,
     [int]$DevicePort = 9090,
+    [int]$LocalMitmAdminPort = 18898,
+    [int]$DeviceMitmAdminPort = 8898,
     [string]$ControllerUrl = '',
     [string]$Subscription = '',
     [string]$DelayUrl = '',
@@ -80,6 +82,8 @@ try {
         Remove-ForwardedPort -Hdc $hdc -LocalPort $LocalPort -RemotePort $DevicePort | Out-Null
         $forward = Invoke-Hdc -Hdc $hdc -Arguments @('fport', "tcp:$LocalPort", "tcp:$DevicePort")
         Write-Output ("MCP_DEVICE_FPORT tcp:{0} -> tcp:{1}: {2}" -f $LocalPort, $DevicePort, (($forward.Lines -join ' ').Trim()))
+        Remove-ForwardedPort -Hdc $hdc -LocalPort $LocalMitmAdminPort -RemotePort $DeviceMitmAdminPort | Out-Null
+        Invoke-Hdc -Hdc $hdc -Arguments @('fport', "tcp:$LocalMitmAdminPort", "tcp:$DeviceMitmAdminPort") | Out-Null
         $version = Invoke-Controller -Port $LocalPort -Secret $Secret -Path '/version'
         # Policy-persistence stops the kernel on purpose, so an earlier item can
         # leave the VPN down; bring it back instead of blaming the operator.
@@ -100,6 +104,9 @@ try {
     }
 
     $env:MCP_CONTROLLER_URL = $ControllerUrl
+    if (-not $hostMode) {
+        $env:MCP_MITM_ADMIN_URL = "http://127.0.0.1:$LocalMitmAdminPort"
+    }
     $env:MCP_SECRET = $Secret
     $env:MCP_EVIDENCE_DIR = $EvidenceDir
     if ($Subscription) { $env:MCP_SUBSCRIPTION = $Subscription }

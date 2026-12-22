@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const mcpRoot = join(here, '..');
 const controllerUrl = (process.env.MCP_CONTROLLER_URL ?? '').trim();
+const mitmAdminUrl = (process.env.MCP_MITM_ADMIN_URL ?? '').trim();
 const secret = (process.env.MCP_SECRET ?? '').trim();
 const evidenceDir = (process.env.MCP_EVIDENCE_DIR ?? '').trim();
 const subscription = (process.env.MCP_SUBSCRIPTION ?? '').trim();
@@ -51,9 +52,17 @@ async function controllerGet(path) {
 }
 
 function startMcp() {
+  const env = {
+    ...process.env,
+    AQUASCOPE_CONTROLLER_URL: controllerUrl,
+    AQUASCOPE_CONTROLLER_SECRET: secret
+  };
+  if (mitmAdminUrl) {
+    env.AQUASCOPE_MITM_ADMIN_URL = mitmAdminUrl;
+  }
   const child = spawn(process.execPath, ['dist/index.js'], {
     cwd: mcpRoot,
-    env: { ...process.env, AQUASCOPE_CONTROLLER_URL: controllerUrl, AQUASCOPE_CONTROLLER_SECRET: secret },
+    env,
     stdio: ['pipe', 'pipe', 'pipe']
   });
   const pending = new Map();
@@ -132,7 +141,7 @@ async function main() {
 
     const tools = await mcp.rpc('tools/list', {});
     const names = tools.tools.map((tool) => tool.name).sort();
-    record('tools/list', names.length === 8, names.join(','));
+    record('tools/list', names.length === 14, names.join(','));
 
     const ver = await callTool(mcp, 'get_version');
     const verJson = ver.isError ? null : JSON.parse(ver.text);
@@ -200,6 +209,54 @@ async function main() {
       Boolean(trafficJson && typeof trafficJson.uploadTotal === 'number' && typeof trafficJson.downloadTotal === 'number'),
       trafficJson ? `upload=${trafficJson.uploadTotal} download=${trafficJson.downloadTotal}` : traffic.text
     );
+
+    const rules = await callTool(mcp, 'get_rules', { limit: 10 });
+    const rulesJson = rules.isError ? null : JSON.parse(rules.text);
+    record(
+      'get_rules',
+      Boolean(rulesJson && Array.isArray(rulesJson.rules) && typeof rulesJson.total === 'number'),
+      rulesJson ? `returned=${rulesJson.returned} total=${rulesJson.total}` : rules.text
+    );
+
+    const configs = await callTool(mcp, 'get_configs');
+    const configsJson = configs.isError ? null : JSON.parse(configs.text);
+    record(
+      'get_configs',
+      Boolean(configsJson && typeof configsJson.mode === 'string'),
+      configsJson ? `mode=${configsJson.mode}` : configs.text
+    );
+
+    if (mitmAdminUrl) {
+      const mStatus = await callTool(mcp, 'mitm_status');
+      if (!mStatus.isError) {
+        const msJson = JSON.parse(mStatus.text);
+        record('mitm_status', typeof msJson.running === 'boolean', `running=${msJson.running} records=${msJson.records}`);
+        const mList = await callTool(mcp, 'mitm_list_requests', { limit: 20 });
+        const mlJson = mList.isError ? null : JSON.parse(mList.text);
+        record(
+          'mitm_list_requests',
+          Boolean(mlJson && Array.isArray(mlJson.records)),
+          mlJson ? `returned=${mlJson.records.length} total=${mlJson.total}` : mList.text
+        );
+        if (mlJson && Array.isArray(mlJson.records) && mlJson.records.length > 0) {
+          const target = mlJson.records.find((r) => !r.tunneled && r.status === 200) ?? mlJson.records[0];
+          const recId = target.id;
+          const mDet = await callTool(mcp, 'mitm_get_request_detail', { id: recId });
+          const mdJson = mDet.isError ? null : JSON.parse(mDet.text);
+          const previewLen = mdJson && mdJson.respPreview && typeof mdJson.respPreview.text === 'string'
+            ? mdJson.respPreview.text.length
+            : 0;
+          const expectBody = !target.tunneled && target.status === 200;
+          record(
+            'mitm_get_request_detail',
+            Boolean(mdJson && mdJson.record && mdJson.record.id === recId && (!expectBody || previewLen > 0)),
+            mdJson ? `id=${recId} host=${mdJson.record.host} status=${mdJson.record.status} respPreviewLen=${previewLen}` : mDet.text
+          );
+        }
+      } else {
+        warn('mitm_status', 'MITM proxy listener not active during step 90 (tested separately when MITM is enabled)');
+      }
+    }
 
     record('stdout protocol purity', mcp.protocolError() === '', mcp.protocolError());
   } finally {

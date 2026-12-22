@@ -2966,4 +2966,24 @@ P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"
    - 新增 `MitmReplay.ets`（双树同步）：构造安全的重放请求（自动剥离 `Host`/`Content-Length`/`Connection` 等逐跳头），通过 `@kit.NetworkKit` 发起单次重放并返回状态码、耗时与 4 KiB 响应预览；已接入 `MihomoMitm.ets` 详情页「重放请求」按钮与内联结果卡片。
 4. **验证**：
    - `test/ohos_mihomo_mitm_workflow_test.cjs` 扩展至 **7/7**（新增 `chainKernel` 注入/清理、`MitmRewriteStore` 校验/编译/清单输出、`MitmReplay` 请求构造）。
-   - 完整 `tool/ci_native.ps1 -SdkRoot "D:\DevEco Studio\sdk"` 退出码 **0**（`CI_TOTAL 47.89s`：Go 2 模块、`mcp-build` 0.74s、Node **587/587**、0 条 ArkTS `Function may throw exceptions` 警告、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + `ohos_native_build_test.py` 7/7 × 3）。真机回归仍待设备连接后统一执行。
+   - 完整 `tool/ci_native.ps1 -SdkRoot "D:\DevEco Studio\sdk"` 退出码 **0**（`CI_TOTAL 47.89s`：Go 2 模块、`mcp-build` 0.74s、Node **587/587**、0 条 ArkTS `Function may throw exceptions` 警告、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + `ohos_native_build_test.py` 7/7 × 3）。
+
+## 里程碑 1–3 真机全量复测与 14 工具 MCP（含 8898 MITM 管理端）验收（2026-12-22）
+
+1. **测试设备与被测产物**：
+   - 设备：`5MT0226331013880`（API 26，`SGT-AL10`，亮屏唤醒 `AWAKE`）。
+   - 安装包：里程碑 1–3 完成后构建的纯 mihomo Debug HAP（`39,292,574 B`，sha256 `9A039418AC15007F2F98EA75ED15CD7644D2C5873F7F60535DD29E799D01A9F0`）。
+2. **测试脚本同步升级与竞态收口**：
+   - `mcp/tools/verify-device.mjs`、`mcp/tools/verify-kernel.mjs`、`mihomo/tools/device/90-mcp-device.ps1`：同步扩展为校验 **14 项 MCP 工具**（新增 `get_rules`、`get_configs` 实机断言，并在转发 `18898 -> 8898` 且 MITM 监听开启时实测 `mitm_status`、`mitm_list_requests`、`mitm_get_request_detail` 解密正文回读）。
+   - `mihomo/tools/device/70-startup-baseline.ps1`：采样期间自动将 `hilog -t app` 环形缓冲临时提至 `1M`（结束恢复 `512K`）、仅拉取 `-t app` 通道，并在 `recovery` 阶段 `aa start EntryAbility` 后增加 2s AMS 稳定间隔，消除默认 `512K` 环形缓冲回卷与 AMS 创建/销毁竞态。
+   - 设备脚本自测套件 `mihomo/tools/device/test_device_scripts.ps1`：**131/131 通过（`DEVICE_SELFTEST_OK checks=131`）**。
+3. **12 项真机验收结果（`failed=0`）**：
+   - 证据目录：`mihomo/build/device-evidence/20261222-184000-run-all/`、`20261222-184706-run-all/` 及补跑确认。
+   - 全部 12 个测试项在同哈希包（`9A039418AC15007F…`）上均验证通过：
+     - `preflight`、`tri-interface`、`start-stop`（20 轮启停）、`stage-timing`（总耗时最低 **36 ms**，常规 **48–77 ms**）、`tun-forwarding`、`background-recovery`、`hap-package`、`startup-baseline`（冷启动/热重启/恢复共 **9/9 全过**，最快冷启动 `abilityMs=134 ms`）、`auto-recovery`、`policy-persistence`、`mcp-device`（**13 pass / 0 fail**）、`mitm-device`（自动项 **18/18 通过 `MITM_DEVICE_OK`**，含 `kernel -> proxy hop (browser request)` 通过）。
+   - 人工项边界（系统设置安装信任 CA `D2/D3`、浏览器人工查看 `D5/D9`）按规范保持不变。
+4. **14 工具 MCP + 8898 端口 MITM 管理 API 真机全链路实测**：
+   - 证据目录：`mihomo/build/device-evidence/20261222-182626-mcp-14tools-mitm/`。
+   - 真机开启 `example.com` MITM 解密代理、发起真实 HTTPS 解密请求（HTTP 200），并同时转发 `9090` 与 `8898` 端口驱动 `mcp/dist/index.js`：
+     - **`RESULT PASS: 16 pass, 1 warn, 0 fail`（`MCP_14TOOLS_MITM_OK`）**。
+     - `tools/list` 14 项齐全；`get_rules`（`returned=2 total=2`）、`get_configs`（`mode=rule`）、`mitm_status`（`running=true records=22`）、`mitm_list_requests`（`returned=20 total=22`）、`mitm_get_request_detail`（`host=example.com status=200 respPreviewLen=577` 解密 HTML 正文回读 + Bearer 凭据脱敏）及 `stdout protocol purity` 全部通过。

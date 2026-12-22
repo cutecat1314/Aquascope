@@ -28,7 +28,7 @@ if ($code -ne 0) { exit $code }
 
 function Get-StartupMetricLine {
     param([string]$Hdc)
-    $lines = @((Invoke-Hdc -Hdc $Hdc -Arguments @('shell', 'hilog', '-x')).Lines |
+    $lines = @((Invoke-Hdc -Hdc $Hdc -Arguments @('shell', 'hilog', '-t', 'app', '-x')).Lines |
         Where-Object { $_ -match 'mihomo-p1 startup \{' })
     if ($lines.Count -eq 0) { return '' }
     return [string]$lines[$lines.Count - 1]
@@ -44,6 +44,7 @@ function ConvertFrom-StartupMetricLine {
 $rows = @()
 $secret = ''
 try {
+    Invoke-Hdc -Hdc $hdc -Arguments @('shell', 'hilog', '-t', 'app', '-G', '1M') | Out-Null
     Get-ForwardedPort -Hdc $hdc -LocalPort $LocalPort | Out-Null
     foreach ($kind in @('cold', 'warm', 'recovery')) {
         for ($sample = 1; $sample -le $Samples; $sample++) {
@@ -60,6 +61,7 @@ try {
             if ($kind -eq 'recovery') {
                 $ui = Invoke-Hdc -Hdc $hdc -Arguments @('shell', 'aa', 'start', '-b', $BundleName, '-a', 'EntryAbility')
                 if (($ui.Lines -join ' ') -notmatch 'start ability successfully') { throw ($ui.Lines -join ' ') }
+                Start-Sleep -Seconds 2
             }
             $started = Start-MihomoDebug -Hdc $hdc -BundleName $BundleName
             if (-not $started.Ready) { throw $started.Reason }
@@ -90,4 +92,7 @@ try {
 } catch {
     Write-ItemResult -Dir $EvidenceDir -Result (New-ItemResult -Item 'startup-baseline' -Status 'fail' -Reason $_.Exception.Message -Evidence @($EvidenceDir)) | Out-Null
     throw
-} finally { Remove-ForwardedPort -Hdc $hdc -LocalPort $LocalPort }
+} finally {
+    Invoke-Hdc -Hdc $hdc -Arguments @('shell', 'hilog', '-t', 'app', '-G', '512K') | Out-Null
+    Remove-ForwardedPort -Hdc $hdc -LocalPort $LocalPort
+}

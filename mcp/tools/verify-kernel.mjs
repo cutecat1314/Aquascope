@@ -206,7 +206,7 @@ async function main() {
     mcp.notify('notifications/initialized');
     const tools = await mcp.rpc('tools/list', {});
     const names = tools.tools.map((tool) => tool.name).sort();
-    record('tools/list', names.length === 8, names.join(','));
+    record('tools/list', names.length === 14, names.join(','));
 
     const ver = await callTool(mcp, 'get_version');
     const verJson = ver.isError ? null : JSON.parse(ver.text);
