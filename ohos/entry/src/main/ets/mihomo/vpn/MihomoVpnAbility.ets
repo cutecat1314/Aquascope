@@ -20,7 +20,17 @@ import { recordStartup } from '../core/StartupMetrics';
 import { KernelRecovery, RecoveryPorts } from '../core/KernelRecovery';
 import { allowListPath, MITM_PORT, proxyStatus, startProxyWithAllowList } from '../data/MitmApi';
 import { DeviceAllowListIo, writeAllowList } from '../data/MitmAllowFile';
-import { applyMitmRoutes, loadMitmPrefs, MitmInjection } from '../data/MitmRoutes';
+import {
+  applyMitmRoutes,
+  loadMitmPrefs,
+  MITM_BYPASS_UPSTREAM,
+  MitmInjection
+} from '../data/MitmRoutes';
+import {
+  CompiledUserRewrites,
+  compileUserRewrites,
+  loadUserRewrites
+} from '../data/MitmRewriteStore';
 import { clearRuntimeRecord, writeRuntimeRecord } from '../data/RuntimeRecord';
 import { DeviceReloadIo, kernelHomeDir } from '../data/ConfigFiles';
 import { DeviceModuleIo } from '../data/ModuleFiles';
@@ -41,7 +51,8 @@ import {
   buildAndWriteHookManifestAsync,
   loadEnabledModuleAdditions,
   loadScriptDeclarations,
-  mergeHookDeclarations
+  mergeHookDeclarations,
+  MitmDeclarativeAdditions
 } from '../data/MitmHooks';
 import { ScriptTaskHost, deviceTaskHostPort } from '../script/ScriptTaskHost';
 import { DeviceBundledEngineIo, installBundledEngine, loadPackagedEngine } from '../script/ScriptEngine';
@@ -68,6 +79,7 @@ interface MitmTargets {
   hosts: string[];
   port: number;
   rejectQuic: boolean;
+  chainKernel: boolean;
 }
 
 export default class MihomoVpnAbility extends VpnExtensionAbility {
@@ -229,7 +241,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
     // injected lines are stripped first, so a host, port or enable change takes
     // effect on this start instead of accumulating rules.
     const injection: MitmInjection = applyMitmRoutes(template, mitm.hosts.length > 0, mitm.hosts,
-      mitm.port, mitm.rejectQuic);
+      mitm.port, mitm.rejectQuic, mitm.chainKernel);
     if (injection.text !== template) {
       console.info(`mihomo-mitm routes applied=${injection.applied} reason=${injection.reason}`);
     }
@@ -373,7 +385,7 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
   private async ensureMitmProxy(context: common.Context): Promise<MitmTargets> {
     // The listener port is buildConfig's MITM_PORT, not the stored preference: a
     // rule that points anywhere else would route allow-listed hosts at nothing.
-    const none: MitmTargets = { hosts: [], port: MITM_PORT, rejectQuic: false };
+    const none: MitmTargets = { hosts: [], port: MITM_PORT, rejectQuic: false, chainKernel: false };
     try {
       const prefs = await loadMitmPrefs(context);
       if (!prefs.enabled || prefs.hosts.length === 0) { return none; }
@@ -391,13 +403,21 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
         } catch (err) {
           console.warn(`mihomo-mitm allow-list file not refreshed: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const running: MitmTargets = { hosts: hosts, port: MITM_PORT, rejectQuic: prefs.rejectQuic };
+        const running: MitmTargets = {
+          hosts: hosts,
+          port: MITM_PORT,
+          rejectQuic: prefs.rejectQuic,
+          chainKernel: prefs.chainKernel
+        };
         return running;
       }
       const legacy: LegacyReport = collectLegacySources(new DeviceLegacyRuleIo(), context.filesDir);
       // LegacyMitmAdditions, not the narrower MitmRuleAdditions: the legacy
       // rewrites are merged below, and only the wide type carries them.
       const legacyRules: LegacyMitmAdditions | null = legacy.ok ? legacy.mitm : null;
+      const userCompiled: CompiledUserRewrites = compileUserRewrites(loadUserRewrites(context.filesDir));
+      const userActive: boolean = userCompiled.rewrites.length > 0 ||
+        userCompiled.headerRewrites.length > 0 || userCompiled.bodyRewrites.length > 0;
       const legacyActive: boolean = legacyRules !== null &&
         (legacyRules.blocks.length > 0 || legacyRules.maps.length > 0 || legacyRules.rewrites.length > 0);
       const rewrites: string[] = additions.rewrites.slice();
@@ -406,20 +426,27 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
           rewrites.push(legacyRules.rewrites[i]);
         }
       }
+      for (let i = 0; i < userCompiled.rewrites.length; i++) {
+        rewrites.push(userCompiled.rewrites[i]);
+      }
+      const declarativeRules: MitmDeclarativeAdditions = {
+        headerRewrites: userCompiled.headerRewrites,
+        bodyRewrites: userCompiled.bodyRewrites
+      };
       // Master switch off: no snapshot is written and the proxy gets no scripts
       // directory, so neither hooks nor module rewrites can run.
       let hooksEnabled = false;
       let scriptCount = 0;
-      if (prefs.scriptsEnabled || legacyActive) {
+      if (prefs.scriptsEnabled || legacyActive || userActive) {
         const declarations = await loadScriptDeclarations(context);
         const combined = mergeHookDeclarations(declarations, additions.declarations);
         const snapshot = await buildAndWriteHookManifestAsync(
-          context, combined, rewrites, additions.scriptArguments, legacyRules);
+          context, combined, rewrites, additions.scriptArguments, legacyRules, declarativeRules);
         if (!snapshot.ok) {
           console.warn(`mihomo-mitm hook snapshot skipped: ${snapshot.error}`);
         }
         scriptCount = snapshot.scripts;
-        hooksEnabled = snapshot.ok && (snapshot.scripts > 0 || rewrites.length > 0 || legacyActive);
+        hooksEnabled = snapshot.ok && (snapshot.scripts > 0 || rewrites.length > 0 || legacyActive || userActive);
       } else {
         console.info('mihomo-mitm hooks skipped: script switch off');
       }
@@ -429,13 +456,23 @@ export default class MihomoVpnAbility extends VpnExtensionAbility {
       } catch (_) {
         adminSecret = '';
       }
-      const result = startProxyWithAllowList(this.context.filesDir, hosts, hooksEnabled, prefs.upstream, adminSecret);
+      const effectiveUpstream: string = prefs.upstream.length > 0
+        ? prefs.upstream
+        : (prefs.chainKernel ? MITM_BYPASS_UPSTREAM : '');
+      const result = startProxyWithAllowList(
+        this.context.filesDir, hosts, hooksEnabled, effectiveUpstream, adminSecret);
       console.info(`mihomo-mitm hooks scripts=${scriptCount} rewrites=${rewrites.length} ` +
+        `headers=${userCompiled.headerRewrites.length} bodies=${userCompiled.bodyRewrites.length} ` +
         `blocks=${legacyRules === null ? 0 : legacyRules.blocks.length} ` +
         `maps=${legacyRules === null ? 0 : legacyRules.maps.length} enabled=${hooksEnabled}`);
       console.info(`mihomo-mitm proxy start ok=${result.ok} error=${result.error}`);
       if (!result.ok) { return none; }
-      const started: MitmTargets = { hosts: hosts, port: MITM_PORT, rejectQuic: prefs.rejectQuic };
+      const started: MitmTargets = {
+        hosts: hosts,
+        port: MITM_PORT,
+        rejectQuic: prefs.rejectQuic,
+        chainKernel: prefs.chainKernel
+      };
       return started;
     } catch (err) {
       console.warn(`mihomo-mitm proxy start failed: ${describe(err as Object)}`);

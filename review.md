@@ -2954,3 +2954,16 @@ P5 验收第 1、2 条要求"AI 客户端经 `hdc fport` 调用设备内核"和"
 4. **验证与边界**：
    - 完整 `tool/ci_native.ps1 -SdkRoot "$env:DEVECO_SDK_HOME"` 退出码 **0**（`CI_TOTAL 52.36s`，含 `mcp-build` 0.98s、Go 2 模块、Node 584/584、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + 0 条 `Function may throw exceptions` 警告）。
    - 设备状态：`hdc list targets` 返回 `[Empty]`（设备当前未连接）；因此本次推进与 `2c24097` 尚未在真机重跑 `run-all.ps1` / `90-mcp-device.ps1`，`v1.1.0` 版本号升级与 `dist/unsigned` 发布待确认是否先连真机复测再发版。
+
+## 里程碑 3 完成：MITM 经内核代理出站、可视化改写编辑器与单请求 Replay（2026-12-22）
+
+1. **MITM 解密流量经内核代理节点一键打通**：
+   - `MitmRoutes.ets` + `MihomoVpnAbility.ets` + `MihomoMitm.ets`（双树同步）：新增 `mitm.chainKernel` 持久化配置与 UI「经内核代理：开/关」按钮。开启后自动注入专用回环入口 `listeners: [{name: mitm-out, type: http, port: 7892, listen: 127.0.0.1}]`，并将 MITM 路由规则包裹为 `AND,((NOT,((IN-NAME,mitm-out))),(DOMAIN-SUFFIX,...)),MITM`，使解密后出站经 `http://127.0.0.1:7892` 走内核当前所选代理节点且自动规避死循环；`stripMitmRoutes` 保持幂等清理。
+2. **可视化声明式改写规则编辑器（500ms 热生效）**：
+   - 新增 `MitmRewriteStore.ets`（双树同步）：持久化用户规则至 `<filesDir>/mihomo/mitm/user-rewrites.json`，支持 `拒绝响应`（`reject`/`reject-200`/`reject-dict`/`reject-array`/`reject-img`）、`改 Header`（`set`/`add`/`del`）、`改 Body`（正则替换）与 `URL 重定向`（`302`/`307`），并编译输出 `rewrites` / `headerRewrites` / `bodyRewrites`。
+   - `MitmHooks.ets`（双树同步）：在不破坏 `MitmRuleAdditions` 与空清单兼容性的前提下，新增可选 `MitmDeclarativeAdditions` 写入 `manifest.json`；`MihomoMitm.ets` 新增「改写规则」面板，增删改启停后即时重写 `manifest.json` 触发 Go 代理 500ms 原子热重载。
+3. **单请求 Replay 重放**：
+   - 新增 `MitmReplay.ets`（双树同步）：构造安全的重放请求（自动剥离 `Host`/`Content-Length`/`Connection` 等逐跳头），通过 `@kit.NetworkKit` 发起单次重放并返回状态码、耗时与 4 KiB 响应预览；已接入 `MihomoMitm.ets` 详情页「重放请求」按钮与内联结果卡片。
+4. **验证**：
+   - `test/ohos_mihomo_mitm_workflow_test.cjs` 扩展至 **7/7**（新增 `chainKernel` 注入/清理、`MitmRewriteStore` 校验/编译/清单输出、`MitmReplay` 请求构造）。
+   - 完整 `tool/ci_native.ps1 -SdkRoot "D:\DevEco Studio\sdk"` 退出码 **0**（`CI_TOTAL 47.89s`：Go 2 模块、`mcp-build` 0.74s、Node **587/587**、0 条 ArkTS `Function may throw exceptions` 警告、API 20/Debug/Release 三包 `MIHOMO_HAP_OK` + `ohos_native_build_test.py` 7/7 × 3）。真机回归仍待设备连接后统一执行。

@@ -53,12 +53,26 @@ import { restoreMitmRoutes } from '../data/MitmRestore';
 import {
   formatHosts,
   loadMitmPrefs,
+  MITM_BYPASS_UPSTREAM,
   parseHosts,
+  saveChainKernel,
   saveMitmPrefs,
   saveRejectQuic,
   saveUpstreamSetting,
   validateUpstreamSetting
 } from '../data/MitmRoutes';
+import {
+  CompiledUserRewrites,
+  compileUserRewrites,
+  describeUserRewrite,
+  loadUserRewrites,
+  saveUserRewrites,
+  UserRewriteKind,
+  UserRewritePhase,
+  UserRewriteRule,
+  validateUserRewrite
+} from '../data/MitmRewriteStore';
+import { MitmReplayResult, replayMitmRecord } from '../data/MitmReplay';
 import { exportCaToPicker } from '../data/MitmCertExport';
 import {
   CA_EXPORT_FILE_NAME,
@@ -100,7 +114,8 @@ import {
   buildAndWriteHookManifestAsync,
   loadEnabledModuleAdditions,
   loadScriptDeclarations,
-  mergeHookDeclarations
+  mergeHookDeclarations,
+  MitmDeclarativeAdditions
 } from '../data/MitmHooks';
 import { collectLegacySources, DeviceLegacyRuleIo, LegacyMitmAdditions, LegacyReport } from '../data/LegacyRules';
 import {
@@ -161,6 +176,18 @@ struct MihomoMitm {
   @State upstreamText: string = '';
   @State upstreamNote: string = UPSTREAM_NOTE_DIRECT;
   @State rejectQuic: boolean = false;
+  @State chainKernel: boolean = false;
+  @State rulesOpen: boolean = false;
+  @State userRules: UserRewriteRule[] = [];
+  @State ruleKind: UserRewriteKind = 'reject';
+  @State rulePhase: UserRewritePhase = 'response';
+  @State rulePattern: string = '';
+  @State ruleAction: string = 'reject-200';
+  @State ruleTarget: string = '';
+  @State ruleValue: string = '';
+  @State ruleNotice: string = '';
+  @State replaying: boolean = false;
+  @State replayResult: MitmReplayResult | null = null;
   /** Standing notice while the VPN extension holds the listener (K22). */
   @State ownershipNote: string = '';
   /** A tunnel session owns the proxy: its CA lives in the extension process. */
@@ -211,8 +238,14 @@ struct MihomoMitm {
     this.proxyEnabled = prefs.enabled;
     this.scriptsEnabled = prefs.scriptsEnabled;
     this.upstreamText = prefs.upstream;
-    this.upstreamNote = prefs.upstream.length > 0 ? upstreamSavedNote(prefs.upstream) : UPSTREAM_NOTE_DIRECT;
+    this.chainKernel = prefs.chainKernel;
+    this.upstreamNote = prefs.upstream.length > 0
+      ? upstreamSavedNote(prefs.upstream)
+      : (prefs.chainKernel
+          ? `已开启「经内核代理」：解密流量将经专用回环入口 ${MITM_BYPASS_UPSTREAM} 走内核选中节点出站（免死循环）。`
+          : UPSTREAM_NOTE_DIRECT);
     this.rejectQuic = prefs.rejectQuic;
+    this.userRules = loadUserRewrites(ctx.filesDir);
     this.tunnelRunning = await this.kernelReachable();
     await this.reconcile(this.tunnelRunning);
     await this.refreshCertificateState();
@@ -455,6 +488,147 @@ struct MihomoMitm {
     this.exportNotice = `已将 ${target} 从 MITM 名单移除`;
   }
 
+  private async toggleChainKernel(): Promise<void> {
+    const ctx = this.context;
+    if (ctx === null) {
+      return;
+    }
+    const next: boolean = !this.chainKernel;
+    try {
+      await saveChainKernel(ctx, next);
+      this.chainKernel = next;
+      this.upstreamNote = next
+        ? `已开启「经内核代理」：下次启动 VPN 后，解密流量将经 ${MITM_BYPASS_UPSTREAM} 走内核选中节点出站（自动规避循环）。`
+        : (this.upstreamText.trim().length > 0 ? upstreamSavedNote(this.upstreamText.trim()) : UPSTREAM_NOTE_DIRECT);
+    } catch (err) {
+      this.upstreamNote = `经内核代理设置保存失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private async syncUserRewriteManifest(ctx: common.Context): Promise<void> {
+    try {
+      const additions = loadEnabledModuleAdditions(ctx);
+      const legacy: LegacyReport = collectLegacySources(new DeviceLegacyRuleIo(), ctx.filesDir);
+      const legacyRules: LegacyMitmAdditions | null = legacy.ok ? legacy.mitm : null;
+      const compiled: CompiledUserRewrites = compileUserRewrites(this.userRules);
+      const rewrites: string[] = additions.rewrites.slice();
+      if (legacyRules !== null) {
+        for (let i = 0; i < legacyRules.rewrites.length; i++) {
+          rewrites.push(legacyRules.rewrites[i]);
+        }
+      }
+      for (let i = 0; i < compiled.rewrites.length; i++) {
+        rewrites.push(compiled.rewrites[i]);
+      }
+      const declarativeRules: MitmDeclarativeAdditions = {
+        headerRewrites: compiled.headerRewrites,
+        bodyRewrites: compiled.bodyRewrites
+      };
+      const declarations = await loadScriptDeclarations(ctx);
+      const combined = mergeHookDeclarations(declarations, additions.declarations);
+      const snapshot = await buildAndWriteHookManifestAsync(
+        ctx, combined, rewrites, additions.scriptArguments, legacyRules, declarativeRules);
+      this.ruleNotice = snapshot.ok
+        ? `已保存并写入 manifest.json（运行中的代理 500ms 内热生效，共 ${this.userRules.length} 条规则）`
+        : `规则已保存，但快照写入提示：${snapshot.error}`;
+    } catch (err) {
+      this.ruleNotice = `热重载写入失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private async addUserRule(): Promise<void> {
+    const ctx = this.context;
+    if (ctx === null) {
+      return;
+    }
+    const draft: UserRewriteRule = {
+      id: `r_${Date.now()}_${this.userRules.length}`,
+      enabled: true,
+      kind: this.ruleKind,
+      pattern: this.rulePattern.trim(),
+      phase: this.rulePhase,
+      action: this.ruleAction.trim(),
+      target: this.ruleTarget.trim(),
+      value: this.ruleValue
+    };
+    const problem: string = validateUserRewrite(draft);
+    if (problem.length > 0) {
+      this.ruleNotice = problem;
+      return;
+    }
+    const next: UserRewriteRule[] = this.userRules.slice();
+    next.unshift(draft);
+    if (!saveUserRewrites(ctx.filesDir, next)) {
+      this.ruleNotice = '保存规则文件失败';
+      return;
+    }
+    this.userRules = next;
+    this.rulePattern = '';
+    this.ruleTarget = '';
+    this.ruleValue = '';
+    await this.syncUserRewriteManifest(ctx);
+  }
+
+  private async toggleUserRule(id: string): Promise<void> {
+    const ctx = this.context;
+    if (ctx === null) {
+      return;
+    }
+    const next: UserRewriteRule[] = [];
+    for (let i = 0; i < this.userRules.length; i++) {
+      const item: UserRewriteRule = this.userRules[i];
+      if (item.id === id) {
+        const updated: UserRewriteRule = {
+          id: item.id,
+          enabled: !item.enabled,
+          kind: item.kind,
+          pattern: item.pattern,
+          phase: item.phase,
+          action: item.action,
+          target: item.target,
+          value: item.value
+        };
+        next.push(updated);
+      } else {
+        next.push(item);
+      }
+    }
+    if (!saveUserRewrites(ctx.filesDir, next)) {
+      this.ruleNotice = '更新规则状态失败';
+      return;
+    }
+    this.userRules = next;
+    await this.syncUserRewriteManifest(ctx);
+  }
+
+  private async removeUserRule(id: string): Promise<void> {
+    const ctx = this.context;
+    if (ctx === null) {
+      return;
+    }
+    const next: UserRewriteRule[] = this.userRules.filter((item: UserRewriteRule) => item.id !== id);
+    if (!saveUserRewrites(ctx.filesDir, next)) {
+      this.ruleNotice = '删除规则失败';
+      return;
+    }
+    this.userRules = next;
+    await this.syncUserRewriteManifest(ctx);
+  }
+
+  private async replaySelected(): Promise<void> {
+    const record = this.selected;
+    if (record === null || this.replaying) {
+      return;
+    }
+    this.replaying = true;
+    this.replayResult = null;
+    try {
+      this.replayResult = await replayMitmRecord(record, this.reqPreview.text);
+    } finally {
+      this.replaying = false;
+    }
+  }
+
   private async saveUpstream(): Promise<boolean> {
     const ctx = this.context;
     if (ctx === null) {
@@ -605,7 +779,10 @@ struct MihomoMitm {
         hooksEnabled = snapshot.ok && (snapshot.scripts > 0 || rewrites.length > 0 || legacyActive);
       }
       const prefsNow = await loadMitmPrefs(ctx);
-      const result = startProxyWithAllowList(ctx.filesDir, merged, hooksEnabled, prefsNow.upstream);
+      const effectiveUpstream: string = prefsNow.upstream.length > 0
+        ? prefsNow.upstream
+        : (prefsNow.chainKernel ? MITM_BYPASS_UPSTREAM : '');
+      const result = startProxyWithAllowList(ctx.filesDir, merged, hooksEnabled, effectiveUpstream);
       if (!result.ok) {
         this.proxyEnabled = false;
         this.statusLine = `启动失败：${result.error}`;
@@ -634,6 +811,7 @@ struct MihomoMitm {
     this.selected = record;
     this.reqPreview = recordBodyPreview(record, 'request');
     this.respPreview = recordBodyPreview(record, 'response');
+    this.replayResult = null;
   }
 
   private async exportCa(): Promise<void> {
@@ -788,7 +966,18 @@ struct MihomoMitm {
           this.refresh();
         })
         this.chip('导出选中', false, () => { this.exportSelected(); })
-        this.chip(this.wizardOpen ? '返回抓包' : '证书向导', false, () => { this.openWizard(!this.wizardOpen); })
+        this.chip(this.rulesOpen ? '返回抓包' : `改写规则(${this.userRules.length})`, this.rulesOpen, () => {
+          this.rulesOpen = !this.rulesOpen;
+          if (this.rulesOpen) {
+            this.wizardOpen = false;
+          }
+        })
+        this.chip(this.wizardOpen ? '返回抓包' : '证书向导', false, () => {
+          if (!this.wizardOpen) {
+            this.rulesOpen = false;
+          }
+          this.openWizard(!this.wizardOpen);
+        })
       }.width('100%')
 
       if (this.exportNotice.length > 0) {
@@ -800,6 +989,8 @@ struct MihomoMitm {
 
       if (this.wizardOpen) {
         this.certificateWizard()
+      } else if (this.rulesOpen) {
+        this.rewriteRulesEditor()
       } else {
         TextArea({ text: this.hostsText, placeholder: '要解密的域名，逗号或换行分隔，如 api.example.com, *.example.org' })
           .fontSize(NativeUiTheme.CAPTION)
@@ -881,6 +1072,16 @@ struct MihomoMitm {
             .fontColor(this.rejectQuic ? Color.White : $r('app.color.native_text'))
             .onClick(() => { void this.toggleRejectQuic(); })
         }.width('100%')
+        Row({ space: 6 }) {
+          Button(this.chainKernel ? '经内核代理：开' : '经内核代理：关')
+            .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor(this.chainKernel ? this.accent : $r('app.color.native_surface'))
+            .fontColor(this.chainKernel ? Color.White : $r('app.color.native_text'))
+            .onClick(() => { void this.toggleChainKernel(); })
+          Text('开启后解密流量经 mitm-out(7892) 走内核代理节点，自动规避循环')
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).layoutWeight(1)
+        }.width('100%').alignItems(VerticalAlign.Center)
 
         if (this.visibleRecords().length === 0) {
           Text(this.records.length === 0
@@ -952,6 +1153,12 @@ struct MihomoMitm {
                     this.exportNotice = ok ? '已复制 HAR 1.2 JSON' : '复制 HAR 失败';
                   });
                 })
+              if (!this.selected.tunneled) {
+                Button(this.replaying ? '重放中…' : '重放请求').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
+                  .backgroundColor(this.accent).fontColor(Color.White)
+                  .enabled(!this.replaying)
+                  .onClick(() => { void this.replaySelected(); })
+              }
               if (this.selected.stage === 'client-tls') {
                 Button('移除此域名').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
                   .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_error'))
@@ -961,6 +1168,26 @@ struct MihomoMitm {
                   })
               }
             }.width('100%')
+            if (this.replayResult !== null) {
+              Column({ space: 4 }) {
+                Text(this.replayResult.ok
+                  ? `重放响应：HTTP ${this.replayResult.status} · ${this.replayResult.durationMs}ms`
+                  : `重放失败（${this.replayResult.durationMs}ms）：${this.replayResult.error}`)
+                  .fontSize(NativeUiTheme.MICRO)
+                  .fontColor(this.replayResult.ok ? $r('app.color.native_success') : $r('app.color.native_error'))
+                  .width('100%')
+                if (this.replayResult.preview.length > 0) {
+                  Text(this.replayResult.preview)
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                    .fontFamily('monospace').maxLines(6).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(10)
+              .backgroundColor($r('app.color.native_background'))
+            }
             if (this.detailSegments(this.selected).length > 0) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(this.detailSegments(this.selected), (segment: TimingSegment) => {
@@ -1094,6 +1321,153 @@ struct MihomoMitm {
 
         Text(PINNING_NOTE).fontSize(NativeUiTheme.MICRO)
           .fontColor($r('app.color.native_warning')).width('100%')
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  /** Declarative rewrite rules editor: reject shortcuts, header/body rewrites, URL redirects. */
+  @Builder
+  rewriteRulesEditor() {
+    Column({ space: 10 }) {
+      Column({ space: 8 }) {
+        Text('新增声明式改写规则（保存后 500ms 热生效，免重启 VPN）')
+          .fontSize(NativeUiTheme.CAPTION).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.native_text')).width('100%')
+        Row({ space: 6 }) {
+          ForEach(['reject', 'header', 'body', 'redirect'], (kind: string) => {
+            Button(kind === 'reject' ? '拒绝响应' : kind === 'header' ? '改 Header' : kind === 'body' ? '改 Body' : 'URL 重定向')
+              .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+              .padding({ left: 10, right: 10 })
+              .backgroundColor(this.ruleKind === kind ? this.accent : $r('app.color.native_background'))
+              .fontColor(this.ruleKind === kind ? Color.White : $r('app.color.native_text'))
+              .onClick(() => {
+                this.ruleKind = kind as UserRewriteKind;
+                if (kind === 'reject') {
+                  this.ruleAction = 'reject-200';
+                } else if (kind === 'header') {
+                  this.ruleAction = 'set';
+                } else if (kind === 'redirect') {
+                  this.ruleAction = '302';
+                } else {
+                  this.ruleAction = 'replace';
+                }
+              })
+          }, (kind: string) => kind)
+        }.width('100%')
+
+        TextInput({ text: this.rulePattern, placeholder: 'URL 匹配正则，如 ^https://api\\.example\\.com/v1/ads' })
+          .fontSize(NativeUiTheme.CAPTION).height(38).borderRadius(10)
+          .backgroundColor($r('app.color.native_background'))
+          .onChange((v: string) => { this.rulePattern = v; })
+
+        if (this.ruleKind === 'reject') {
+          Row({ space: 6 }) {
+            ForEach(['reject-200', 'reject-dict', 'reject-array', 'reject-img', 'reject'], (act: string) => {
+              Button(act)
+                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13)
+                .padding({ left: 8, right: 8 })
+                .backgroundColor(this.ruleAction === act ? this.accent : $r('app.color.native_background'))
+                .fontColor(this.ruleAction === act ? Color.White : $r('app.color.native_text'))
+                .onClick(() => { this.ruleAction = act; })
+            }, (act: string) => act)
+          }.width('100%')
+        } else if (this.ruleKind === 'redirect') {
+          TextInput({ text: this.ruleTarget, placeholder: '目标 URL，如 https://mock.example.com/$1' })
+            .fontSize(NativeUiTheme.CAPTION).height(38).borderRadius(10)
+            .backgroundColor($r('app.color.native_background'))
+            .onChange((v: string) => { this.ruleTarget = v; })
+        } else if (this.ruleKind === 'header') {
+          Row({ space: 6 }) {
+            ForEach(['request', 'response'], (ph: string) => {
+              Button(ph === 'request' ? '请求头' : '响应头')
+                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
+                .backgroundColor(this.rulePhase === ph ? this.accent : $r('app.color.native_background'))
+                .fontColor(this.rulePhase === ph ? Color.White : $r('app.color.native_text'))
+                .onClick(() => { this.rulePhase = ph as UserRewritePhase; })
+            }, (ph: string) => ph)
+            ForEach(['set', 'add', 'del'], (act: string) => {
+              Button(act)
+                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
+                .backgroundColor(this.ruleAction === act ? this.accent : $r('app.color.native_background'))
+                .fontColor(this.ruleAction === act ? Color.White : $r('app.color.native_text'))
+                .onClick(() => { this.ruleAction = act; })
+            }, (act: string) => act)
+          }.width('100%')
+          TextInput({ text: this.ruleTarget, placeholder: 'Header 名称，如 X-Debug-Tag' })
+            .fontSize(NativeUiTheme.CAPTION).height(38).borderRadius(10)
+            .backgroundColor($r('app.color.native_background'))
+            .onChange((v: string) => { this.ruleTarget = v; })
+          if (this.ruleAction !== 'del') {
+            TextInput({ text: this.ruleValue, placeholder: 'Header 值' })
+              .fontSize(NativeUiTheme.CAPTION).height(38).borderRadius(10)
+              .backgroundColor($r('app.color.native_background'))
+              .onChange((v: string) => { this.ruleValue = v; })
+          }
+        } else {
+          Row({ space: 6 }) {
+            ForEach(['request', 'response'], (ph: string) => {
+              Button(ph === 'request' ? '请求体' : '响应体')
+                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
+                .backgroundColor(this.rulePhase === ph ? this.accent : $r('app.color.native_background'))
+                .fontColor(this.rulePhase === ph ? Color.White : $r('app.color.native_text'))
+                .onClick(() => { this.rulePhase = ph as UserRewritePhase; })
+            }, (ph: string) => ph)
+          }.width('100%')
+          TextInput({ text: this.ruleTarget, placeholder: '匹配正则，如 "vip":false' })
+            .fontSize(NativeUiTheme.CAPTION).height(38).borderRadius(10)
+            .backgroundColor($r('app.color.native_background'))
+            .onChange((v: string) => { this.ruleTarget = v; })
+          TextInput({ text: this.ruleValue, placeholder: '替换为，如 "vip":true' })
+            .fontSize(NativeUiTheme.CAPTION).height(38).borderRadius(10)
+            .backgroundColor($r('app.color.native_background'))
+            .onChange((v: string) => { this.ruleValue = v; })
+        }
+
+        Row({ space: 8 }) {
+          Blank()
+          this.chip('添加规则', true, () => { void this.addUserRule(); })
+        }.width('100%')
+        if (this.ruleNotice.length > 0) {
+          Text(this.ruleNotice).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+        }
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(16)
+      .backgroundColor($r('app.color.native_surface'))
+      .border({ width: 1, color: $r('app.color.native_border') })
+
+      if (this.userRules.length === 0) {
+        Text('暂无自定义改写规则。添加后会自动合并写入 manifest.json 并实时热生效。')
+          .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+      } else {
+        Column({ space: 8 }) {
+          ForEach(this.userRules, (rule: UserRewriteRule) => {
+            Row({ space: 8 }) {
+              Text(describeUserRewrite(rule))
+                .fontSize(NativeUiTheme.MICRO)
+                .fontColor(rule.enabled ? $r('app.color.native_text') : $r('app.color.native_muted'))
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              Button(rule.enabled ? '启用中' : '已停用')
+                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
+                .backgroundColor(rule.enabled ? this.accent : $r('app.color.native_background'))
+                .fontColor(rule.enabled ? Color.White : $r('app.color.native_text'))
+                .onClick(() => { void this.toggleUserRule(rule.id); })
+              Button('删除')
+                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
+                .backgroundColor($r('app.color.native_background'))
+                .fontColor($r('app.color.native_error'))
+                .onClick(() => { void this.removeUserRule(rule.id); })
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.native_surface'))
+            .border({ width: 1, color: $r('app.color.native_border') })
+          }, (rule: UserRewriteRule) => rule.id)
+        }.width('100%')
+      }
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')

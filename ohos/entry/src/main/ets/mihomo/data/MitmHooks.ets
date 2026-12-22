@@ -35,6 +35,7 @@ import {
   validateArgumentMap
 } from './ModuleArguments';
 import { ScriptRule } from '../script/ScriptDecl';
+import { ManifestBodyRewrite, ManifestHeaderRewrite } from './MitmRewriteStore';
 
 export const SCRIPT_PREF_STORE: string = 'mihomo.scripts';
 const KEY_DECLARATIONS: string = 'script.declarations';
@@ -82,6 +83,24 @@ export interface MitmRuleAdditions {
   maps: MitmMapEntry[];
 }
 
+/** User-defined declarative header/body rewrites compiled from MitmRewriteStore. */
+export interface MitmDeclarativeAdditions {
+  headerRewrites: ManifestHeaderRewrite[];
+  bodyRewrites: ManifestBodyRewrite[];
+}
+
+interface HookManifestBase {
+  scripts: HookEntry[];
+  rewrites: string[];
+  blocks: string[];
+  maps: MitmMapEntry[];
+}
+
+interface HookManifestWithDeclarative extends HookManifestBase {
+  headerRewrites: ManifestHeaderRewrite[];
+  bodyRewrites: ManifestBodyRewrite[];
+}
+
 /** Pure builder: declaration text + injected reader -> manifest JSON. */
 export function buildHookManifest(
   declarations: string,
@@ -89,7 +108,8 @@ export function buildHookManifest(
   io: ScriptIo,
   rewrites: string[],
   scriptArguments?: Record<string, Record<string, string>>,
-  rules?: MitmRuleAdditions | null
+  rules?: MitmRuleAdditions | null,
+  declarative?: MitmDeclarativeAdditions | null
 ): HookSnapshot {
   const parsed = parseScriptConfig(declarations);
   if (!parsed.ok) {
@@ -140,7 +160,30 @@ export function buildHookManifest(
   }
   const blocks: string[] = rules === undefined || rules === null ? [] : rules.blocks;
   const maps: MitmMapEntry[] = rules === undefined || rules === null ? [] : rules.maps;
-  const json = JSON.stringify({ scripts: entries, rewrites: rewrites, blocks: blocks, maps: maps });
+  const headerRewrites: ManifestHeaderRewrite[] =
+    declarative === undefined || declarative === null ? [] : declarative.headerRewrites;
+  const bodyRewrites: ManifestBodyRewrite[] =
+    declarative === undefined || declarative === null ? [] : declarative.bodyRewrites;
+  let json: string;
+  if (headerRewrites.length > 0 || bodyRewrites.length > 0) {
+    const doc: HookManifestWithDeclarative = {
+      scripts: entries,
+      rewrites: rewrites,
+      blocks: blocks,
+      maps: maps,
+      headerRewrites: headerRewrites,
+      bodyRewrites: bodyRewrites
+    };
+    json = JSON.stringify(doc);
+  } else {
+    const doc: HookManifestBase = {
+      scripts: entries,
+      rewrites: rewrites,
+      blocks: blocks,
+      maps: maps
+    };
+    json = JSON.stringify(doc);
+  }
   return { ok: errors.length === 0, json: json, scripts: entries.length, error: errors.join('; ') };
 }
 
@@ -172,10 +215,11 @@ export function buildAndWriteHookManifest(
   declarations: string,
   rewrites: string[],
   scriptArguments?: Record<string, Record<string, string>>,
-  rules?: MitmRuleAdditions | null
+  rules?: MitmRuleAdditions | null,
+  declarative?: MitmDeclarativeAdditions | null
 ): HookSnapshot {
   const snapshot = buildHookManifest(declarations, context.filesDir, new DeviceScriptIo(), rewrites,
-    scriptArguments, rules);
+    scriptArguments, rules, declarative);
   if (snapshot.ok) {
     writeHookManifest(context.filesDir, snapshot.json);
   }
@@ -191,7 +235,8 @@ export async function buildAndWriteHookManifestAsync(
   declarations: string,
   rewrites: string[],
   scriptArguments?: Record<string, Record<string, string>>,
-  rules?: MitmRuleAdditions | null
+  rules?: MitmRuleAdditions | null,
+  declarative?: MitmDeclarativeAdditions | null
 ): Promise<HookSnapshot> {
   const parsed = parseScriptConfig(declarations);
   if (!parsed.ok) {
@@ -205,7 +250,8 @@ export async function buildAndWriteHookManifestAsync(
     }
   }
   await prefetchRemoteScripts(io, context.filesDir, remotePaths, new DeviceScriptFetcher());
-  const snapshot = buildHookManifest(declarations, context.filesDir, io, rewrites, scriptArguments, rules);
+  const snapshot = buildHookManifest(declarations, context.filesDir, io, rewrites,
+    scriptArguments, rules, declarative);
   if (snapshot.ok) {
     writeHookManifest(context.filesDir, snapshot.json);
   }

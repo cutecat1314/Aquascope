@@ -20,6 +20,11 @@ const KEY_PORT: string = 'mitm.port';
 const KEY_SCRIPTS: string = 'mitm.scriptsEnabled';
 const KEY_UPSTREAM: string = 'mitm.upstream';
 const KEY_REJECT_QUIC: string = 'mitm.rejectQuic';
+const KEY_CHAIN_KERNEL: string = 'mitm.chainKernel';
+
+export const MITM_BYPASS_LISTENER_NAME: string = 'mitm-out';
+export const MITM_BYPASS_LISTENER_PORT: number = 7892;
+export const MITM_BYPASS_UPSTREAM: string = `http://127.0.0.1:${MITM_BYPASS_LISTENER_PORT}`;
 
 export interface MitmPrefs {
   enabled: boolean;
@@ -35,6 +40,12 @@ export interface MitmPrefs {
   upstream: string;
   /** When true, injects UDP/443 REJECT rules for allow-listed hosts so QUIC falls back to TCP HTTPS. */
   rejectQuic: boolean;
+  /**
+   * When true, injects a dedicated loopback bypass listener (`mitm-out` on 7892)
+   * and guards MITM rules with `NOT,((IN-NAME,mitm-out))`, routing decrypted
+   * traffic through the kernel's normal proxy nodes without looping.
+   */
+  chainKernel: boolean;
 }
 
 export interface MitmInjection {
@@ -76,6 +87,7 @@ export async function loadMitmPrefs(context: common.Context): Promise<MitmPrefs>
     const scriptsText: string = await store.get(KEY_SCRIPTS, 'true') as string;
     const upstreamText: string = await store.get(KEY_UPSTREAM, '') as string;
     const rejectQuic: boolean = (await store.get(KEY_REJECT_QUIC, 'false')) === 'true';
+    const chainKernel: boolean = (await store.get(KEY_CHAIN_KERNEL, 'false')) === 'true';
     const port: number = Number(portText);
     const prefs: MitmPrefs = {
       enabled: enabled,
@@ -83,7 +95,8 @@ export async function loadMitmPrefs(context: common.Context): Promise<MitmPrefs>
       port: port > 0 ? port : 8899,
       scriptsEnabled: parseScriptSwitch(scriptsText),
       upstream: typeof upstreamText === 'string' ? upstreamText.trim() : '',
-      rejectQuic: rejectQuic
+      rejectQuic: rejectQuic,
+      chainKernel: chainKernel
     };
     return prefs;
   } catch (err) {
@@ -172,6 +185,16 @@ export async function saveRejectQuic(context: common.Context, rejectQuic: boolea
   }
 }
 
+export async function saveChainKernel(context: common.Context, chainKernel: boolean): Promise<void> {
+  try {
+    const store = await preferences.getPreferences(context, MITM_PREF_STORE);
+    await store.put(KEY_CHAIN_KERNEL, chainKernel ? 'true' : 'false');
+    await store.flush();
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
 function ruleFor(host: string): string {
   if (host.startsWith('*.')) return 'DOMAIN-SUFFIX';
   if (host.indexOf('*') >= 0) return 'DOMAIN-WILDCARD';
@@ -199,6 +222,11 @@ export function quicRejectRuleLineFor(host: string): string {
   return `AND,((NETWORK,UDP),(DST-PORT,443),(${ruleFor(host)},${valueFor(host)})),REJECT`;
 }
 
+/** Routes allow-listed host to MITM unless arriving from the kernel bypass listener (`mitm-out`). */
+export function mitmChainedRuleLineFor(host: string): string {
+  return `AND,((NOT,((IN-NAME,${MITM_BYPASS_LISTENER_NAME}))),(${ruleFor(host)},${valueFor(host)})),MITM`;
+}
+
 /**
  * The line shapes `injectMitmRoutes` writes. Removal only ever touches these
  * exact shapes, so a configuration that defines its own `MITM` proxy in block
@@ -207,8 +235,12 @@ export function quicRejectRuleLineFor(host: string): string {
 const MITM_PROXY_LINE: RegExp =
   /^\s*-\s*\{\s*name:\s*MITM\s*,\s*type:\s*http\s*,\s*server:\s*127\.0\.0\.1\s*,\s*port:\s*\d+\s*\}\s*$/;
 const MITM_RULE_LINE: RegExp = /^\s*-\s*(DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+,MITM\s*$/;
+const MITM_CHAINED_RULE_LINE: RegExp =
+  /^\s*-\s*AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\((DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+\)\),MITM\s*$/;
 const MITM_QUIC_RULE_LINE: RegExp =
   /^\s*-\s*AND,\(\(NETWORK,UDP\),\(DST-PORT,443\),\((DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+\)\),REJECT\s*$/;
+const MITM_BYPASS_LISTENER_LINE: RegExp =
+  /^\s*-\s*\{\s*name:\s*mitm-out\s*,\s*type:\s*http\s*,\s*port:\s*\d+\s*,\s*listen:\s*127\.0\.0\.1\s*\}\s*$/;
 
 export interface MitmStrip {
   text: string;
@@ -242,17 +274,39 @@ export function stripMitmRoutes(yaml: string): MitmStrip {
   const kept: string[] = [];
   let removed: number = 0;
   let removedProxy: boolean = false;
+  let removedListener: boolean = false;
   for (const line of lines) {
     if (MITM_PROXY_LINE.test(line)) {
       removed++;
       removedProxy = true;
       continue;
     }
-    if (MITM_RULE_LINE.test(line) || MITM_QUIC_RULE_LINE.test(line)) {
+    if (MITM_BYPASS_LISTENER_LINE.test(line)) {
+      removed++;
+      removedListener = true;
+      continue;
+    }
+    if (MITM_RULE_LINE.test(line) || MITM_CHAINED_RULE_LINE.test(line) || MITM_QUIC_RULE_LINE.test(line)) {
       removed++;
       continue;
     }
     kept.push(line);
+  }
+  if (removedListener) {
+    for (let i = 0; i < kept.length; i++) {
+      if (!/^listeners\s*:\s*$/.test(kept[i])) {
+        continue;
+      }
+      let next: number = i + 1;
+      while (next < kept.length && kept[next].trim() === '') {
+        next++;
+      }
+      const hasItem: boolean = next < kept.length && kept[next].trim().startsWith('-');
+      if (!hasItem) {
+        kept.splice(i, 1);
+      }
+      break;
+    }
   }
   if (removedProxy) {
     // Only the first top-level key is rewritten: a `proxies:` nested in a
@@ -291,7 +345,7 @@ export function removeMitmRoutes(yaml: string): string {
  * the next kernel start without leaving stale rules behind.
  */
 export function applyMitmRoutes(yaml: string, enabled: boolean, hosts: string[], port: number,
-  rejectQuic: boolean = false): MitmInjection {
+  rejectQuic: boolean = false, chainKernel: boolean = false): MitmInjection {
   const strip: MitmStrip = stripMitmRoutes(yaml);
   const base: string = strip.text;
   if (!enabled) {
@@ -300,7 +354,7 @@ export function applyMitmRoutes(yaml: string, enabled: boolean, hosts: string[],
   if (hosts.length === 0) {
     return injection(base, false, `no allow-listed hosts; stripped=${strip.removed}`);
   }
-  const result: MitmInjection = injectMitmRoutes(base, hosts, port, rejectQuic);
+  const result: MitmInjection = injectMitmRoutes(base, hosts, port, rejectQuic, chainKernel);
   if (!result.applied) {
     return injection(base, false, `${result.reason}; stripped=${strip.removed}`);
   }
@@ -321,7 +375,7 @@ function topLevelKeyIndex(lines: string[], key: string): number {
  * file or network access, so the UI and the VPN ability can both call it.
  */
 export function injectMitmRoutes(yaml: string, hosts: string[], port: number,
-  rejectQuic: boolean = false): MitmInjection {
+  rejectQuic: boolean = false, chainKernel: boolean = false): MitmInjection {
   if (hosts.length === 0) return injection(yaml, false, 'no allow-listed hosts');
   if (yaml.indexOf('name: MITM') >= 0) return injection(yaml, false, 'already injected');
 
@@ -352,9 +406,25 @@ export function injectMitmRoutes(yaml: string, hosts: string[], port: number,
     if (rejectQuic) {
       ruleLines.push(`  - ${quicRejectRuleLineFor(host)}`);
     }
-    ruleLines.push(`  - ${mitmRuleLineFor(host)}`);
+    ruleLines.push(`  - ${chainKernel ? mitmChainedRuleLineFor(host) : mitmRuleLineFor(host)}`);
   }
   lines.splice(rulesAt + 1, 0, ruleLines.join('\n'));
+
+  if (chainKernel) {
+    const listenerEntry: string =
+      `  - {name: ${MITM_BYPASS_LISTENER_NAME}, type: http, port: ${MITM_BYPASS_LISTENER_PORT}, listen: 127.0.0.1}`;
+    const listenersAt: number = topLevelKeyIndex(lines, 'listeners');
+    if (listenersAt >= 0) {
+      const lRem: string = lines[listenersAt].substring(lines[listenersAt].indexOf(':') + 1).trim();
+      if (/^\[\s*\]$/.test(lRem)) {
+        lines[listenersAt] = lines[listenersAt].substring(0, lines[listenersAt].indexOf(':') + 1);
+      }
+      lines.splice(listenersAt + 1, 0, listenerEntry);
+    } else {
+      const insertAt: number = lines.length > 0 && lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
+      lines.splice(insertAt, 0, 'listeners:', listenerEntry);
+    }
+  }
   return injection(lines.join('\n'), true, `${ruleLines.length} rules`);
 }
 
