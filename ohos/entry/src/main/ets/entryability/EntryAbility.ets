@@ -1,4 +1,5 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import pasteboard from '@ohos.pasteboard';
 import { OhosServices } from '../platform/OhosServices';
@@ -8,7 +9,13 @@ import { NativeUiTheme } from '../nativeui/NativeUiTheme';
 import { handleMihomoDevWant } from '../mihomo/DevMihomoEntry';
 import { DEEP_LINK_SEQUENCE_KEY, parseDeepLink, queueDeepLink } from '../mihomo/data/MihomoDeepLink';
 import { restoreMihomo } from '../mihomo/core/MihomoSession';
-import { restoreAppearance } from '../mihomo/config/Appearance';
+import { CoreManager } from '../mihomo/core/CoreManager';
+import { KeepAliveManager } from '../mihomo/core/KeepAliveManager';
+import {
+  applyAppLanguage,
+  loadAppLanguageSync,
+  restoreAppearance
+} from '../mihomo/config/Appearance';
 
 export default class EntryAbility extends UIAbility {
   private services: OhosServices | null = null;
@@ -16,6 +23,7 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.clampApplicationFont(this.context.config.fontSizeScale);
+    applyAppLanguage(null, loadAppLanguageSync(this.context));
     restoreAppearance(this.context).catch(() => {});
     this.services = new OhosServices(this.context);
     NativeUiStore.bindHostActions(new EntryHostActions(this));
@@ -54,7 +62,22 @@ export default class EntryAbility extends UIAbility {
     if (typeof uri !== 'string' || uri.length === 0) {
       return;
     }
+    // Redact URI parameters/credentials in release hilog via %{private}s
+    hilog.info(0x0001, 'EntryAbility', 'acceptDeepLink: %{private}s', uri);
     AppStorage.setOrCreate<number>(DEEP_LINK_SEQUENCE_KEY, queueDeepLink(parseDeepLink(uri)));
+  }
+
+  onBackground(): void {
+    hilog.warn(0x0001, 'EntryAbility', 'onBackground: ensure keep-alive continuous task');
+    CoreManager.getInstance().setForeground(false);
+    KeepAliveManager.getInstance().ensureFromBackground(this.context).catch((err: Error) => {
+      hilog.warn(0x0001, 'EntryAbility', 'ensure keep-alive failed: %{public}s', err.message);
+    });
+  }
+
+  onForeground(): void {
+    hilog.info(0x0001, 'EntryAbility', 'onForeground');
+    CoreManager.getInstance().setForeground(true);
   }
 
   /** Clamp the whole application; this API is available well below the API 20 floor. */
@@ -89,11 +112,14 @@ export default class EntryAbility extends UIAbility {
     windowStage.loadContent('pages/Index', (error) => {
       if (error.code) {
         AppStorage.setOrCreate<string>('nativeUiError', error.message);
+        return;
       }
+      applyAppLanguage(this.context, loadAppLanguageSync(this.context));
     });
   }
 
   onDestroy(): void {
+    CoreManager.getInstance().shutdown(this.context);
     NativeUiStore.stop();
   }
 

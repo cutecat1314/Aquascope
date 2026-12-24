@@ -87,12 +87,13 @@ test('mitm-on persists the switch and the allow-list; mitm-off keeps the hosts i
   } finally { s.restore(); }
 });
 
-test('mitm-on refuses to enable capture without a host instead of saving an unusable state', async () => {
+test('mitm-on enables capture even without a legacy host list', async () => {
   const s = setup(true);
   try {
     await s.dev('mitm-on', { mitmHosts: ' , ' });
-    assert.equal(s.prefs.size, 0, 'nothing is persisted');
-    assert.match(s.logs.join('\n'), /mitm-prefs not saved/);
+    assert.equal(s.prefs.get('mitm.enabled'), 'true');
+    assert.equal(s.prefs.get('mitm.allowHosts'), '');
+    assert.deepEqual(s.lines('mitm-prefs enabled='), ['mihomo-dev mitm-prefs enabled=true hosts=none scripts=true nonce=']);
   } finally { s.restore(); }
 });
 
@@ -105,6 +106,7 @@ test('mitm-state reports the capture directory the extension wrote and masks in 
     s.files.set(`${CAPTURE}/1-1.resp`, 'hello');
     s.files.set(`${CAPTURE}/2-1.json`, record('2-1', 200, { method: 'CONNECT', status: 0, error: 'client tls handshake: refused',
       reqHeaders: {}, respHeaders: {} }));
+    // A legacy refusal without a stage still is not a decrypted exchange.
     s.files.set(`${CAPTURE}/3-1.json`, record('3-1', 300, { method: 'CONNECT', status: 0, tunneled: true, reqHeaders: {} }));
     await s.dev('mitm-state', { mitmHost: 'example.com' });
     const [summary] = s.lines('mitm-state ');

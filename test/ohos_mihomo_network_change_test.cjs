@@ -154,7 +154,7 @@ test('dispose cancels a pending report', () => {
   assert.equal(fired.length, 1);
 });
 
-test('Loon network-changed lines parse as event network-change with comma options', () => {
+test('network-changed lines parse as event network-change with comma options', () => {
   const rule = decl.parseScriptLine(
     'network-changed script-path=network.js,tag=Network changed,timeout=300,argument="1234",enable=true');
   assert.equal(rule.kind, 'event');

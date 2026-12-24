@@ -27,19 +27,20 @@ const api = f.load('MitmApi', path.join(ROOT, 'mihomo/app/ets/data'));
 const ctx = { filesDir: '/tmp/aquascope-mitm-upstream' };
 
 test('buildConfig leaves the upstream key out while the setting is empty (default unchanged)', () => {
-  const cfg = api.buildConfig('C:/files', ['a.example'], true);
+  const cfg = api.buildConfig('C:/files', true);
   assert.equal(Object.prototype.hasOwnProperty.call(cfg, 'upstream'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(JSON.stringify(cfg)), 'upstream'), false);
-  // The three-argument form callers used before the setting existed is the same default.
-  assert.deepEqual(api.buildConfig('C:/files', ['a.example'], true, ''), cfg);
+  // The two-argument form callers used before the setting existed is the same default.
+  assert.deepEqual(api.buildConfig('C:/files', true, ''), cfg);
+  assert.deepEqual(cfg.allowHosts, [], 'capture-all: the proxy intercepts every host');
 });
 
 test('buildConfig carries a trimmed upstream into the config document', () => {
-  const cfg = api.buildConfig('C:/files', ['a.example'], true, '  socks5://127.0.0.1:1080 ');
+  const cfg = api.buildConfig('C:/files', true, '  socks5://127.0.0.1:1080 ');
   assert.equal(cfg.upstream, 'socks5://127.0.0.1:1080');
   assert.equal(JSON.parse(JSON.stringify(cfg)).upstream, 'socks5://127.0.0.1:1080');
   // The rest of the document is not disturbed by the chain.
-  const plain = api.buildConfig('C:/files', ['a.example'], true);
+  const plain = api.buildConfig('C:/files', true);
   const copy = Object.assign({}, cfg);
   delete copy.upstream;
   assert.deepEqual(copy, plain);

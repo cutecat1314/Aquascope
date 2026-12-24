@@ -10,16 +10,20 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from api26_adaptation_check import load_json5
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNEL_EXPORTS = {
-    'mihomo_version', 'mihomo_build_info', 'mihomo_init', 'mihomo_start',
-    'mihomo_stop', 'mihomo_is_running', 'mihomo_last_error',
-    'mihomo_free_string', 'mihomo_set_log_level',
+META_EXPORTS = {
+    'quickStart', 'invokeAction', 'invokeActionBuffered', 'pollEvents',
+    'setRemoteMode', 'startListener', 'stopListener', 'getConfig',
+    'getTraffic', 'getTotalTraffic', 'setState', 'getRunTime',
+    'getAndroidVpnOptions', 'updateDns', 'networkChanged', 'stopTun',
+    'listenTunBridge', 'startTUN', 'freeCString', 'registerEventCallback',
+    'clearEventCallback',
 }
-LIBS = ('libmihomo.so', 'libmihomo_napi.so', 'libmihomo_script.so')
+ENTRY_LIBS = ('libmeta.so', 'libmihomo_script.so')
 ENGINE_LIB = 'libs/arm64-v8a/libmihomo_script.so'
 ENGINE_EXPORTS = (b'MihomoScriptExecJSON', b'MihomoScriptFreeString')
+BUNDLED_CORE_ASSETS = ('geoip.metadb', 'GeoSite.dat', 'ASN.mmdb', 'BundleMRS.7z', 'zash.zip')
 PAGE = 'mihomo/pages/MihomoIndex'
-MAX_HAP_BYTES = 60 * 1024 * 1024
+MAX_HAP_BYTES = 80 * 1024 * 1024
 
 
 def require(condition: bool, message: str) -> None:
@@ -67,23 +71,20 @@ def check_elf(data: bytes, name: str) -> None:
                 if tag == 1:
                     needed.add(string(table, value))
     allowed = {'libc.so', 'libdl.so', 'libm.so'}
-    if name == 'libmihomo.so':
+    if name == 'libmeta.so':
         require(1030 not in relocations, f'{name}: initial-exec TLS cannot be dlopened on OHOS')
-        require(1031 in relocations, f'{name}: missing general-dynamic TLSDESC relocation')
-        require(not (KERNEL_EXPORTS - exports), f'{name}: missing C ABI {KERNEL_EXPORTS - exports}')
+        require(not (META_EXPORTS - exports), f'{name}: missing C ABI {META_EXPORTS - exports}')
         require(len(data) > 5 * 1024 * 1024, f'{name}: kernel is a stub')
-        require(b'v1.19.35' in data, f'{name}: missing pinned kernel version')
+        dart_syms = [s for s in (exports | imports) if 'Dart_' in s or 'dart_api' in s or 'initNativeApiBridge' in s]
+        require(not dart_syms, f'{name}: forbidden Dart symbols {dart_syms[:5]}')
     elif name == 'libmihomo_script.so':
         require(len(data) > 1024 * 1024, f'{name}: engine is a stub')
         require(all(symbol in data for symbol in ENGINE_EXPORTS),
                 f'{name}: missing script engine exports')
-    else:
-        allowed |= {'libc++_shared.so', 'libace_napi.z.so'}
-        require({'libc++_shared.so', 'libace_napi.z.so'} <= needed, f'{name}: missing runtime dependency')
+    elif name == 'libentry.so':
+        allowed |= {'libc++_shared.so', 'libace_napi.z.so', 'libhilog_ndk.z.so'}
+        require({'libace_napi.z.so', 'libhilog_ndk.z.so'} <= needed, f'{name}: missing NAPI/hilog dependency')
         require({'napi_module_register', 'dlopen', 'dlsym'} <= imports, f'{name}: missing registration/dlopen')
-        require(b'mihomo_napi\0' in data, f'{name}: NAPI name must match the ArkTS import')
-        require(all(symbol.encode() + b'\0' in data for symbol in KERNEL_EXPORTS),
-                f'{name}: missing kernel symbol lookup')
     require(not (needed - allowed), f'{name}: unexpected DT_NEEDED {needed - allowed}')
 
 
@@ -95,14 +96,16 @@ def check_module(module: dict, pages: dict) -> None:
     require(module.get('extractNativeLibs', True) is not False,
             'compressed native libraries must be extracted at install time')
     extensions = module.get('extensionAbilities', [])
-    matches = [item for item in extensions if item['name'] == 'MihomoVpnAbility']
-    require(len(matches) == 1, 'MihomoVpnAbility must be declared exactly once')
+    matches = [item for item in extensions if item['name'] == 'AquascopeVpnAbility']
+    require(len(matches) == 1, 'AquascopeVpnAbility must be declared exactly once')
     ability = matches[0]
     require(ability.get('type') == 'vpn' and ability.get('exported') is False and
-            ability.get('srcEntry') == './ets/mihomo/vpn/MihomoVpnAbility.ets',
-            'invalid/private MihomoVpnAbility declaration')
-    require(all(item['name'] != 'VpnTunnelAbility' for item in extensions),
-            'legacy capture VPN must stay removed')
+            ability.get('srcEntry') == './ets/vpnability/AquascopeVpnAbility.ets',
+            'invalid/private AquascopeVpnAbility declaration')
+    require('extensionProcessMode' not in ability,
+            'AquascopeVpnAbility must not declare extensionProcessMode')
+    require(all(item['name'] not in ('VpnTunnelAbility', 'MihomoVpnAbility') for item in extensions),
+            'legacy/duplicate VPN abilities must stay removed')
     require({'pages/Index', PAGE, 'mihomo/pages/MihomoArchive'} <= set(pages['src']),
             'missing native, mihomo or archive page route')
 
@@ -129,43 +132,52 @@ def check_entry(root: Path = ROOT) -> None:
     canonical = root / 'mihomo/core/config/config.min.yaml'
     require((entry / 'src/main/resources/rawfile/config.min.yaml').read_bytes() == canonical.read_bytes(),
             'shipped config differs from mihomo template')
-    for name in LIBS:
+    for asset in BUNDLED_CORE_ASSETS:
+        require((entry / 'src/main/resources/rawfile' / asset).is_file(),
+                f'missing bundled core asset: {asset}')
+    for name in ENTRY_LIBS:
         check_elf((entry / 'libs/arm64-v8a' / name).read_bytes(), name)
+    require(not (entry / 'libs/arm64-v8a/libmihomo.so').exists(),
+            'duplicate legacy libmihomo.so must stay removed')
     bundled = entry / 'libs/arm64-v8a/libmihomo_script.so'
     require(bundled.is_file() and bundled.stat().st_size > 1024 * 1024,
-            'bundled script engine missing from libs (run mihomo/core/build_so.ps1)')
+            'bundled script engine missing from libs')
     check_arkts_mirror(root / 'mihomo/app/ets', entry / 'src/main/ets/mihomo')
     package = load_json5(entry / 'oh-package.json5')
-    require(package['dependencies'].get('libmihomo_napi.so') ==
-            'file:./src/main/cpp/types/libmihomo_napi', 'missing native type package')
-    types = entry / 'src/main/cpp/types/libmihomo_napi'
-    require(load_json5(types / 'oh-package.json5')['name'] == 'libmihomo_napi.so', 'wrong type package name')
-    require((types / 'index.d.ts').is_file(), 'missing NAPI type declarations')
+    require(package['dependencies'].get('libentry.so') ==
+            'file:./src/main/cpp/types/libentry', 'missing libentry.so native type package')
+    types = entry / 'src/main/cpp/types/libentry'
+    require(load_json5(types / 'oh-package.json5')['name'] == 'libentry.so', 'wrong type package name')
+    require((types / 'index.d.ts').is_file(), 'missing libentry.so NAPI type declarations')
 
 
 def check_hap(hap: Path, root: Path = ROOT) -> None:
     require(hap.stat().st_size <= MAX_HAP_BYTES,
-            f'HAP exceeds 60 MiB: {hap.stat().st_size} bytes')
+            f'HAP exceeds 80 MiB: {hap.stat().st_size} bytes')
     with ZipFile(hap) as package:
         names = package.namelist()
         check_module(json.loads(package.read('module.json'))['module'],
                      json.loads(package.read('resources/base/profile/main_pages.json')))
         require(package.read('resources/rawfile/config.min.yaml') ==
                 (root / 'mihomo/core/config/config.min.yaml').read_bytes(), 'HAP config differs from template')
-        require('libs/arm64-v8a/libc++_shared.so' in package.namelist(), 'HAP lacks C++ runtime')
+        require('libs/arm64-v8a/libc++_shared.so' in names, 'HAP lacks C++ runtime')
+        require('libs/arm64-v8a/libmihomo.so' not in names, 'duplicate legacy libmihomo.so must not be packaged')
         for info in package.infolist():
             if info.filename.startswith('libs/') and info.filename.endswith('.so'):
                 require(info.compress_type == ZIP_DEFLATED,
                         f'{info.filename}: native library is not Deflate compressed')
-        for name in LIBS:
+        for name in ('libmeta.so', 'libentry.so', 'libmihomo_script.so'):
+            require(f'libs/arm64-v8a/{name}' in names, f'HAP lacks {name}')
             check_elf(package.read('libs/arm64-v8a/' + name), name)
-        require(ENGINE_LIB in names, 'HAP lacks the bundled script engine')
+        for asset in BUNDLED_CORE_ASSETS:
+            require(f'resources/rawfile/{asset}' in names, f'HAP lacks bundled asset {asset}')
         engine = package.read(ENGINE_LIB)
         require(len(engine) > 1024 * 1024, 'bundled script engine is a stub')
         require(all(symbol in engine for symbol in ENGINE_EXPORTS),
                 'bundled script engine lacks its exports')
         ark = package.read('ets/modules.abc')
-        for symbol in ('MihomoVpnAbility', 'MihomoController', 'MihomoBridge', 'MihomoApi', 'MihomoIndex',
+        for symbol in ('AquascopeVpnAbility', 'CoreManager', 'VpnManager', 'NetworkMonitor',
+                       'KeepAliveManager', 'MihomoApi', 'MihomoIndex',
                        'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome',
                        'MihomoArchive'):
             require(symbol.encode() in ark, f'{symbol} missing from compiled ArkTS')

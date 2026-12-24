@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -182,6 +183,31 @@ func TestPreviewBodyTruncatedStreamKeepsPartialText(t *testing.T) {
 	}
 	if !result.Partial {
 		t.Fatal("partial flag not set for a truncated stream")
+	}
+}
+
+func TestReadBodyPrefixReplaysEveryByteAndKeepsThePrefix(t *testing.T) {
+	// A truncated capture must not cost the client one byte of its stream, and
+	// the kept prefix must stay decodable by the previewer.
+	full := gzipBytes(t, `{"message":"readable-prefix"}`)
+	limit := int64(len(full) - 8)
+	prefix, replay, truncated, err := readBodyPrefix(io.NopCloser(bytes.NewReader(full)), limit)
+	if err != nil || !truncated {
+		t.Fatalf("prefix read: truncated=%v err=%v", truncated, err)
+	}
+	if len(prefix) != int(limit) || !bytes.Equal(prefix, full[:limit]) {
+		t.Fatalf("prefix = %d bytes, want the first %d bytes", len(prefix), limit)
+	}
+	replayed, err := io.ReadAll(replay)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if !bytes.Equal(replayed, full) {
+		t.Fatalf("replay changed the stream: got %d bytes, want %d", len(replayed), len(full))
+	}
+	result := previewBody(prefix, "gzip", "application/json", 1<<20)
+	if !result.OK || len(result.Text) == 0 {
+		t.Fatalf("preview is not readable: ok=%v kind=%q reason=%q", result.OK, result.Kind, result.Reason)
 	}
 }
 

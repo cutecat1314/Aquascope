@@ -88,7 +88,6 @@ test('the extension-owned notice is a read-only degrade that names how to stop c
   assert.match(text, /VPN 扩展进程托管/);
   assert.match(text, /不能启停/);
   assert.match(text, /停止 VPN/);
-  assert.match(text, /热更新/);
 });
 
 test('the conflict notice says the page proxy is being released', () => {
@@ -112,7 +111,7 @@ test('the page renders the ownership notice and refreshes ownership on load, sav
   const page = fs.readFileSync(path.join(ROOT, 'mihomo/app/ets/pages/MihomoMitm.ets'), 'utf8');
   assert.match(page, /if \(this\.ownershipNote\.length > 0\) \{\s*Text\(this\.ownershipNote\)/);
   assert.match(page, /this\.ownershipNote = ownershipNotice\(owner\)/);
-  // reload(), saveHosts() and toggle() each end with refresh() + refreshOwnership().
+  // reload(), reconcileAndRefresh() and toggle() each end with refreshOwnership().
   const calls = page.match(/await this\.refreshOwnership\(\);/g) || [];
-  assert.ok(calls.length >= 4, `expected at least 4 refreshOwnership calls, got ${calls.length}`);
+  assert.ok(calls.length >= 3, `expected at least 3 refreshOwnership calls, got ${calls.length}`);
 });

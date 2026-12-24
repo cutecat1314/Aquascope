@@ -68,8 +68,15 @@ SOURCE_ROOT = 'ohos/entry/src/main/ets'
 # MITM certificate wizard read the user CA store for its trust check
 # (2026-12-19, MITM continuation T1). Installing/removing a user CA needs a
 # system_core permission and stays a system-settings action.
-PERMISSIONS = {'ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING',
-               'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.ACCESS_CERT_MANAGER'}
+PERMISSIONS = {
+    'ohos.permission.INTERNET',
+    'ohos.permission.KEEP_BACKGROUND_RUNNING',
+    'ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM',
+    'ohos.permission.GET_NETWORK_INFO',
+    'ohos.permission.ACCESS_CERT_MANAGER',
+    'ohos.permission.READ_PASTEBOARD',
+    'ohos.permission.VIBRATE',
+}
 MATERIAL_METADATA = ('ohos.arkui.UIMaterial.state', 'disable')
 # Symbols/events whose API 26 behaviour differs from the API 20 floor. A hit
 # means the call site must handle the new semantics or be removed.

@@ -13,10 +13,31 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 export const APPEARANCE_STORE: string = 'mihomo.appearance';
 const KEY_MODE: string = 'appearance.mode';
 const KEY_REDUCE_MOTION: string = 'appearance.motion.reduce';
+const KEY_LANGUAGE: string = 'appearance.language';
 /** AppStorage key read by every animated component (see NativeUiTheme.duration). */
 export const MOTION_STORAGE_KEY: string = 'nativeReduceMotion';
+/** AppStorage key read by localized ArkUI components ('zh-Hans' | 'en-US'). */
+export const LANGUAGE_STORAGE_KEY: string = 'nativeAppLanguage';
 
 export type AppearanceMode = 'system' | 'light' | 'dark';
+export type AppLanguage = 'zh-Hans' | 'en-US';
+export const APP_LANGUAGES: AppLanguage[] = ['zh-Hans', 'en-US'];
+
+export function parseAppLanguage(value: string): AppLanguage {
+  const normalized: string = value.trim().toLowerCase();
+  if (normalized === 'en' || normalized.startsWith('en-') || normalized.startsWith('en_')) {
+    return 'en-US';
+  }
+  return 'zh-Hans';
+}
+
+export function languageLabel(lang: AppLanguage): string {
+  return lang === 'en-US' ? 'English' : '简体中文';
+}
+
+export function localize(lang: AppLanguage, zh: string, en: string): string {
+  return lang === 'en-US' ? en : zh;
+}
 
 export function parseAppearanceMode(value: string): AppearanceMode {
   if (value === 'light' || value === 'dark') {
@@ -118,6 +139,57 @@ export async function restoreReduceMotion(context: common.Context): Promise<bool
   const reduce = await loadReduceMotion(context);
   applyReduceMotion(reduce);
   return reduce;
+}
+
+/** Stored language preference (only 'zh-Hans' and 'en-US'); defaults to 'zh-Hans'. */
+export async function loadAppLanguage(context: common.Context): Promise<AppLanguage> {
+  try {
+    const store = await preferences.getPreferences(context, APPEARANCE_STORE);
+    const value: string = await store.get(KEY_LANGUAGE, 'zh-Hans') as string;
+    return parseAppLanguage(value);
+  } catch (err) {
+    return 'zh-Hans';
+  }
+}
+
+/** Synchronous read for cold start so the first frame uses the saved language. */
+export function loadAppLanguageSync(context: common.Context): AppLanguage {
+  try {
+    const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: APPEARANCE_STORE });
+    const value: string = store.getSync(KEY_LANGUAGE, 'zh-Hans') as string;
+    return parseAppLanguage(value);
+  } catch (err) {
+    return 'zh-Hans';
+  }
+}
+
+export async function saveAppLanguage(context: common.Context, lang: AppLanguage): Promise<void> {
+  try {
+    const store = await preferences.getPreferences(context, APPEARANCE_STORE);
+    await store.put(KEY_LANGUAGE, lang);
+    await store.flush();
+  } catch (err) {
+    // Keep the in-memory switch working even if persistence fails.
+  }
+}
+
+/** Publishes language to AppStorage immediately and asks HarmonyOS to switch resources. */
+export function applyAppLanguage(context: common.Context | null, lang: AppLanguage): void {
+  AppStorage.setOrCreate<AppLanguage>(LANGUAGE_STORAGE_KEY, lang);
+  if (context === null) {
+    return;
+  }
+  try {
+    context.getApplicationContext().setLanguage(lang);
+  } catch (err) {
+    // Older/mock runtimes without per-app setLanguage still update AppStorage strings.
+  }
+}
+
+export async function restoreAppLanguage(context: common.Context): Promise<AppLanguage> {
+  const lang = await loadAppLanguage(context);
+  applyAppLanguage(context, lang);
+  return lang;
 }
 
 /** Cold-start path: read the stored mode and hand it to the application context. */

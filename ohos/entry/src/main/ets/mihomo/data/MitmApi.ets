@@ -8,7 +8,6 @@
  */
 import mitm from 'libmihomo_mitm_napi.so';
 import fs from '@ohos.file.fs';
-import { DeviceAllowListIo, writeAllowList } from './MitmAllowFile';
 import socket from '@ohos.net.socket';
 import certificateManager from '@ohos.security.certManager';
 
@@ -26,10 +25,9 @@ export interface MitmConfig {
   scriptsDir: string;
   allowHosts: string[];
   /**
-   * Takes the allow list from a file instead of `allowHosts` (mitm/allowfile.go):
-   * the page edits the file and a proxy owned by another process follows it
-   * without a restart. An empty file intercepts no host. Written by
-   * `startProxyWithAllowList`; exclusive with a non-empty `allowHosts`.
+   * Takes the allow list from a file instead of `allowHosts` (mitm/allowfile.go).
+   * Capture now runs in "every host" mode (`allowHosts: []`), so the app does
+   * not set this; the field stays for the proxy's own config contract.
    */
   allowHostsFile?: string;
   maxBodyBytes: number;
@@ -46,15 +44,42 @@ export interface MitmConfig {
   adminSecret?: string;
 }
 
+export interface MitmTlsFallback {
+  count: number;
+  activeHosts: number;
+  lastHost?: string;
+  lastReason?: string;
+  lastAt?: number;
+}
+
 export interface MitmStatus {
   running: boolean;
   addr: string;
   caPath: string;
   startedAt: number;
   records: number;
+  tlsFallback?: MitmTlsFallback;
 }
 
-/** One captured exchange, field-for-field with mitm.Session (capture.go). */
+/** Negotiated TLS state of one client/origin leg (mitm.tlsSessionSnapshot). */
+export interface MitmTlsSession {
+  version: string;
+  cipherSuite: string;
+  alpn: string;
+  serverName: string;
+  peerSubject: string;
+  peerIssuer: string;
+  peerSha256: string;
+}
+
+/** Capabilities offered before a client handshake completed or was rejected. */
+export interface MitmClientHello {
+  serverName: string;
+  alpn: Array<string>;
+  versions: Array<string>;
+}
+
+/** One captured exchange, field-for-field with mitm.sessionRecord (capture.go). */
 export interface MitmRecord {
   id: string;
   startedAt: number;
@@ -71,11 +96,21 @@ export interface MitmRecord {
   respHeaders: Record<string, Array<string>>;
   reqBodyFile?: string;
   respBodyFile?: string;
+  /** Actual protocols negotiated on the two independent HTTP legs. */
+  clientProtocol?: string;
+  originProtocol?: string;
+  /** TLS state; absent on old records, plaintext HTTP and blind tunnels. */
+  clientTls?: MitmTlsSession;
+  originTls?: MitmTlsSession;
+  /** Offered capabilities retained when a client rejects the proxy certificate. */
+  clientHello?: MitmClientHello;
   /** Stage breakdown of the origin leg; absent on records written by older builds. */
   timing?: MitmTiming;
   /** Machine-readable failing leg of a failed exchange (`dial`, `tls`, `client-tls`, ...). */
   stage?: string;
   error?: string;
+  /** Non-empty when this tunnel was automatically downgraded to raw TLS passthrough. */
+  passthroughReason?: string;
 }
 
 /**
@@ -104,7 +139,7 @@ export const MITM_SCRIPTS_SUBDIR: string = 'mitm/scripts';
 export const MITM_MAX_BODY_BYTES: number = 1 << 20;
 export const MITM_MAX_RECORDS: number = 200;
 export const MITM_EXPORT_SUBDIR: string = 'mitm/exports';
-/** The allow-list file the running proxy follows, under `filesDir/mihomo`. */
+/** Legacy allow-list file path; capture no longer restricts hosts and never writes it. */
 export const MITM_ALLOW_FILE: string = 'mitm/allow.txt';
 export const MITM_EXPORT_BODY_LIMIT: number = 512 * 1024;
 
@@ -119,6 +154,7 @@ export class MitmExportResult {
 /** IO seam so the export document can be tested without a device filesystem. */
 export interface MitmExportIo {
   readText(path: string, maxBytes: number): string;
+  readBody?(path: string, encoding: string, contentType: string, maxBytes: number): string;
   writeText(path: string, text: string): boolean;
   ensureDir(path: string): void;
 }
@@ -132,6 +168,15 @@ class FsExportIo implements MitmExportIo {
     } catch (err) {
       return '';
     }
+  }
+
+  readBody(path: string, encoding: string, contentType: string, maxBytes: number): string {
+    if (path.length === 0) return '';
+    const preview: MitmBodyPreview = bodyPreviewOf(path, encoding, contentType, maxBytes);
+    if (preview.ok && preview.kind !== BODY_KIND_ERROR && preview.text.length > 0) {
+      return preview.text;
+    }
+    return this.readText(path, maxBytes);
   }
 
   writeText(path: string, text: string): boolean {
@@ -168,7 +213,8 @@ export function stopProxy(): MitmResult {
 
 /**
  * Creates `<filesDir>/mihomo/mitm/ca/ca.crt` + `ca.key` if missing (or replaces
- * an incomplete/corrupt pair) without binding any listener port.
+ * an incomplete pair) without binding any listener port. An invalid existing
+ * pair is kept and reported for explicit reset; a trusted CA is never rotated.
  */
 export function ensureCa(filesDir: string): MitmResult {
   try {
@@ -219,11 +265,19 @@ export const BODY_KIND_TEXT: string = 'text';
 export const BODY_KIND_JSON: string = 'json';
 /** application/x-www-form-urlencoded, rendered one `key = value` per line. */
 export const BODY_KIND_FORM: string = 'form';
+/** multipart/form-data fields and file uploads. */
+export const BODY_KIND_MULTIPART: string = 'multipart';
+/** Protobuf / gRPC wire-format decoded fields. */
+export const BODY_KIND_PROTOBUF: string = 'protobuf';
+/** Indented XML document. */
+export const BODY_KIND_XML: string = 'xml';
 export const BODY_KIND_BINARY: string = 'binary';
 export const BODY_KIND_ERROR: string = 'error';
 
 /** Byte budget for the body panel; the bridge caps anything larger. */
 export const MITM_BODY_PREVIEW_LIMIT: number = 8192;
+/** Expanded byte budget when the user taps "展开更多" on a truncated body. */
+export const MITM_BODY_PREVIEW_EXPANDED_LIMIT: number = 64 * 1024;
 
 /** Request document for mitm.bodyPreviewJson (field names match the Go JSON tags). */
 interface MitmBodyPreviewRequest {
@@ -261,6 +315,8 @@ export class MitmBodyPreview {
   encodingMismatch: boolean = false;
   /** Form fields listed when `kind` is `form`. */
   fields: number = 0;
+  /** Non-destructive decoded previews of embedded Base64 JSON / JWT payloads. */
+  decoded: Array<string> = [];
 }
 
 function emptyPreview(): MitmBodyPreview {
@@ -316,6 +372,17 @@ export function bodyPreviewOf(filePath: string, encoding: string, contentType: s
     if (typeof parsed.charset !== 'string') parsed.charset = '';
     if (typeof parsed.encodingMismatch !== 'boolean') parsed.encodingMismatch = false;
     if (typeof parsed.fields !== 'number') parsed.fields = 0;
+    if (!Array.isArray(parsed.decoded)) {
+      parsed.decoded = [];
+    } else {
+      const cleanDecoded: Array<string> = [];
+      for (let i = 0; i < parsed.decoded.length; i++) {
+        if (typeof parsed.decoded[i] === 'string') {
+          cleanDecoded.push(parsed.decoded[i]);
+        }
+      }
+      parsed.decoded = cleanDecoded;
+    }
     return parsed;
   } catch (err) {
     return errorPreview('预览解析失败');
@@ -344,14 +411,47 @@ export function headerValue(headers: Record<string, Array<string>>, name: string
  * needs (Content-Encoding says which stream wrapper to unwrap, Content-Type the
  * charset and whether the payload is JSON), so pages never guess from the bytes.
  */
-export function recordBodyPreview(record: MitmRecord, kind: string): MitmBodyPreview {
+export function recordBodyPreview(record: MitmRecord, kind: string,
+  maxBytes: number = MITM_BODY_PREVIEW_LIMIT): MitmBodyPreview {
   const file: string | undefined = kind === 'request' ? record.reqBodyFile : record.respBodyFile;
   if (file === undefined || file.length === 0) {
     return emptyPreview();
   }
   const headers: Record<string, Array<string>> = kind === 'request' ? record.reqHeaders : record.respHeaders;
   return bodyPreviewOf(file, headerValue(headers, 'Content-Encoding'),
-    headerValue(headers, 'Content-Type'), MITM_BODY_PREVIEW_LIMIT);
+    headerValue(headers, 'Content-Type'), maxBytes);
+}
+
+/** Short format badge rendered next to the body section header. */
+export function bodyKindBadge(kind: string): string {
+  switch (kind) {
+    case BODY_KIND_JSON:
+      return 'JSON';
+    case BODY_KIND_FORM:
+      return 'FORM';
+    case BODY_KIND_MULTIPART:
+      return 'MULTIPART';
+    case BODY_KIND_PROTOBUF:
+      return 'PROTOBUF';
+    case BODY_KIND_XML:
+      return 'XML';
+    case BODY_KIND_TEXT:
+      return 'TEXT';
+    case BODY_KIND_BINARY:
+      return 'HEX';
+    case BODY_KIND_ERROR:
+      return 'ERR';
+    default:
+      return '';
+  }
+}
+
+/** Next preview byte budget when expanding a truncated body (8 KiB -> 64 KiB -> 512 KiB). */
+export function nextPreviewBudget(current: number): number {
+  if (current < MITM_BODY_PREVIEW_EXPANDED_LIMIT) {
+    return MITM_BODY_PREVIEW_EXPANDED_LIMIT;
+  }
+  return MITM_EXPORT_BODY_LIMIT;
 }
 
 /**
@@ -402,26 +502,21 @@ export function bodyNotice(preview: MitmBodyPreview, emptyLabel: string): string
   return '';
 }
 
-/** Path of the allow-list file the running proxy follows. */
-export function allowListPath(filesDir: string): string {
-  return `${filesDir}/mihomo/${MITM_ALLOW_FILE}`;
-}
-
 /**
  * Builds the config for the app-private directories under `filesDir/mihomo`.
  * `upstream` is the optional chain of the origin leg; the document leaves the
- * key out while it is empty, so the default config is unchanged. With
- * `allowFile` the proxy takes the list from that file and `allowHosts` is
- * left empty.
+ * key out while it is empty, so the default config is unchanged. `allowHosts`
+ * is always empty: an empty allow list means "every host" to the proxy, which
+ * is the capture-all mode the app runs in.
  */
-export function buildConfig(filesDir: string, allowHosts: string[], scriptsEnabled: boolean,
-  upstream: string = '', allowFile: string = '', adminSecret: string = ''): MitmConfig {
+export function buildConfig(filesDir: string, scriptsEnabled: boolean,
+  upstream: string = '', adminSecret: string = ''): MitmConfig {
   const cfg: MitmConfig = {
     listen: `127.0.0.1:${MITM_PORT}`,
     caDir: `${filesDir}/mihomo/${MITM_CA_SUBDIR}`,
     captureDir: `${filesDir}/mihomo/${MITM_CAPTURE_SUBDIR}`,
     scriptsDir: scriptsEnabled ? `${filesDir}/mihomo/${MITM_SCRIPTS_SUBDIR}` : '',
-    allowHosts: allowHosts,
+    allowHosts: [],
     maxBodyBytes: MITM_MAX_BODY_BYTES,
     maxRecords: MITM_MAX_RECORDS,
     upstreamCaPaths: upstreamTrustPaths()
@@ -429,10 +524,6 @@ export function buildConfig(filesDir: string, allowHosts: string[], scriptsEnabl
   const chain: string = upstream.trim();
   if (chain.length > 0) {
     cfg.upstream = chain;
-  }
-  if (allowFile.length > 0) {
-    cfg.allowHosts = [];
-    cfg.allowHostsFile = allowFile;
   }
   const secret: string = adminSecret.trim();
   if (secret.length > 0) {
@@ -443,23 +534,12 @@ export function buildConfig(filesDir: string, allowHosts: string[], scriptsEnabl
 }
 
 /**
- * Starts (or restarts) the proxy with `hosts` as a list the page can change
- * while it runs: the list is written to the allow-list file first and the
- * proxy follows that file. When the file cannot be written the proxy starts
- * with the plain list instead (it then needs a restart for a change) and the
- * result says so through `console.warn`.
+ * Starts (or restarts) the proxy in capture-all mode: every host is
+ * intercepted, no host allow-list or allow-list file is used.
  */
-export function startProxyWithAllowList(filesDir: string, hosts: string[], scriptsEnabled: boolean,
+export function startProxyCaptureAll(filesDir: string, scriptsEnabled: boolean,
   upstream: string, adminSecret: string = ''): MitmResult {
-  const path: string = allowListPath(filesDir);
-  let allowFile: string = '';
-  try {
-    writeAllowList(new DeviceAllowListIo(), path, hosts);
-    allowFile = path;
-  } catch (err) {
-    console.warn(`mihomo-mitm allow-list file not written: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  return startProxy(buildConfig(filesDir, allowFile.length > 0 ? [] : hosts, scriptsEnabled, upstream, allowFile, adminSecret));
+  return startProxy(buildConfig(filesDir, scriptsEnabled, upstream, adminSecret));
 }
 
 /**
@@ -492,14 +572,28 @@ export function exportFileName(record: MitmRecord): string {
   return `${safe.length === 0 ? 'record' : safe}.json`;
 }
 
+function readExportBody(io: MitmExportIo, filePath: string | undefined,
+  headers: Record<string, Array<string>> | undefined): string {
+  if (filePath === undefined || filePath.length === 0) return '';
+  if (io.readBody !== undefined) {
+    const encoding: string = headers !== undefined && headers !== null
+      ? headerValue(headers, 'content-encoding') : '';
+    const contentType: string = headers !== undefined && headers !== null
+      ? headerValue(headers, 'content-type') : '';
+    return io.readBody(filePath, encoding, contentType, MITM_EXPORT_BODY_LIMIT);
+  }
+  return io.readText(filePath, MITM_EXPORT_BODY_LIMIT);
+}
+
 /**
  * Builds the self-contained export document: the record plus both captured bodies
- * (capped at MITM_EXPORT_BODY_LIMIT each). Header masking has already happened in
- * the proxy, so what is on disk is safe to hand to the operator.
+ * (decoded through the body preview pipeline when available and capped at
+ * MITM_EXPORT_BODY_LIMIT each). Header masking has already happened in the proxy,
+ * so what is on disk is safe to hand to the operator.
  */
 export function buildExportDocument(record: MitmRecord, io: MitmExportIo): string {
-  const requestBody = record.reqBodyFile !== undefined ? io.readText(record.reqBodyFile, MITM_EXPORT_BODY_LIMIT) : '';
-  const responseBody = record.respBodyFile !== undefined ? io.readText(record.respBodyFile, MITM_EXPORT_BODY_LIMIT) : '';
+  const requestBody = readExportBody(io, record.reqBodyFile, record.reqHeaders);
+  const responseBody = readExportBody(io, record.respBodyFile, record.respHeaders);
   // Built by concatenation rather than an object literal: ArkTS rejects untyped
   // literals (arkts-no-untyped-obj), and JSON.stringify handles the escaping.
   const recordJson = JSON.stringify(record);

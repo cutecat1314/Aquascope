@@ -4,10 +4,10 @@
  * The pinned kernel has no HTTPS interception, so capture is done by a
  * standalone loopback proxy (mihomo/mitm, shipped as libmihomo_mitm.so behind
  * the libmihomo_mitm_napi.so bridge). The kernel only learns about it through
- * two injected config entries: a `type: http` proxy named MITM and one rule per
- * allow-listed host. Injection happens when the VPN ability starts the kernel;
- * saving the list on this page applies it to the running kernel and to the
- * proxy's allow-list file without a VPN restart (data/MitmAllowFile.ets).
+ * two injected config entries: a `type: http` proxy named MITM and global rules
+ * that route every TCP connection (except the kernel bypass listener) at it.
+ * Capture covers every host; there is no domain allow-list any more. Injection
+ * happens when the VPN ability starts the kernel.
  *
  * Trust boundary: the CA this proxy signs with is app-private until the user
  * installs it in the system/user store. The page only shows the certificate
@@ -20,13 +20,15 @@
  */
 import { common } from '@kit.AbilityKit';
 import {
+  MITM_BODY_PREVIEW_LIMIT,
   MITM_CA_SUBDIR,
+  MITM_EXPORT_BODY_LIMIT,
   MITM_MAX_RECORDS,
   MITM_PORT,
   MitmBodyPreview,
   MitmRecord,
-  allowListPath,
   bodyCaption,
+  bodyKindBadge,
   bodyNotice,
   cleanBodies,
   ensureCa,
@@ -34,28 +36,16 @@ import {
   exportRecord,
   isMitmListenerUp,
   lastProxyError,
+  nextPreviewBudget,
   proxyStatus,
   recordBodyPreview,
   recentRecords,
-  startProxyWithAllowList,
+  startProxyCaptureAll,
   stopProxy
 } from '../data/MitmApi';
 import {
-  DeviceAllowListIo,
-  RoutesOutcome,
-  describeAllowListUpdate,
-  sameHosts,
-  updateAllowList
-} from '../data/MitmAllowFile';
-import { DeviceReloadIo, kernelHomeDir, MAIN_CONFIG_FILE } from '../data/ConfigFiles';
-import { loadHotReload } from '../config/HotReload';
-import { ReloadAttempt } from '../config/ConfigReload';
-import { restoreMitmRoutes } from '../data/MitmRestore';
-import {
-  formatHosts,
   loadMitmPrefs,
   MITM_BYPASS_UPSTREAM,
-  parseHosts,
   saveChainKernel,
   saveMitmPrefs,
   saveRejectQuic,
@@ -97,15 +87,23 @@ import {
   TimingSegment,
   chainHint,
   cleanBodiesOnDisk,
+  captureStateLabel,
+  contentTypeBadge,
   filterRecords,
   filterRecordsByFacet,
+  headerLines,
+  isDecryptedRecord,
   loadRecordsFromDisk,
   mergeRecords,
+  parseQueryParams,
+  protocolSummary,
+  recordFailureDetail,
   recordToCurl,
   recordsToHar,
   stageSummary,
   timingSegments,
-  timingSummary
+  timingSummary,
+  tlsMetadataLines
 } from '../data/MitmRecords';
 import { NativeUiStore } from '../../nativeui/NativeUiStore';
 import { SystemSharePanel, shareExportedRecordWith } from '../data/MitmShare';
@@ -153,7 +151,6 @@ function upstreamSavedNote(upstream: string): string {
 @Component
 struct MihomoMitm {
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
-  @State hostsText: string = '';
   @State proxyEnabled: boolean = false;
   @State running: boolean = false;
   @State statusLine: string = '未启动';
@@ -164,8 +161,12 @@ struct MihomoMitm {
   /** True after a search loaded the retained 200-record history once. */
   @State fullHistoryLoaded: boolean = false;
   @State selected: MitmRecord | null = null;
+  @State detailOpen: boolean = false;
+  @State detailTab: string = 'overview';
   @State reqPreview: MitmBodyPreview = new MitmBodyPreview();
   @State respPreview: MitmBodyPreview = new MitmBodyPreview();
+  @State reqPreviewLimit: number = MITM_BODY_PREVIEW_LIMIT;
+  @State respPreviewLimit: number = MITM_BODY_PREVIEW_LIMIT;
   @State exportNotice: string = '';
   @State reconcileNotice: string = '';
   @State actionNotice: string = '';
@@ -179,7 +180,7 @@ struct MihomoMitm {
   @State removeSteps: string[] = removeGuideSteps();
   @State upstreamText: string = '';
   @State upstreamNote: string = UPSTREAM_NOTE_DIRECT;
-  @State rejectQuic: boolean = false;
+  @State rejectQuic: boolean = true;
   @State chainKernel: boolean = false;
   @State rulesOpen: boolean = false;
   @State userRules: UserRewriteRule[] = [];
@@ -199,6 +200,7 @@ struct MihomoMitm {
   private syncingToggle: boolean = false;
   private context: common.Context | null = null;
   private recordTimer: number = -1;
+  private refreshGeneration: number = 0;
 
   aboutToAppear(): void {
     const host = this.getUIContext().getHostContext();
@@ -222,7 +224,7 @@ struct MihomoMitm {
     // The listener usually lives in the VPN extension, so the page cannot be
     // pushed new records; poll the documents the proxy shares on disk.
     this.recordTimer = setInterval(() => {
-      this.refresh();
+      void this.reconcileAndRefresh();
     }, RECORD_REFRESH_MS);
   }
 
@@ -230,6 +232,7 @@ struct MihomoMitm {
     if (this.recordTimer >= 0) {
       clearInterval(this.recordTimer);
       this.recordTimer = -1;
+      this.refreshGeneration++;
     }
   }
 
@@ -239,7 +242,6 @@ struct MihomoMitm {
       return;
     }
     const prefs = await loadMitmPrefs(ctx);
-    this.hostsText = formatHosts(prefs.hosts);
     this.setToggleState(prefs.enabled);
     this.scriptsEnabled = prefs.scriptsEnabled;
     this.upstreamText = prefs.upstream;
@@ -274,8 +276,12 @@ struct MihomoMitm {
   }
 
   private async reconcileAndRefresh(): Promise<void> {
-    this.tunnelRunning = await this.kernelReachable();
-    await this.reconcile(this.tunnelRunning);
+    const generation: number = ++this.refreshGeneration;
+    const kernelRunning: boolean = await this.kernelReachable();
+    if (generation !== this.refreshGeneration) return;
+    this.tunnelRunning = kernelRunning;
+    await this.reconcile(kernelRunning);
+    if (generation !== this.refreshGeneration) return;
     this.refresh();
     await this.refreshOwnership();
   }
@@ -288,6 +294,7 @@ struct MihomoMitm {
    * says that it cannot be stopped from here.
    */
   private async refreshOwnership(): Promise<void> {
+    const generation: number = this.refreshGeneration;
     const ctx = this.context;
     if (ctx === null) {
       return;
@@ -295,6 +302,7 @@ struct MihomoMitm {
     const status = proxyStatus();
     const pageProxyRunning = status !== null && status.running;
     const listenerUp: boolean = this.tunnelRunning && await isMitmListenerUp(MITM_PORT);
+    if (generation !== this.refreshGeneration) return;
     const owner = listenerOwner(this.tunnelRunning, pageProxyRunning, listenerUp);
     this.ownershipNote = ownershipNotice(owner);
     if (!pageProxyRunning && owner === MITM_OWNER_EXTENSION) {
@@ -510,37 +518,11 @@ struct MihomoMitm {
       await saveRejectQuic(ctx, next);
       this.rejectQuic = next;
       this.statusLine = next
-        ? '已开启 QUIC 回落（下次启动 VPN 生效：对名单域名拒绝 UDP/443 以回落 TCP HTTPS）'
-        : '已关闭 QUIC 回落（下次启动 VPN 生效）';
+        ? '已开启 QUIC 回落（下次启动 VPN 生效：拒绝全部 UDP/443，浏览器回落 TCP HTTPS）'
+        : '已关闭 QUIC 回落（下次启动 VPN 生效：QUIC/HTTP3 流量将不会被解密）';
     } catch (err) {
       this.statusLine = `保存 QUIC 回落开关失败：${(err as Error).message}`;
     }
-  }
-
-  private async excludeHostFromMitm(host: string): Promise<void> {
-    const target: string = host.trim().toLowerCase();
-    if (target.length === 0) {
-      return;
-    }
-    const current: string[] = parseHosts(this.hostsText);
-    const kept: string[] = [];
-    for (let i = 0; i < current.length; i++) {
-      const pattern: string = current[i];
-      if (pattern === target) {
-        continue;
-      }
-      if (pattern.startsWith('*.') && target.endsWith(pattern.substring(1))) {
-        continue;
-      }
-      kept.push(pattern);
-    }
-    if (kept.length === current.length) {
-      this.exportNotice = `${target} 不在当前域名名单中`;
-      return;
-    }
-    this.hostsText = formatHosts(kept);
-    await this.saveHosts();
-    this.exportNotice = `已将 ${target} 从 MITM 名单移除`;
   }
 
   private async toggleChainKernel(): Promise<void> {
@@ -707,73 +689,6 @@ struct MihomoMitm {
     return true;
   }
 
-  /**
-   * Applies `hosts` to the running kernel rules through the whole-config
-   * reload (candidate first, promoted only once the kernel accepted it).
-   */
-  private async applyRoutesLive(ctx: common.Context, hosts: string[]): Promise<RoutesOutcome> {
-    const secret = await loadControllerSecret(ctx);
-    const api = new MihomoApi(CONTROLLER_ENDPOINT_PORT, secret);
-    const hot = await loadHotReload(ctx);
-    const reload = async (candidate: string): Promise<ReloadAttempt> => {
-      const reloaded = await api.reloadConfig(candidate);
-      return { ok: reloaded.ok, status: reloaded.status, error: reloaded.error };
-    };
-    const restored = await restoreMitmRoutes(new DeviceReloadIo(), kernelHomeDir(ctx.filesDir),
-      MAIN_CONFIG_FILE, hosts, MITM_PORT, reload, hot.ok ? hot.options : undefined);
-    const applied: RoutesOutcome = { ok: restored.ok, error: restored.error };
-    return applied;
-  }
-
-  /**
-   * Saves the host list on screen. While a tunnel runs with capture on it takes
-   * effect at once (the proxy follows the allow-list file, the kernel rules are
-   * reloaded); otherwise it is stored for the next start. A failure puts the
-   * previous list back and says so.
-   */
-  private async saveHosts(): Promise<void> {
-    const ctx = this.context;
-    if (ctx === null) {
-      this.statusLine = '页面上下文不可用（页面可能已销毁）';
-      return;
-    }
-    const hosts = parseHosts(this.hostsText);
-    if (hosts.length === 0) {
-      this.statusLine = '名单为空：请至少填写一个要解密的域名，或关闭抓包';
-      return;
-    }
-    const prefs = await loadMitmPrefs(ctx);
-    if (sameHosts(prefs.hosts, hosts)) {
-      this.statusLine = '名单未变化';
-      return;
-    }
-    // The list the proxy and the kernel share: the saved hosts plus the hosts
-    // the enabled modules contribute (the union the VPN start injects too).
-    const additions = loadEnabledModuleAdditions(ctx);
-    const withModules = (base: string[]): string[] => {
-      const union: string[] = base.slice();
-      for (const host of additions.hosts) {
-        if (union.indexOf(host) < 0) { union.push(host); }
-      }
-      return union;
-    };
-    const tunnelRunning = prefs.enabled && await this.kernelReachable();
-    this.tunnelRunning = tunnelRunning;
-    const update = await updateAllowList({
-      io: new DeviceAllowListIo(),
-      path: allowListPath(ctx.filesDir),
-      tunnelRunning: tunnelRunning,
-      applyRoutes: (list: string[]): Promise<RoutesOutcome> => this.applyRoutesLive(ctx, list),
-      persist: (list: string[]): Promise<void> => saveMitmPrefs(ctx, prefs.enabled, list)
-    }, withModules(prefs.hosts), withModules(hosts));
-    this.statusLine = describeAllowListUpdate(update, hosts);
-    if (update.ok) {
-      this.hostsText = formatHosts(hosts);
-    }
-    this.refresh();
-    await this.refreshOwnership();
-  }
-
   private async toggle(on: boolean): Promise<void> {
     if (this.toggleBusy) {
       return;
@@ -805,14 +720,8 @@ struct MihomoMitm {
         this.actionNotice = '上游设置无效，请先改正或清空';
         return;
       }
-      const hosts = parseHosts(this.hostsText);
-      if (on && hosts.length === 0) {
-        this.setToggleState(false);
-        this.actionNotice = 'CA 证书已就绪；请先在下方填写要解密的域名（或点击快捷填入 example.com）后再开启抓包代理';
-        return;
-      }
-      await saveMitmPrefs(ctx, on, hosts);
-      this.hostsText = formatHosts(hosts);
+      // Capture covers every host; the legacy host list is no longer a gate.
+      await saveMitmPrefs(ctx, on, []);
       const prefs = await loadMitmPrefs(ctx);
       this.scriptsEnabled = prefs.scriptsEnabled;
       const kernelRunning = await this.kernelReachable();
@@ -820,10 +729,6 @@ struct MihomoMitm {
       const action = pageToggleAction(on, kernelRunning);
       if (action === MITM_ACTION_START) {
         const additions = loadEnabledModuleAdditions(ctx);
-        const merged = hosts.slice();
-        for (const host of additions.hosts) {
-          if (merged.indexOf(host) < 0) { merged.push(host); }
-        }
         // Master switch off: no snapshot is written and the proxy gets no scripts
         // directory, so neither hooks nor module rewrites can run.
         let hooksEnabled = false;
@@ -853,7 +758,7 @@ struct MihomoMitm {
         const effectiveUpstream: string = prefsNow.upstream.length > 0
           ? prefsNow.upstream
           : (prefsNow.chainKernel ? MITM_BYPASS_UPSTREAM : '');
-        const result = startProxyWithAllowList(ctx.filesDir, merged, hooksEnabled, effectiveUpstream);
+        const result = startProxyCaptureAll(ctx.filesDir, hooksEnabled, effectiveUpstream);
         if (!result.ok) {
           this.setToggleState(false);
           this.actionNotice = `启动失败：${result.error}`;
@@ -891,9 +796,85 @@ struct MihomoMitm {
 
   private select(record: MitmRecord): void {
     this.selected = record;
-    this.reqPreview = recordBodyPreview(record, 'request');
-    this.respPreview = recordBodyPreview(record, 'response');
+    this.reqPreviewLimit = MITM_BODY_PREVIEW_LIMIT;
+    this.respPreviewLimit = MITM_BODY_PREVIEW_LIMIT;
+    this.reqPreview = recordBodyPreview(record, 'request', this.reqPreviewLimit);
+    this.respPreview = recordBodyPreview(record, 'response', this.respPreviewLimit);
     this.replayResult = null;
+    this.detailOpen = true;
+  }
+
+  private selectedIndexInVisible(): number {
+    if (this.selected === null) {
+      return -1;
+    }
+    const list: MitmRecord[] = this.visibleRecords();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.selected.id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private stepSelected(delta: number): void {
+    const list: MitmRecord[] = this.visibleRecords();
+    if (list.length === 0) {
+      return;
+    }
+    const idx: number = this.selectedIndexInVisible();
+    if (idx < 0) {
+      this.select(list[0]);
+      return;
+    }
+    const next: number = idx + delta;
+    if (next >= 0 && next < list.length) {
+      this.select(list[next]);
+    }
+  }
+
+  private selectedPositionLabel(): string {
+    const list: MitmRecord[] = this.visibleRecords();
+    const idx: number = this.selectedIndexInVisible();
+    if (idx < 0 || list.length === 0) {
+      return '';
+    }
+    return `第 ${idx + 1} / ${list.length} 条`;
+  }
+
+  private expandPreview(kind: string): void {
+    if (this.selected === null) {
+      return;
+    }
+    if (kind === 'request') {
+      this.reqPreviewLimit = nextPreviewBudget(this.reqPreviewLimit);
+      this.reqPreview = recordBodyPreview(this.selected, 'request', this.reqPreviewLimit);
+    } else {
+      this.respPreviewLimit = nextPreviewBudget(this.respPreviewLimit);
+      this.respPreview = recordBodyPreview(this.selected, 'response', this.respPreviewLimit);
+    }
+  }
+
+  private copyPreviewBody(kind: string): void {
+    const preview: MitmBodyPreview = kind === 'request' ? this.reqPreview : this.respPreview;
+    if (preview.text.length === 0) {
+      this.exportNotice = kind === 'request' ? '请求体为空' : '响应体为空';
+      return;
+    }
+    void NativeUiStore.invoke('copyText', preview.text).then((ok: boolean) => {
+      const side: string = kind === 'request' ? '请求体' : '响应体';
+      this.exportNotice = ok ? `已复制${side}` : `复制${side}失败`;
+    });
+  }
+
+  private copyDecodedBlocks(kind: string): void {
+    const preview: MitmBodyPreview = kind === 'request' ? this.reqPreview : this.respPreview;
+    if (preview.decoded.length === 0) {
+      return;
+    }
+    void NativeUiStore.invoke('copyText', preview.decoded.join('\n\n')).then((ok: boolean) => {
+      this.exportNotice = ok ? '已复制内嵌解码内容' : '复制内嵌解码失败';
+    });
   }
 
   private async exportCa(): Promise<void> {
@@ -959,7 +940,7 @@ struct MihomoMitm {
    * 这是这一页回答「为什么慢」的地方，而不是把总耗时再抄一遍。
    */
   private chainVerdict(record: MitmRecord): string {
-    const failed: string = stageSummary(record);
+    const failed: string = recordFailureDetail(record);
     if (failed.length > 0) {
       return failed;
     }
@@ -972,13 +953,24 @@ struct MihomoMitm {
       : parts;
   }
 
+  /**
+   * 详情里的解密证据：双向 HTTP 协议、两段 TLS 的协商结果，或客户端拒绝代理证书时
+   * 它实际发来的 ClientHello。旧记录没有这些字段，返回空列表，页面不补猜。
+   */
+  private detailTlsLines(): string[] {
+    const record = this.selected;
+    if (record === null) {
+      return [];
+    }
+    return tlsMetadataLines(record);
+  }
+
   @Builder
   chip(label: string, primary: boolean, action: () => void) {
-    Text(label)
+    Button(label, { type: ButtonType.Capsule })
       .fontSize(NativeUiTheme.MICRO)
       .height(30)
       .padding({ left: 12, right: 12 })
-      .borderRadius(15)
       .fontColor(primary ? Color.White : $r('app.color.native_text'))
       .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
       .onClick(action)
@@ -988,18 +980,18 @@ struct MihomoMitm {
     Scroll() {
       Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Button('‹')
-          .fontSize(26)
-          .fontColor($r('app.color.native_text'))
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('app.color.native_text')])
+        }
           .width(40)
           .height(40)
-          .padding(0)
           .backgroundColor(Color.Transparent)
+          .accessibilityText('返回')
           .onClick(() => { this.getUIContext().getRouter().back(); })
         Column({ space: 2 }) {
           Text('MITM 抓包').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.native_text'))
-          Text('本机回环代理 · 仅解密名单内域名').fontSize(NativeUiTheme.CAPTION)
+          Text('本机回环代理 · 解密全部域名的 HTTP(S) 流量').fontSize(NativeUiTheme.CAPTION)
             .fontColor($r('app.color.native_muted'))
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.width('100%').alignItems(VerticalAlign.Center)
@@ -1026,7 +1018,7 @@ struct MihomoMitm {
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
         if (!this.scriptsEnabled) {
-          Text('脚本总开关已关闭：代理不加载脚本与模块重写（仍只解密列表内域名）。在「脚本」页可重新打开。')
+          Text('脚本总开关已关闭：代理不加载脚本与模块重写（仍解密全部域名的 HTTP(S) 流量）。在「脚本」页可重新打开。')
             .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_warning')).width('100%')
         }
         Text('把 CA 导入系统或用户证书库后，浏览器/应用才会信任解密连接（导出、检查、安装与移除见「证书向导」）；代理只监听 127.0.0.1，不对外网开放。')
@@ -1064,7 +1056,6 @@ struct MihomoMitm {
           }
           this.refresh();
         })
-        this.chip('导出选中', false, () => { this.exportSelected(); })
         this.chip(this.rulesOpen ? '返回抓包' : `改写规则(${this.userRules.length})`, this.rulesOpen, () => {
           this.rulesOpen = !this.rulesOpen;
           if (this.rulesOpen) {
@@ -1091,26 +1082,15 @@ struct MihomoMitm {
       } else if (this.rulesOpen) {
         this.rewriteRulesEditor()
       } else {
-        TextArea({ text: this.hostsText, placeholder: '要解密的域名，逗号或换行分隔，如 api.example.com, *.example.org' })
-          .fontSize(NativeUiTheme.CAPTION)
-          .height(64)
-          .borderRadius(12)
-          .backgroundColor($r('app.color.native_surface'))
-          .border({ width: 1, color: $r('app.color.native_border') })
-          .onChange((value: string) => {
-            this.hostsText = value;
-          })
-        Row({ space: 8 }) {
-          Text('VPN 运行中保存名单即时生效（代理名单与内核路由），失败时恢复原名单；其余流量走原规则。')
-            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-            .layoutWeight(1)
-          if (this.hostsText.trim().length === 0) {
-            this.chip('+ example.com', false, () => {
-              this.hostsText = 'example.com';
-            })
-          }
-          this.chip('保存名单', true, () => { this.saveHosts(); })
-        }.width('100%').alignItems(VerticalAlign.Center)
+        Column({ space: 4 }) {
+          Text('全局解密（已移除域名限制）')
+            .fontSize(NativeUiTheme.CAPTION).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.native_text')).width('100%')
+          Text('开启后所有域名的 HTTP/HTTPS 流量（全部 TCP 连接）都会经本机代理解密并记录；非 TLS 协议自动回退为透明隧道，不会中断。内核规则下次启动 VPN 生效。')
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+        }.width('100%').padding(12).borderRadius(12)
+        .backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
 
         Row({ space: 8 }) {
           TextInput({
@@ -1142,12 +1122,11 @@ struct MihomoMitm {
           }
         }.width('100%').alignItems(VerticalAlign.Center)
 
-        TextInput({ text: this.queryText, placeholder: '筛选：方法、域名、路径或状态码' })
-          .fontSize(NativeUiTheme.CAPTION)
-          .height(38)
-          .borderRadius(12)
+        Search({ value: this.queryText, placeholder: '筛选：方法、域名、路径或状态码' })
+          .height(NativeUiTheme.SEARCH_HEIGHT)
           .backgroundColor($r('app.color.native_surface'))
-          .border({ width: 1, color: $r('app.color.native_border') })
+          .placeholderColor($r('app.color.native_muted'))
+          .textFont({ size: NativeUiTheme.BODY_MEDIUM })
           .onChange((value: string) => {
             this.queryText = value;
             if (value.trim().length > 0) {
@@ -1156,8 +1135,8 @@ struct MihomoMitm {
           })
         Row({ space: 6 }) {
           ForEach(['all', 'decrypted', 'errors', 'post'], (item: string) => {
-            Button(item === 'all' ? '全部' : item === 'decrypted' ? '仅解密' : item === 'errors' ? '仅错误' : 'POST')
-              .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+            Button(item === 'all' ? '全部' : item === 'decrypted' ? '仅解密' : item === 'errors' ? '仅错误' : 'POST', { type: ButtonType.Capsule })
+              .height(28).fontSize(NativeUiTheme.MICRO)
               .padding({ left: 10, right: 10 })
               .backgroundColor(this.facet === item ? this.accent : $r('app.color.native_surface'))
               .fontColor(this.facet === item ? Color.White : $r('app.color.native_text'))
@@ -1167,18 +1146,18 @@ struct MihomoMitm {
                   this.ensureFullHistory();
                 }
               })
-          }, (item: string) => item)
+          }, (item: string) => `${item}-${this.facet}`)
           Blank()
-          Button(this.rejectQuic ? 'QUIC 回落：开' : 'QUIC 回落：关')
-            .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+          Button(this.rejectQuic ? 'QUIC 回落：开' : 'QUIC 回落：关', { type: ButtonType.Capsule })
+            .height(28).fontSize(NativeUiTheme.MICRO)
             .padding({ left: 10, right: 10 })
             .backgroundColor(this.rejectQuic ? this.accent : $r('app.color.native_surface'))
             .fontColor(this.rejectQuic ? Color.White : $r('app.color.native_text'))
             .onClick(() => { void this.toggleRejectQuic(); })
         }.width('100%')
         Row({ space: 6 }) {
-          Button(this.chainKernel ? '经内核代理：开' : '经内核代理：关')
-            .height(28).fontSize(NativeUiTheme.MICRO).borderRadius(14)
+          Button(this.chainKernel ? '经内核代理：开' : '经内核代理：关', { type: ButtonType.Capsule })
+            .height(28).fontSize(NativeUiTheme.MICRO)
             .padding({ left: 10, right: 10 })
             .backgroundColor(this.chainKernel ? this.accent : $r('app.color.native_surface'))
             .fontColor(this.chainKernel ? Color.White : $r('app.color.native_text'))
@@ -1189,7 +1168,7 @@ struct MihomoMitm {
 
         if (this.visibleRecords().length === 0) {
           Text(this.records.length === 0
-            ? '暂无记录：打开抓包代理并让名单内的应用产生 HTTPS 请求。'
+            ? '暂无记录：打开抓包代理并让任意应用产生 HTTPS 请求。'
             : '没有匹配的记录，试试域名、路径或状态码。')
             .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
         }
@@ -1201,8 +1180,15 @@ struct MihomoMitm {
                   Text(`${record.method} ${record.host}`).fontSize(NativeUiTheme.BODY_MEDIUM)
                     .fontColor($r('app.color.native_text'))
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                  Text(record.tunneled ? '隧道' : '解密').fontSize(NativeUiTheme.MICRO)
-                    .fontColor(record.tunneled ? $r('app.color.native_muted') : $r('app.color.native_success'))
+                  if (contentTypeBadge(record).length > 0) {
+                    Text(contentTypeBadge(record)).fontSize(10)
+                      .fontColor($r('app.color.native_primary'))
+                      .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                      .borderRadius(6)
+                      .backgroundColor($r('app.color.native_background'))
+                  }
+                  Text(captureStateLabel(record)).fontSize(NativeUiTheme.MICRO)
+                    .fontColor(isDecryptedRecord(record) ? $r('app.color.native_success') : $r('app.color.native_warning'))
                   Text(`${record.status}`).fontSize(NativeUiTheme.MICRO)
                     .fontColor(record.status >= 400 ? $r('app.color.native_error') : $r('app.color.native_success'))
                 }.width('100%')
@@ -1215,134 +1201,29 @@ struct MihomoMitm {
                     .fontColor(record.stage === undefined ? $r('app.color.native_muted') : $r('app.color.native_error'))
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
+                if (protocolSummary(record).length > 0) {
+                  Text(protocolSummary(record))
+                    .fontSize(NativeUiTheme.MICRO)
+                    .fontColor($r('app.color.native_muted'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
               }
               .padding(12)
               .width('100%')
               .backgroundColor($r('app.color.native_surface'))
               .borderRadius(12)
-              .border({ width: 1, color: $r('app.color.native_border') })
+              .border({
+                width: this.selected !== null && this.selected.id === record.id ? 2 : 1,
+                color: this.selected !== null && this.selected.id === record.id
+                  ? this.accent
+                  : $r('app.color.native_border')
+              })
               .onClick(() => {
                 this.select(record);
               })
-          }, (record: MitmRecord) => record.id)
+          }, (record: MitmRecord) => `${record.id}-${this.selected !== null && this.selected.id === record.id}`)
         }
         .width('100%')
-
-        if (this.selected !== null) {
-          Column({ space: 4 }) {
-            Text(`详情 ${this.selected.method} ${this.selected.host}${this.selected.path}`)
-              .fontSize(NativeUiTheme.CAPTION).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.native_text')).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-            Text(this.chainVerdict(this.selected))
-              .fontSize(NativeUiTheme.MICRO)
-              .fontColor(this.selected.stage === undefined ? $r('app.color.native_muted') : $r('app.color.native_error'))
-              .width('100%')
-            Row({ space: 8 }) {
-              Button('复制 cURL').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
-                .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
-                .onClick(() => {
-                  if (this.selected === null) return;
-                  const cmd: string = recordToCurl(this.selected, this.reqPreview.text);
-                  void NativeUiStore.invoke('copyText', cmd).then((ok: boolean) => {
-                    this.exportNotice = ok ? '已复制 cURL 命令' : '复制 cURL 失败';
-                  });
-                })
-              Button('复制 HAR').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
-                .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
-                .onClick(() => {
-                  if (this.selected === null) return;
-                  const har: string = recordsToHar([this.selected]);
-                  void NativeUiStore.invoke('copyText', har).then((ok: boolean) => {
-                    this.exportNotice = ok ? '已复制 HAR 1.2 JSON' : '复制 HAR 失败';
-                  });
-                })
-              if (!this.selected.tunneled) {
-                Button(this.replaying ? '重放中…' : '重放请求').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
-                  .backgroundColor(this.accent).fontColor(Color.White)
-                  .enabled(!this.replaying)
-                  .onClick(() => { void this.replaySelected(); })
-              }
-              if (this.selected.stage === 'client-tls') {
-                Button('移除此域名').height(28).fontSize(NativeUiTheme.MICRO).borderRadius(12)
-                  .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_error'))
-                  .onClick(() => {
-                    if (this.selected === null) return;
-                    void this.excludeHostFromMitm(this.selected.host);
-                  })
-              }
-            }.width('100%')
-            if (this.replayResult !== null) {
-              Column({ space: 4 }) {
-                Text(this.replayResult.ok
-                  ? `重放响应：HTTP ${this.replayResult.status} · ${this.replayResult.durationMs}ms`
-                  : `重放失败（${this.replayResult.durationMs}ms）：${this.replayResult.error}`)
-                  .fontSize(NativeUiTheme.MICRO)
-                  .fontColor(this.replayResult.ok ? $r('app.color.native_success') : $r('app.color.native_error'))
-                  .width('100%')
-                if (this.replayResult.preview.length > 0) {
-                  Text(this.replayResult.preview)
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
-                    .fontFamily('monospace').maxLines(6).textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%')
-                }
-              }
-              .width('100%')
-              .padding(8)
-              .borderRadius(10)
-              .backgroundColor($r('app.color.native_background'))
-            }
-            if (this.detailSegments(this.selected).length > 0) {
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(this.detailSegments(this.selected), (segment: TimingSegment) => {
-                  Text(`${segment.label} ${segment.ms}ms`)
-                    .fontSize(NativeUiTheme.MICRO)
-                    .fontColor($r('app.color.native_text'))
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                    .margin({ right: 6, bottom: 4 })
-                    .borderRadius(8)
-                    .backgroundColor($r('app.color.native_background'))
-                    .border({ width: 1, color: $r('app.color.native_border') })
-                }, (segment: TimingSegment) => segment.label)
-              }.width('100%')
-            }
-            Scroll() {
-              Column({ space: 6 }) {
-                Text('请求 body').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-                if (this.reqPreview.text.length > 0) {
-                  Text(this.reqPreview.text)
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text')).fontFamily('monospace')
-                }
-                if (bodyNotice(this.reqPreview, '（空）').length > 0) {
-                  Text(bodyNotice(this.reqPreview, '（空）'))
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-                }
-                if (bodyCaption(this.reqPreview).length > 0) {
-                  Text(bodyCaption(this.reqPreview))
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-                }
-                Text('响应 body').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-                if (this.respPreview.text.length > 0) {
-                  Text(this.respPreview.text)
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text')).fontFamily('monospace')
-                }
-                if (bodyNotice(this.respPreview, '（空）').length > 0) {
-                  Text(bodyNotice(this.respPreview, '（空）'))
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-                }
-                if (bodyCaption(this.respPreview).length > 0) {
-                  Text(bodyCaption(this.respPreview))
-                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
-                }
-              }.alignItems(HorizontalAlign.Start).width('100%')
-            }.height(140).width('100%')
-          }
-          .width('100%')
-          .padding(12)
-          .borderRadius(16)
-          .backgroundColor($r('app.color.native_surface'))
-          .border({ width: 1, color: $r('app.color.native_border') })
-        }
       }
       }
       .padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 8, bottom: 16 })
@@ -1353,6 +1234,306 @@ struct MihomoMitm {
     .height('100%')
     .backgroundColor($r('app.color.native_background'))
     .scrollBar(BarState.Auto)
+    .bindSheet($$this.detailOpen, this.recordDetailSheet(), {
+      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
+      dragBar: true,
+      showClose: true,
+      backgroundColor: $r('app.color.native_surface'),
+      onDisappear: () => {
+        this.detailOpen = false;
+      }
+    })
+  }
+
+  @Builder
+  recordDetailSheet() {
+    Column({ space: 8 }) {
+      if (this.selected !== null) {
+        Row({ space: 6 }) {
+          Text(this.selectedPositionLabel())
+            .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+          Blank()
+          Button('上一条', { type: ButtonType.Capsule }).height(28).fontSize(NativeUiTheme.MICRO)
+            .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+            .enabled(this.selectedIndexInVisible() > 0)
+            .onClick(() => { this.stepSelected(-1); })
+          Button('下一条', { type: ButtonType.Capsule }).height(28).fontSize(NativeUiTheme.MICRO)
+            .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+            .enabled(this.selectedIndexInVisible() >= 0 && this.selectedIndexInVisible() < this.visibleRecords().length - 1)
+            .onClick(() => { this.stepSelected(1); })
+          Button('导出', { type: ButtonType.Capsule }).height(28).fontSize(NativeUiTheme.MICRO)
+            .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_primary'))
+            .onClick(() => { void this.exportSelected(); })
+        }.width('100%').alignItems(VerticalAlign.Center)
+
+        Text(`详情 ${this.selected.method} ${this.selected.host}${this.selected.path}`)
+          .fontSize(NativeUiTheme.CAPTION).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.native_text')).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+
+        Row({ space: 6 }) {
+          ForEach(['overview', 'request', 'response'], (tab: string) => {
+            Button(tab === 'overview' ? '概览' : tab === 'request' ? '请求' : '响应', { type: ButtonType.Capsule })
+              .height(28).fontSize(NativeUiTheme.MICRO)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(this.detailTab === tab ? this.accent : $r('app.color.native_background'))
+              .fontColor(this.detailTab === tab ? Color.White : $r('app.color.native_text'))
+              .onClick(() => { this.detailTab = tab; })
+          }, (tab: string) => `${tab}-${this.detailTab}`)
+          Blank()
+          Button('复制 cURL', { type: ButtonType.Capsule }).height(28).fontSize(NativeUiTheme.MICRO)
+            .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+            .onClick(() => {
+              if (this.selected === null) return;
+              const cmd: string = recordToCurl(this.selected, this.reqPreview.text);
+              void NativeUiStore.invoke('copyText', cmd).then((ok: boolean) => {
+                this.exportNotice = ok ? '已复制 cURL 命令' : '复制 cURL 失败';
+              });
+            })
+          Button('复制 HAR', { type: ButtonType.Capsule }).height(28).fontSize(NativeUiTheme.MICRO)
+            .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+            .onClick(() => {
+              if (this.selected === null) return;
+              const har: string = recordsToHar([this.selected]);
+              void NativeUiStore.invoke('copyText', har).then((ok: boolean) => {
+                this.exportNotice = ok ? '已复制 HAR 1.2 JSON' : '复制 HAR 失败';
+              });
+            })
+        }.width('100%')
+
+        if (this.exportNotice.length > 0) {
+          Text(this.exportNotice).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_primary')).width('100%')
+        }
+
+        Scroll() {
+          Column({ space: 8 }) {
+            if (this.detailTab === 'overview') {
+              Text(this.chainVerdict(this.selected))
+                .fontSize(NativeUiTheme.MICRO)
+                .fontColor(this.selected.stage === undefined ? $r('app.color.native_muted') : $r('app.color.native_error'))
+                .width('100%')
+              if (this.detailTlsLines().length > 0) {
+                Column({ space: 2 }) {
+                  ForEach(this.detailTlsLines(), (line: string, index: number) => {
+                    Text(line)
+                      .fontSize(NativeUiTheme.MICRO)
+                      .fontColor($r('app.color.native_muted'))
+                      .width('100%')
+                  }, (line: string, index: number) => `${index}-${line}`)
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(10)
+                .backgroundColor($r('app.color.native_background'))
+              }
+              if (isDecryptedRecord(this.selected)) {
+                Row({ space: 8 }) {
+                  Button(this.replaying ? '重放中…' : '重放请求').height(30).fontSize(NativeUiTheme.MICRO).borderRadius(12)
+                    .backgroundColor(this.accent).fontColor(Color.White)
+                    .enabled(!this.replaying)
+                    .onClick(() => { void this.replaySelected(); })
+                }.width('100%')
+              }
+              if (this.replayResult !== null) {
+                Column({ space: 4 }) {
+                  Text(this.replayResult.ok
+                    ? `重放响应：HTTP ${this.replayResult.status} · ${this.replayResult.durationMs}ms`
+                    : `重放失败（${this.replayResult.durationMs}ms）：${this.replayResult.error}`)
+                    .fontSize(NativeUiTheme.MICRO)
+                    .fontColor(this.replayResult.ok ? $r('app.color.native_success') : $r('app.color.native_error'))
+                    .width('100%')
+                  if (this.replayResult.preview.length > 0) {
+                    Text(this.replayResult.preview)
+                      .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').maxLines(8).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(10)
+                .backgroundColor($r('app.color.native_background'))
+              }
+              if (this.detailSegments(this.selected).length > 0) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.detailSegments(this.selected), (segment: TimingSegment) => {
+                    Text(`${segment.label} ${segment.ms}ms`)
+                      .fontSize(NativeUiTheme.MICRO)
+                      .fontColor($r('app.color.native_text'))
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .margin({ right: 6, bottom: 4 })
+                      .borderRadius(8)
+                      .backgroundColor($r('app.color.native_background'))
+                      .border({ width: 1, color: $r('app.color.native_border') })
+                  }, (segment: TimingSegment) => segment.label)
+                }.width('100%')
+              }
+              if (parseQueryParams(this.selected.path).length > 0) {
+                Text(`Query 参数 (${parseQueryParams(this.selected.path).length})`)
+                  .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                Column({ space: 2 }) {
+                  ForEach(parseQueryParams(this.selected.path), (line: string, index: number) => {
+                    Text(line).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').width('100%')
+                  }, (line: string, index: number) => `q-${index}-${line}`)
+                }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.native_background'))
+              }
+            } else if (this.detailTab === 'request') {
+              if (parseQueryParams(this.selected.path).length > 0) {
+                Text(`Query 参数 (${parseQueryParams(this.selected.path).length})`)
+                  .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                Column({ space: 2 }) {
+                  ForEach(parseQueryParams(this.selected.path), (line: string, index: number) => {
+                    Text(line).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').width('100%')
+                  }, (line: string, index: number) => `rq-${index}-${line}`)
+                }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.native_background'))
+              }
+              Text(`请求头 (${headerLines(this.selected.reqHeaders).length})`)
+                .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+              if (headerLines(this.selected.reqHeaders).length > 0) {
+                Column({ space: 2 }) {
+                  ForEach(headerLines(this.selected.reqHeaders), (line: string, index: number) => {
+                    Text(line).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').width('100%')
+                  }, (line: string, index: number) => `rh-${index}-${line}`)
+                }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.native_background'))
+              } else {
+                Text('（无请求头）').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+              }
+              Row({ space: 6 }) {
+                Text('请求 body').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                if (bodyKindBadge(this.reqPreview.kind).length > 0) {
+                  Text(bodyKindBadge(this.reqPreview.kind)).fontSize(10).fontColor($r('app.color.native_primary'))
+                    .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(6)
+                    .backgroundColor($r('app.color.native_background'))
+                }
+                Blank()
+                if (this.reqPreview.truncated && this.reqPreviewLimit < MITM_EXPORT_BODY_LIMIT) {
+                  Button('展开更多').height(24).fontSize(10).borderRadius(10)
+                    .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_primary'))
+                    .onClick(() => { this.expandPreview('request'); })
+                }
+                if (this.reqPreview.text.length > 0) {
+                  Button('复制').height(24).fontSize(10).borderRadius(10)
+                    .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+                    .onClick(() => { this.copyPreviewBody('request'); })
+                }
+              }.width('100%').alignItems(VerticalAlign.Center)
+              Column({ space: 6 }) {
+                if (this.reqPreview.text.length > 0) {
+                  Text(this.reqPreview.text)
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text')).fontFamily('monospace')
+                    .width('100%')
+                }
+                if (bodyNotice(this.reqPreview, '（空）').length > 0) {
+                  Text(bodyNotice(this.reqPreview, '（空）'))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                }
+                if (bodyCaption(this.reqPreview).length > 0) {
+                  Text(bodyCaption(this.reqPreview))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                }
+                if (this.reqPreview.decoded.length > 0) {
+                  Row({ space: 6 }) {
+                    Text(`内嵌解码 (${this.reqPreview.decoded.length})`)
+                      .fontSize(NativeUiTheme.MICRO).fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.native_primary'))
+                    Blank()
+                    Button('复制解码').height(22).fontSize(10).borderRadius(10)
+                      .backgroundColor($r('app.color.native_surface')).fontColor($r('app.color.native_text'))
+                      .onClick(() => { this.copyDecodedBlocks('request'); })
+                  }.width('100%').alignItems(VerticalAlign.Center)
+                  ForEach(this.reqPreview.decoded, (block: string, index: number) => {
+                    Text(block)
+                      .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').width('100%')
+                      .padding(8).borderRadius(8).backgroundColor($r('app.color.native_surface'))
+                  }, (block: string, index: number) => `req-dec-${index}-${block.length}`)
+                }
+              }.alignItems(HorizontalAlign.Start).width('100%').padding(10).borderRadius(10)
+              .backgroundColor($r('app.color.native_background'))
+            } else {
+              Text(`响应头 (${headerLines(this.selected.respHeaders).length})`)
+                .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+              if (headerLines(this.selected.respHeaders).length > 0) {
+                Column({ space: 2 }) {
+                  ForEach(headerLines(this.selected.respHeaders), (line: string, index: number) => {
+                    Text(line).fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').width('100%')
+                  }, (line: string, index: number) => `sh-${index}-${line}`)
+                }.width('100%').padding(10).borderRadius(10).backgroundColor($r('app.color.native_background'))
+              } else {
+                Text('（无响应头）').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+              }
+              Row({ space: 6 }) {
+                Text('响应 body').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted'))
+                if (bodyKindBadge(this.respPreview.kind).length > 0) {
+                  Text(bodyKindBadge(this.respPreview.kind)).fontSize(10).fontColor($r('app.color.native_primary'))
+                    .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(6)
+                    .backgroundColor($r('app.color.native_background'))
+                }
+                Blank()
+                if (this.respPreview.truncated && this.respPreviewLimit < MITM_EXPORT_BODY_LIMIT) {
+                  Button('展开更多').height(24).fontSize(10).borderRadius(10)
+                    .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_primary'))
+                    .onClick(() => { this.expandPreview('response'); })
+                }
+                if (this.respPreview.text.length > 0) {
+                  Button('复制').height(24).fontSize(10).borderRadius(10)
+                    .backgroundColor($r('app.color.native_background')).fontColor($r('app.color.native_text'))
+                    .onClick(() => { this.copyPreviewBody('response'); })
+                }
+              }.width('100%').alignItems(VerticalAlign.Center)
+              Column({ space: 6 }) {
+                if (this.respPreview.text.length > 0) {
+                  Text(this.respPreview.text)
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text')).fontFamily('monospace')
+                    .width('100%')
+                }
+                if (bodyNotice(this.respPreview, '（空）').length > 0) {
+                  Text(bodyNotice(this.respPreview, '（空）'))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                }
+                if (bodyCaption(this.respPreview).length > 0) {
+                  Text(bodyCaption(this.respPreview))
+                    .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_muted')).width('100%')
+                }
+                if (this.respPreview.decoded.length > 0) {
+                  Row({ space: 6 }) {
+                    Text(`内嵌解码 (${this.respPreview.decoded.length})`)
+                      .fontSize(NativeUiTheme.MICRO).fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.native_primary'))
+                    Blank()
+                    Button('复制解码').height(22).fontSize(10).borderRadius(10)
+                      .backgroundColor($r('app.color.native_surface')).fontColor($r('app.color.native_text'))
+                      .onClick(() => { this.copyDecodedBlocks('response'); })
+                  }.width('100%').alignItems(VerticalAlign.Center)
+                  ForEach(this.respPreview.decoded, (block: string, index: number) => {
+                    Text(block)
+                      .fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_text'))
+                      .fontFamily('monospace').width('100%')
+                      .padding(8).borderRadius(8).backgroundColor($r('app.color.native_surface'))
+                  }, (block: string, index: number) => `resp-dec-${index}-${block.length}`)
+                }
+              }.alignItems(HorizontalAlign.Start).width('100%').padding(10).borderRadius(10)
+              .backgroundColor($r('app.color.native_background'))
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ bottom: 20 })
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Top)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14, top: 8, bottom: 14 })
+    .alignItems(HorizontalAlign.Start)
   }
 
   /** Opens or closes the wizard; opening auto-generates the CA if missing and checks the user CA store. */
@@ -1563,13 +1744,15 @@ struct MihomoMitm {
                 .fontSize(NativeUiTheme.MICRO)
                 .fontColor(rule.enabled ? $r('app.color.native_text') : $r('app.color.native_muted'))
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-              Button(rule.enabled ? '启用中' : '已停用')
-                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
-                .backgroundColor(rule.enabled ? this.accent : $r('app.color.native_background'))
-                .fontColor(rule.enabled ? Color.White : $r('app.color.native_text'))
-                .onClick(() => { void this.toggleUserRule(rule.id); })
-              Button('删除')
-                .height(26).fontSize(NativeUiTheme.MICRO).borderRadius(13).padding({ left: 8, right: 8 })
+              Toggle({ type: ToggleType.Switch, isOn: rule.enabled })
+                .selectedColor(this.accent)
+                .onChange((isOn: boolean) => {
+                  if (isOn !== rule.enabled) {
+                    void this.toggleUserRule(rule.id);
+                  }
+                })
+              Button('删除', { type: ButtonType.Capsule })
+                .height(28).fontSize(NativeUiTheme.MICRO).padding({ left: 10, right: 10 })
                 .backgroundColor($r('app.color.native_background'))
                 .fontColor($r('app.color.native_error'))
                 .onClick(() => { void this.removeUserRule(rule.id); })

@@ -337,6 +337,24 @@ export function filterRows(rows: ConnectionRow[], query: string): ConnectionRow[
   return matched;
 }
 
+/** Sorts live connection rows by 'time' (newest), 'traffic' (desc), 'download' (desc), or 'host' (asc). */
+export function sortConnectionRows(rows: ConnectionRow[], sortBy: string): ConnectionRow[] {
+  const copy = rows.slice();
+  if (sortBy === 'traffic') {
+    copy.sort((a: ConnectionRow, b: ConnectionRow): number => (b.upload + b.download) - (a.upload + a.download));
+    return copy;
+  }
+  if (sortBy === 'download') {
+    copy.sort((a: ConnectionRow, b: ConnectionRow): number => b.download - a.download);
+    return copy;
+  }
+  if (sortBy === 'host') {
+    copy.sort((a: ConnectionRow, b: ConnectionRow): number => a.host.localeCompare(b.host));
+    return copy;
+  }
+  return copy;
+}
+
 /** RFC 4180 header for the streamed CSV export (no sensitive headers stored). */
 export function connectionCsvHeader(): string {
   return 'time,host,type,network,source,destination,process,rule,chain,upload,download';
@@ -361,4 +379,31 @@ export function toCsvLine(row: ConnectionRow): string {
     out.push(csvCell(cells[i]));
   }
   return out.join(',');
+}
+
+/**
+ * Parses Go core `getRequests` JSON array (`[]*statistic.TrackerInfo`) into
+ * `ConnectionRow[]`, newest first, capped at `maxRows`.
+ */
+export function parseRequestsArray(raw: string, nowMs: number, maxRows: number = MAX_ROWS): ConnectionRow[] {
+  if (raw.trim().length === 0) {
+    return [];
+  }
+  try {
+    const parsed: Object = JSON.parse(raw) as Object;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const items = parsed as ConnLike[];
+    const rows: ConnectionRow[] = [];
+    for (let i = items.length - 1; i >= 0 && rows.length < maxRows; i--) {
+      const item = items[i];
+      if (item !== null && item !== undefined && typeof item === 'object' && typeof item.id === 'string') {
+        rows.push(toRow(item, nowMs));
+      }
+    }
+    return rows;
+  } catch (_) {
+    return [];
+  }
 }

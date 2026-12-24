@@ -2,7 +2,7 @@
  * Stored `[Argument]` values for a module, and the pure rules that turn
  * "declared + stored" into the `$argument` object a module script sees.
  *
- * Values stay strings: Surge and Loon both hand scripts string values, and a
+ * Values stay strings: module declarations hand scripts string values, and a
  * switch is read as `"true"` / `"false"`. Nothing here touches the filesystem —
  * the caller injects an `ArgumentIo`, so the same rules run on device and in
  * the node tests. The engine (`mihomo-bridge/script`) validates the map again

@@ -8,7 +8,6 @@ const f = fixture();
 // The CSPRNG and the N-API bridge are not exercised here: this test only pins the
 // pure byte->alphabet mapping that both the sync generator and its fallback use.
 f.stubs['@ohos.security.cryptoFramework'] = { default: { createRandom: () => ({ generateRandomSync: n => ({ data: new Uint8Array(n) }) }) } };
-f.stubs['./MihomoBridge'] = {};
 f.stubs['@ohos.app.ability.common'] = { default: {} };
 const mod = f.load('MihomoController', path.join(ROOT, 'mihomo/app/ets/core'));
 

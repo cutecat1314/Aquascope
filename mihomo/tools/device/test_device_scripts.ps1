@@ -389,19 +389,27 @@ $newest = Get-MitmDevLine -Lines @('mihomo-dev mitm-state records=1 nonce=1', 'm
 Check -Condition ($newest -like '*id=b*') -What 'the newest mitm-record line is the one taken'
 Check -Condition ((Get-MitmDevLine -Lines @('mihomo-dev mitm-prefs nonce=1') -Marker 'mitm-record') -eq '') -What 'a missing marker answers an empty line, not a guess'
 
-$goodRules = '{"rules":[{"type":"DomainSuffix","payload":"example.com","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}'
+$globalRule = '{"type":"And","payload":"((NOT,(!(InName,mitm-out))) && (Network,tcp))","proxy":"MITM"}'
+$goodRules = '{"rules":[' + $globalRule + ',{"type":"Match","payload":"","proxy":"DIRECT"}]}'
 $rules = Test-MitmRules -Body $goodRules -MitmHost 'example.com'
-Check -Condition ($rules.Problems.Count -eq 0 -and $rules.MatchLast -and $rules.MitmRules -eq 1 -and $rules.Total -eq 2) -What 'an injected rule ahead of a final MATCH passes' -Detail ($rules.Problems -join '; ')
+Check -Condition ($rules.Problems.Count -eq 0 -and $rules.MatchLast -and $rules.MitmRules -eq 1 -and $rules.Total -eq 2) -What 'the global capture-all rule ahead of a final MATCH passes' -Detail ($rules.Problems -join '; ')
 $rules = Test-MitmRules -Body '{"rules":[{"type":"Match","payload":"","proxy":"DIRECT"}]}' -MitmHost 'example.com'
-Check -Condition (($rules.Problems -join ';') -like '*no MITM rule*') -What 'a kernel without the MITM route fails' -Detail ($rules.Problems -join '; ')
-$rules = Test-MitmRules -Body '{"rules":[{"type":"Match","payload":"","proxy":"DIRECT"},{"type":"DomainSuffix","payload":"example.com","proxy":"MITM"}]}' -MitmHost 'example.com'
+Check -Condition (($rules.Problems -join ';') -like '*no rule routes traffic to the MITM proxy*') -What 'a kernel without the MITM route fails' -Detail ($rules.Problems -join '; ')
+$rules = Test-MitmRules -Body ('{"rules":[{"type":"Match","payload":"","proxy":"DIRECT"},' + $globalRule + ']}') -MitmHost 'example.com'
 Check -Condition (($rules.Problems -join ';') -like '*behind MATCH*') -What 'a MITM rule that MATCH shadows fails'
-$rules = Test-MitmRules -Body '{"rules":[{"type":"DomainSuffix","payload":"example.com","proxy":"MITM"},{"type":"DomainSuffix","payload":"other","proxy":"DIRECT"}]}' -MitmHost 'example.com'
+$rules = Test-MitmRules -Body ('{"rules":[' + $globalRule + ',{"type":"DomainSuffix","payload":"other","proxy":"DIRECT"}]}') -MitmHost 'example.com'
 Check -Condition (($rules.Problems -join ';') -like '*MATCH is not the last rule*') -What 'MATCH not being the last rule fails'
-$rules = Test-MitmRules -Body '{"rules":[{"type":"DomainSuffix","payload":"other.example","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}' -MitmHost 'example.com'
-Check -Condition (($rules.Problems -join ';') -like '*no MITM rule for example.com*') -What 'a MITM rule for another host does not count'
-$rules = Test-MitmRules -Body '{"rules":[{"type":"DomainWildcard","payload":"example.org","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}' -MitmHost '*.example.org'
-Check -Condition ($rules.Problems.Count -eq 0) -What 'a wildcard allow-list entry matches its suffix rule'
+$rules = Test-MitmRules -Body '{"rules":[{"type":"DomainSuffix","payload":"example.com","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}' -MitmHost 'example.com'
+Check -Condition (($rules.Problems -join ';') -like '*no global capture-all MITM rule*') -What 'a per-host allow-list rule alone no longer counts as capture-all' -Detail ($rules.Problems -join '; ')
+$documentShape = '{"rules":[{"type":"And","payload":"((NOT,((InName,mitm-out))),(Network,tcp))","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}'
+$rules = Test-MitmRules -Body $documentShape -MitmHost 'example.com'
+Check -Condition ($rules.Problems.Count -eq 0) -What 'the document-shape global capture rule is recognised' -Detail ($rules.Problems -join '; ')
+$wrongChain = '{"rules":[{"type":"And","payload":"((NOT,(!(InName,other-out))) && (Network,tcp))","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}'
+$rules = Test-MitmRules -Body $wrongChain -MitmHost 'example.com'
+Check -Condition ($rules.Problems.Count -gt 0) -What 'a global rule with the wrong bypass listener is not accepted'
+$udpOnly = '{"rules":[{"type":"And","payload":"((NOT,(!(InName,mitm-out))) && (Network,udp))","proxy":"MITM"},{"type":"Match","payload":"","proxy":"DIRECT"}]}'
+$rules = Test-MitmRules -Body $udpOnly -MitmHost 'example.com'
+Check -Condition ($rules.Problems.Count -gt 0) -What 'a UDP-only AND rule is not a capture-all TCP rule'
 $rules = Test-MitmRules -Body 'oops' -MitmHost 'example.com'
 Check -Condition (($rules.Problems -join ';') -like '*not JSON*') -What 'a garbage rules body is rejected, not parsed loosely'
 
@@ -424,6 +432,15 @@ $verdict = Test-MitmRecord -Fields $refused -MitmHost 'example.com' -AllowRefuse
 Check -Condition ($verdict.Problems.Count -eq 0 -and $verdict.Refused) -What 'a refused handshake counts as "reached the proxy" only when asked'
 $verdict = Test-MitmRecord -Fields @{} -MitmHost 'example.com'
 Check -Condition (($verdict.Problems -join ';') -like '*no mitm-record line*') -What 'a missing record line fails'
+$browser = $fields.Clone()
+$browser['authMasked'] = 'none'
+$verdict = Test-MitmRecord -Fields $browser -MitmHost 'example.com'
+Check -Condition ($verdict.Problems.Count -gt 0) -What 'the default decrypted exchange still rejects an unmasked/missing Authorization header'
+$verdict = Test-MitmRecord -Fields $browser -MitmHost 'example.com' -AllowUnmasked
+Check -Condition ($verdict.Problems.Count -eq 0 -and -not $verdict.Refused) -What 'a browser GET without Authorization can prove a successful kernel hop'
+$browser['respBody'] = 'false'
+$verdict = Test-MitmRecord -Fields $browser -MitmHost 'example.com' -AllowUnmasked
+Check -Condition ($verdict.Problems.Count -gt 0) -What 'the browser hop allowance never excuses a missing captured body'
 
 $caFixture = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path 'test\fixtures\mitm-wizard-test-ca.pem'
 $ca = Test-MitmCaCertificate -Pem (Get-Content -LiteralPath $caFixture -Raw)
@@ -482,6 +499,18 @@ try {
 
     Check -Condition (-not $silent.Ok) -What 'a mode that never answers is reported unanswered, not guessed'
 } finally { Set-Item Function:Invoke-Hdc -Value $originalInvokeHdc }
+
+Write-Output '== MITM body cleanup judge'
+$exactClean = Test-MitmBodyCleanup -Before 10 -After 1 -Removed 9 -Keep 1
+Check -Condition ($exactClean.Problems.Count -eq 0) -What 'exact cleanup passes' -Detail ($exactClean.Problems -join '; ')
+$ringEvictedClean = Test-MitmBodyCleanup -Before 42 -After 1 -Removed 34 -Keep 1
+Check -Condition ($ringEvictedClean.Problems.Count -eq 0) -What 'cleanup after concurrent ring eviction passes when 1 body remains' -Detail ($ringEvictedClean.Problems -join '; ')
+$zeroRemoved = Test-MitmBodyCleanup -Before 10 -After 1 -Removed 0 -Keep 1
+Check -Condition ($zeroRemoved.Problems.Count -gt 0) -What 'removing zero bodies fails when multiple existed'
+$noDrop = Test-MitmBodyCleanup -Before 10 -After 10 -Removed 2 -Keep 1
+Check -Condition ($noDrop.Problems.Count -gt 0) -What 'cleanup that does not reduce the body count fails'
+$incomplete = Test-MitmBodyCleanup -Before 10 -After 5 -Removed 3 -Keep 1
+Check -Condition ($incomplete.Problems.Count -gt 0) -What 'cleanup leaving extra bodies without removing enough fails'
 
 Write-Output '== MITM loopback probe'
 $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)

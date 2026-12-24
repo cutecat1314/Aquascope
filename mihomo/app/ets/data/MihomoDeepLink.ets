@@ -31,7 +31,7 @@ export const DEEP_LINK_MAX_LENGTH: number = 256;
 export const DEEP_LINK_SEQUENCE_KEY: string = 'mihomoDeepLinkSeq';
 
 const PREFIX: string = DEEP_LINK_SCHEME + '://';
-const FOCUS_VALUES: string[] = ['subscription', 'rules', 'dns', 'settings'];
+const FOCUS_VALUES: string[] = ['subscription', 'rules', 'dns', 'sniffer', 'tun', 'network', 'settings', 'logs', 'toolbox', 'resources', 'stats'];
 /** Hosts that would change state; kept as a list so the refusal is explicit. */
 const REFUSED_HOSTS: string[] = [
   'import', 'update', 'enable', 'disable', 'remove', 'delete', 'run', 'start',

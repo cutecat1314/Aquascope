@@ -277,7 +277,7 @@ export function validateModuleSource(url: string): string {
 }
 
 /**
- * Hash of a module's source URL, recorded at import/update time (Loon keeps the
+ * Hash of a module's source URL, recorded at import/update time (keeps the
  * same fact as `#!source`). Pasted modules have no URL and therefore no hash.
  */
 export function moduleSourceHash(source: string): string {
@@ -438,7 +438,7 @@ export function splitArgumentFields(text: string): string[] {
 }
 
 /**
- * Reads one `[Argument]` line in the Surge / Loon form
+ * Reads one `[Argument]` line in the standard module declaration form
  * `key = kind, default[, option|option][, desc=…][, type=…]`.
  * A line this parser does not understand is reported, never silently dropped.
  */

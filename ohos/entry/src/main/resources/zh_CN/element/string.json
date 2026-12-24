@@ -2747,6 +2747,10 @@
     {
       "name": "native_legacy_settings_note",
       "value": "旧版抓包设置已停用；网络、外观与证书请从 mihomo 控制台进入。"
+    },
+    {
+      "name": "pasteboard_permission_reason",
+      "value": "用于从剪贴板导入代理订阅链接或分应用包名配置"
     }
   ]
 }

@@ -205,7 +205,7 @@ export class ScriptTaskHost implements CronSink {
       return;
     }
     this.started = true;
-    // `enable=false` 的声明保留在文本里但不调度、不触发（与 Loon 一致）。
+    // `enable=false` 的声明保留在文本里但不调度、不触发。
     const active: ScriptRule[] = parsed.rules.filter((rule: ScriptRule): boolean => rule.enabled !== false);
     this.rules = active;
     if (this.port.engineReady()) {

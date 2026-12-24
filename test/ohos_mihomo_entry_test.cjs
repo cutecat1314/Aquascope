@@ -2,13 +2,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { fixture, tick, deferred, ts } = require('./support/ohos_runtime.cjs');
+const { fixture, tick, ts } = require('./support/ohos_runtime.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 
 function deprecatedContextCalls(source, name) {
-  // AST traversal ignores comments and strings; ArkUI decorators can produce
-  // parse diagnostics, but the actual call nodes are still visible.
   const ast = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const calls = [];
   function visit(node) {
@@ -40,10 +38,11 @@ test('production ArkTS trees reject deprecated context calls without flagging co
   }
 });
 
-function setup(debug) {
+function setupEntryAbility(debug) {
   const f = fixture();
   const calls = [];
   let requests = 0;
+  let shutdownCalled = 0;
   f.stubs.BuildProfile.default.DEBUG = debug;
   f.stubs['@kit.ArkData'].preferences = { getPreferences: async () => ({
     get: async () => 'x'.repeat(32),
@@ -56,114 +55,134 @@ function setup(debug) {
       destroy() {},
     }),
   };
+  const coreStub = {
+    CoreManager: {
+      getInstance: () => ({
+        startVpn: async (ctx) => { calls.push(['start', ctx.abilityInfo.bundleName]); return 12; },
+        stopVpn: async (ctx) => { calls.push(['stop', ctx.abilityInfo.bundleName]); },
+        shutdown: () => { shutdownCalled++; },
+      }),
+    },
+  };
+  f.stubs['../mihomo/core/CoreManager'] = coreStub;
+  f.stubs['./CoreManager'] = coreStub;
   const vpn = f.stubs['@kit.NetworkKit'].vpnExtension;
-  vpn.startVpnExtensionAbility = async want => calls.push(['start', want]);
-  vpn.stopVpnExtensionAbility = async want => calls.push(['stop', want]);
+  vpn.startVpnExtensionAbility = async () => {};
+  vpn.stopVpnExtensionAbility = async () => {};
   const Ability = f.load('../entryability/EntryAbility').default;
   const ability = new Ability();
   ability.context = { abilityInfo: { bundleName: 'com.aquascope.app' } };
-  return { ability, calls, requests: () => requests };
+  return { ability, calls, requests: () => requests, shutdownCalled: () => shutdownCalled };
 }
 
 test('release EntryAbility ignores developer VPN commands on warm launch', async () => {
-  const f = setup(false);
+  const f = setupEntryAbility(false);
   f.ability.onNewWant({ parameters: { mihomoDev: 'start' } }, {});
   await tick();
   assert.deepEqual(f.calls, []);
   assert.equal(f.requests(), 0);
 });
 
-test('debug EntryAbility dispatches repeated warm-launch commands to the declared extension', async () => {
-  const f = setup(true);
+test('debug EntryAbility dispatches start/stop through CoreManager and shuts down on destroy', async () => {
+  const f = setupEntryAbility(true);
   f.ability.onNewWant({ parameters: { mihomoDev: 'start' } }, {});
   await tick();
   f.ability.onNewWant({ parameters: { mihomoDev: 'stop' } }, {});
   await tick();
-  assert.deepEqual(f.calls.map(call => call[0]), ['start', 'stop']);
-  for (const [, want] of f.calls) {
-    assert.equal(want.abilityName, 'MihomoVpnAbility');
-    assert.equal(want.bundleName, 'com.aquascope.app');
-  }
+  assert.deepEqual(f.calls, [['start', 'com.aquascope.app'], ['stop', 'com.aquascope.app']]);
   assert.equal(f.requests(), 1);
+  f.ability.onDestroy();
+  assert.equal(f.shutdownCalled(), 1);
 });
 
-function vpnSetup(startOk, filter) {
+function setupAquascopeVpn(opts = {}) {
   const f = fixture();
   const events = [];
-  let config;
-  f.stubs['../core/MihomoController'] = { MihomoController: class {
-    async start() { return { ok: startOk, stage: 'start', error: 'fixture failure', elapsedMs: 1 }; }
-    apiClient() { return null; }
-  } };
-  f.stubs['../core/RawConfig'] = { loadKernelConfig: async () => ({ text: 'fixture template', source: 'persisted' }) };
-  f.stubs['../core/StartupMetrics'] = { recordStartup: () => {} };
-  if (filter) {
-    f.stubs['../data/VpnAppFilterStore'] = { loadVpnAppFilter: async () => filter };
-  }
-  f.stubs['libmihomo_napi.so'].default = {
-    setLogLevel: () => ({ ok: true }),
-    stop: () => { events.push('stop'); return { ok: true }; },
+  const published = [];
+  let createdConfig = null;
+  let sendCalls = 0;
+
+  f.stubs['@kit.BasicServicesKit'].commonEventManager = {
+    publish: (event, options, cb) => {
+      published.push({ event, options });
+      if (cb) cb(null);
+    },
   };
-  f.connection.create = async value => { config = value; return 12; };
-  f.connection.destroy = () => { events.push('destroy'); return new Promise(() => {}); };
-  const Ability = f.load('../mihomo/vpn/MihomoVpnAbility').default;
-  const ability = new Ability();
-  ability.context = { filesDir: '/module/files', applicationInfo: { name: 'com.aquascope.app' } };
-  return { ability, events, config: () => config };
-}
+  f.stubs['libentry.so'].default.sendTunFd = (sockPath, fd, timeoutMs) => {
+    sendCalls++;
+    events.push(['sendTunFd', sockPath, fd, timeoutMs]);
+    return opts.sendResult ?? 0;
+  };
+  f.connection.protectProcessNet = async () => {
+    events.push('protectProcessNet');
+    if (opts.protectError) throw new Error('protect unavailable');
+  };
+  f.connection.create = async (cfg) => {
+    createdConfig = cfg;
+    events.push('create');
+    return opts.tunFd ?? 18;
+  };
+  f.connection.destroy = async () => {
+    events.push('destroy');
+    f.counters.destroyed++;
+  };
 
-test('failed kernel startup destroys its TUN and excludes its own outbound sockets', async () => {
-  const f = vpnSetup(false);
-  await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
-  assert.deepEqual(f.config().blockedApplications, ['com.aquascope.app']);
-  assert.deepEqual(f.events, ['stop', 'destroy']);
-});
-
-test('an allow filter hands VpnConfig only a trusted list without Aquascope', async () => {
-  const f = vpnSetup(true, { mode: 'allow', bundles: ['com.example.browser', 'com.aquascope.app'] });
-  await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
-  assert.deepEqual(f.config().trustedApplications, ['com.example.browser']);
-  assert.equal(f.config().blockedApplications, undefined);
-  f.ability.onDestroy();
-});
-
-test('a block filter keeps Aquascope excluded alongside the selected bundles', async () => {
-  const f = vpnSetup(true, { mode: 'block', bundles: ['com.example.browser'] });
-  await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
-  assert.deepEqual(f.config().blockedApplications, ['com.example.browser', 'com.aquascope.app']);
-  assert.equal(f.config().trustedApplications, undefined);
-  f.ability.onDestroy();
-});
-
-test('ability destruction stops the kernel and submits TUN cleanup synchronously', async () => {
-  const f = vpnSetup(true);
-  await f.ability.onCreate({ bundleName: 'com.aquascope.app' });
-  assert.equal(f.ability.onDestroy(), undefined);
-  assert.deepEqual(f.events, ['stop', 'destroy']);
-  f.ability.onDestroy();
-  assert.deepEqual(f.events, ['stop', 'destroy', 'stop']);
-});
-
-test('destroying an ability during TUN creation cannot resurrect its kernel', async () => {
-  const wait = deferred();
-  let starts = 0;
-  // Interpose the asynchronous system call; shutdown occurs before it resolves.
-  const g = fixture();
-  g.stubs['../core/MihomoController'] = { MihomoController: class {
-    async start() { starts++; return { ok: true }; }
-    apiClient() { return null; }
-  } };
-  g.stubs['../core/RawConfig'] = { loadKernelConfig: async () => ({ text: 'template', source: 'persisted' }) };
-  g.stubs['libmihomo_napi.so'].default = { setLogLevel: () => ({}), stop: () => ({ ok: true }) };
-  g.connection.create = () => wait.promise;
-  const Ability = g.load('../mihomo/vpn/MihomoVpnAbility').default;
+  const Ability = f.load('../vpnability/AquascopeVpnAbility').default;
   const ability = new Ability();
   ability.context = { applicationInfo: { name: 'com.aquascope.app' } };
-  const starting = ability.onCreate({ bundleName: 'com.aquascope.app' });
-  await tick();
-  ability.onDestroy();
-  wait.resolve(12);
-  await starting;
-  assert.equal(starts, 0);
-  assert.equal(g.counters.destroyed, 1);
+  return { f, ability, events, published, createdConfig: () => createdConfig, sendCalls: () => sendCalls };
+}
+
+test('AquascopeVpnAbility protects process, creates vNIC, hands off fd via abstract socket and publishes TUN_CREATED', async () => {
+  const t = setupAquascopeVpn();
+  const sockPath = '@aquascope_tun_0123456789abcdef0123456789abcdef';
+  await t.ability.onCreate({
+    parameters: {
+      vpnConfig: JSON.stringify({ mtu: 1400, dnsServerAddress: '198.51.100.2' }),
+      sockPath,
+    },
+  });
+  assert.deepEqual(t.events, [
+    'protectProcessNet',
+    'create',
+    ['sendTunFd', sockPath, 18, 2500],
+  ]);
+  assert.equal(t.createdConfig().mtu, 1400);
+  assert.deepEqual(t.createdConfig().blockedApplications, ['com.aquascope.app']);
+  assert.equal(t.published.length, 1);
+  assert.equal(t.published[0].event, 'com.aquascope.app.VPN_TUN_CREATED');
+  assert.equal(t.published[0].options.bundleName, 'com.aquascope.app');
+  assert.equal(t.published[0].options.code, 18);
+
+  t.ability.onDestroy();
+  assert.equal(t.published[1].event, 'com.aquascope.app.VPN_STOPPED');
+  assert.equal(t.published[1].options.bundleName, 'com.aquascope.app');
+});
+
+test('AquascopeVpnAbility rejects invalid tunFd <= 2 or non-integer and destroys vNIC', async () => {
+  for (const tunFd of [-1, 0, 1, 2, 3.5]) {
+    const t = setupAquascopeVpn({ tunFd });
+    await t.ability.onCreate({
+      parameters: {
+        vpnConfig: JSON.stringify({}),
+        sockPath: '@aquascope_tun_0123456789abcdef0123456789abcdef',
+      },
+    });
+    assert.equal(t.sendCalls(), 0);
+    assert.equal(t.f.counters.destroyed, 1);
+    assert.equal(t.published[0].event, 'com.aquascope.app.VPN_START_FAILED');
+    assert.equal(t.published[0].options.bundleName, 'com.aquascope.app');
+  }
+});
+
+test('AquascopeVpnAbility rejects non-abstract sockPath before creating vNIC', async () => {
+  const t = setupAquascopeVpn();
+  await t.ability.onCreate({
+    parameters: {
+      vpnConfig: JSON.stringify({}),
+      sockPath: '/data/storage/el2/base/tun.sock',
+    },
+  });
+  assert.equal(t.createdConfig(), null);
+  assert.equal(t.published[0].event, 'com.aquascope.app.VPN_START_FAILED');
 });

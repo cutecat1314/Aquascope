@@ -559,14 +559,13 @@ struct MihomoScripts {
 
   @Builder
   chip(label: string, primary: boolean, enabled: boolean, action: () => void) {
-    Text(label)
+    Button(label, { type: ButtonType.Capsule })
       .fontSize(NativeUiTheme.MICRO)
       .height(32)
       .padding({ left: 12, right: 12 })
-      .borderRadius(16)
+      .enabled(enabled)
       .fontColor(primary ? Color.White : $r('app.color.native_text'))
       .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
-      .opacity(enabled ? 1 : 0.45)
       .onClick(() => {
         if (enabled) {
           action();
@@ -578,13 +577,13 @@ struct MihomoScripts {
     Scroll() {
       Column({ space: 12 }) {
         Row({ space: 10 }) {
-          Button('‹')
-            .fontSize(26)
-            .fontColor($r('app.color.native_text'))
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('app.color.native_text')])
+          }
             .width(40)
             .height(40)
-            .padding(0)
             .backgroundColor(Color.Transparent)
+            .accessibilityText('返回')
             .onClick(() => { this.getUIContext().getRouter().back(); })
           Column({ space: 2 }) {
             Text('脚本').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
@@ -592,6 +591,9 @@ struct MihomoScripts {
             Text('声明、调度、引擎与手动试跑').fontSize(NativeUiTheme.CAPTION)
               .fontColor($r('app.color.native_muted'))
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          if (this.installing || this.installingBundled || this.webRunning) {
+            LoadingProgress().width(22).height(22).color($r('app.color.native_primary'))
+          }
         }.width('100%').alignItems(VerticalAlign.Center)
 
         Column({ space: 6 }) {

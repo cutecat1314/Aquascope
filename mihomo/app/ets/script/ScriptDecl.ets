@@ -12,7 +12,7 @@
  * own task declarations: they run in-process on the goja engine (no ArkWeb),
  * so a task script costs no WebView start-up and no extra runtime.
  *
- * Loon's `network-changed script-path=...,tag=...,timeout=...,argument=...,enable=...`
+ * `network-changed script-path=...,tag=...,timeout=...,argument=...,enable=...`
  * is accepted as an alias of `event network-change`; its comma-separated options
  * are tolerated (script-path is cut at the first comma, `enable=false` disables the
  * declaration). `tag` / `timeout` / per-line `argument` are parsed but not used.
@@ -27,7 +27,7 @@ export interface ScriptRule {
   eventName: string;
   requiresBody: boolean;
   maxSize: number;
-  /** `enable=false` (Loon / Surge) disables the declaration without deleting it. */
+  /** `enable=false` disables the declaration without deleting it. */
   enabled: boolean;
 }
 
@@ -116,7 +116,7 @@ export function parseScriptLine(line: string): ScriptRule | null {
       return null;
     }
   } else if (text.startsWith('network-changed ')) {
-    // Loon 的 network-changed 行等价于本应用的 `event network-change`。
+    // 兼容式 network-changed 行等价于本应用的 `event network-change`。
     rule.kind = 'event';
     rule.eventName = 'network-change';
   } else if (text.startsWith('generic ')) {
@@ -127,7 +127,7 @@ export function parseScriptLine(line: string): ScriptRule | null {
   } else {
     return null;
   }
-  // Loon 用逗号分隔选项（`script-path=a.js,tag=...,enable=true`），路径只取第一段。
+  // 逗号分隔选项（`script-path=a.js,tag=...,enable=true`），路径只取第一段。
   rule.scriptPath = text.substring(scriptAt + 13).split(/[\s,]+/)[0];
   if (rule.kind === 'http-request' || rule.kind === 'http-response') {
     const space = text.indexOf(' ');

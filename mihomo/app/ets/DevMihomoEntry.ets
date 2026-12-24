@@ -45,7 +45,7 @@ import { MihomoApi } from './data/MihomoApi';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from './core/MihomoController';
 import { requestMihomo } from './core/MihomoSession';
 import { MITM_CA_SUBDIR, MitmRecord, exportRecord } from './data/MitmApi';
-import { MITM_RECORD_LIMIT, captureDir, cleanBodiesOnDisk, loadRecordsFromDisk, matchRecords } from './data/MitmRecords';
+import { MITM_RECORD_LIMIT, captureDir, cleanBodiesOnDisk, isDecryptedRecord, loadRecordsFromDisk, matchRecords } from './data/MitmRecords';
 import { loadMitmPrefs, parseHosts, saveMitmPrefs } from './data/MitmRoutes';
 import { caCertPath } from './data/MitmCertState';
 import { probeHttps } from './DevMitmProbe';
@@ -287,16 +287,15 @@ async function runMitmPrefs(ability: UIAbility): Promise<void> {
 }
 
 /**
- * Persists the capture switch and allow-list. The VPN extension reads them when
- * it starts, so the caller restarts the tunnel afterwards. Disabling keeps the
- * hosts it was given, so an acceptance run can restore what it found.
+ * Persists the capture switch. Capture now covers every host, so the legacy
+ * host list is optional: whatever `mitmHosts` carries is stored for the prefs
+ * line and record filtering, an empty value is accepted. The VPN extension
+ * reads the switch when it starts, so the caller restarts the tunnel afterwards.
+ * Disabling keeps the hosts it was given, so an acceptance run can restore what
+ * it found.
  */
 async function runMitmOn(ability: UIAbility, enabled: boolean, rawHosts: string): Promise<void> {
   const hosts: string[] = parseHosts(rawHosts);
-  if (enabled && hosts.length === 0) {
-    logError(`mitm-prefs not saved: enabling capture needs mitmHosts with at least one host nonce=${mitmNonce}`);
-    return;
-  }
   await saveMitmPrefs(ability.context, enabled, hosts);
   await runMitmPrefs(ability);
 }
@@ -347,10 +346,10 @@ async function runMitmState(ability: UIAbility, host: string): Promise<void> {
     if (records[i].tunneled) {
       continue;
     }
-    if (records[i].error !== undefined) {
-      refused++;
-    } else {
+    if (isDecryptedRecord(records[i])) {
       decrypted++;
+    } else {
+      refused++;
     }
   }
   logMitm(`mitm-state dir=${dir} records=${records.length} decrypted=${decrypted} refused=${refused} bodies=${bodies}` +
@@ -378,7 +377,7 @@ function newestRecord(records: MitmRecord[], host: string, includeRefused: boole
   const candidates: MitmRecord[] = host.length === 0 ? records : matchRecords(records, host);
   let newest: MitmRecord | null = null;
   for (let i = 0; i < candidates.length; i++) {
-    if (candidates[i].tunneled || (!includeRefused && candidates[i].error !== undefined)) {
+    if (candidates[i].tunneled || (!includeRefused && !isDecryptedRecord(candidates[i]))) {
       continue;
     }
     if (newest === null || candidates[i].startedAt > newest.startedAt) {

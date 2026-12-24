@@ -1,0 +1,182 @@
+//go:build cgo
+
+package main
+
+/*
+#include <stdlib.h>
+
+typedef void (*core_event_cb)(const char* msg);
+*/
+import "C"
+import (
+	bridge "core/native-bridge"
+	"encoding/json"
+	"unsafe"
+
+	"github.com/metacubex/mihomo/tunnel/statistic"
+)
+
+var messagePort int64 = -1
+
+//export registerEventCallback
+func registerEventCallback(cb C.core_event_cb) {
+	bridge.SetEventCallback(unsafe.Pointer(cb))
+}
+
+//export clearEventCallback
+func clearEventCallback() {
+	bridge.ClearEventCallback()
+}
+
+//export attachMessagePort
+func attachMessagePort(mPort C.longlong) {
+	messagePort = int64(mPort)
+}
+
+//export getTraffic
+func getTraffic() *C.char {
+	return C.CString(handleGetTraffic())
+}
+
+//export getTotalTraffic
+func getTotalTraffic() *C.char {
+	return C.CString(handleGetTotalTraffic())
+}
+
+//export setRemoteMode
+func setRemoteMode(on C.int) {
+	bridge.SetRemoteMode(on != 0)
+}
+
+//export invokeActionBuffered
+func invokeActionBuffered(paramsChar *C.char) {
+	if paramsChar == nil {
+		return
+	}
+	params := C.GoString(paramsChar)
+	var action = &Action{}
+	if err := json.Unmarshal([]byte(params), action); err != nil {
+		bridge.SendToPort(0, err.Error())
+		return
+	}
+	result := ActionResult{
+		Id:     action.Id,
+		Method: action.Method,
+		Port:   0,
+	}
+	dispatchAction(action, result)
+}
+
+//export pollEvents
+func pollEvents() *C.char {
+	events := bridge.PollEvents()
+	if len(events) == 0 {
+		return C.CString("[]")
+	}
+	data, err := json.Marshal(events)
+	if err != nil {
+		return C.CString("[]")
+	}
+	return C.CString(string(data))
+}
+
+//export freeCString
+func freeCString(s *C.char) {
+	if s != nil {
+		C.free(unsafe.Pointer(s))
+	}
+}
+
+func (result ActionResult) send() {
+	data, err := result.Json()
+	if err != nil {
+		return
+	}
+	bridge.SendToPort(result.Port, unsafe.String(unsafe.SliceData(data), len(data)))
+}
+
+//export invokeAction
+func invokeAction(paramsChar *C.char, port C.longlong) {
+	if paramsChar == nil {
+		return
+	}
+	params := C.GoString(paramsChar)
+	i := int64(port)
+	var action = &Action{}
+	err := json.Unmarshal([]byte(params), action)
+	if err != nil {
+		bridge.SendToPort(i, err.Error())
+		return
+	}
+	result := ActionResult{
+		Id:     action.Id,
+		Method: action.Method,
+		Port:   i,
+	}
+	dispatchAction(action, result)
+}
+
+func sendMessage(message Message) {
+	if !bridge.HasReceiver() && messagePort == -1 {
+		return
+	}
+	result := ActionResult{
+		Method: messageMethod,
+		Port:   messagePort,
+		Data:   message,
+	}
+	result.send()
+}
+
+func sendRequestMessage(info *statistic.TrackerInfo) {
+	sendMessage(Message{
+		Type: RequestMessage,
+		Data: info,
+	})
+}
+
+//export getConfig
+func getConfig(s *C.char) *C.char {
+	if s == nil {
+		return C.CString("")
+	}
+	paramsString := C.GoString(s)
+	var params GetConfigParams
+	err := json.Unmarshal([]byte(paramsString), &params)
+	if err != nil {
+		params.Path = paramsString
+	}
+	config, err := handleGetConfig(&params)
+	if err != nil {
+		return C.CString("")
+	}
+	marshal, err := json.Marshal(config)
+	if err != nil {
+		return C.CString("")
+	}
+	return C.CString(string(marshal))
+}
+
+//export startListener
+func startListener() {
+	defer func() {
+		_ = recover()
+	}()
+	handleStartListener()
+}
+
+//export stopListener
+func stopListener() {
+	defer func() {
+		_ = recover()
+	}()
+	handleStopListener()
+}
+
+//export suspend
+func suspend(suspended C.int) {
+	defer func() {
+		_ = recover()
+	}()
+	handleSuspend(int(suspended))
+}

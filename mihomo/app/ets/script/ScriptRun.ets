@@ -11,7 +11,7 @@
  *   下载到应用私有缓存（只接受 https://，带体积上限；下载失败时回退到已缓存副本），
  *   再由同步的 `runScript` 执行；`runScript` 本身仍只处理本地路径。
  */
-import { scriptExec } from '../core/MihomoBridge';
+import entry from 'libentry.so';
 import { kernelHomeDir } from '../data/ConfigFiles';
 import fs from '@ohos.file.fs';
 import { preferences } from '@kit.ArkData';
@@ -386,7 +386,9 @@ export function runScript(io: ScriptIo, type: string, scriptName: string, script
     return { ok: false, outcome };
   }
   const input = buildScriptInput(type, scriptName, read.text, store, controller, event, argument);
-  const exec: ScriptExecutor = executor === undefined ? scriptExec : executor;
+  const exec: ScriptExecutor = executor === undefined
+    ? (payload: string): ScriptExecResult => entry.scriptExec(payload)
+    : executor;
   const result = exec(input);
   if (!result.ok) {
     const outcome = emptyOutcome();

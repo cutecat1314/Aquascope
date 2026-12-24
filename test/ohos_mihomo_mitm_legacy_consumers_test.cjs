@@ -12,9 +12,9 @@ const test = require('node:test');
 
 const ROOT = path.resolve(__dirname, '..');
 const CONSUMERS = [
-  'mihomo/app/ets/vpn/MihomoVpnAbility.ets',
+  'mihomo/app/ets/core/CoreManager.ets',
   'mihomo/app/ets/pages/MihomoMitm.ets',
-  'ohos/entry/src/main/ets/mihomo/vpn/MihomoVpnAbility.ets',
+  'ohos/entry/src/main/ets/mihomo/core/CoreManager.ets',
   'ohos/entry/src/main/ets/mihomo/pages/MihomoMitm.ets'
 ];
 

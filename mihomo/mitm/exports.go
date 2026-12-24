@@ -95,7 +95,8 @@ func mitm_ca_path() *C.char {
 }
 
 // mitm_ensure_ca generates ca.crt and ca.key in caDir if missing (or replaces
-// an incomplete/corrupt pair) without binding any network port. Returns the
+// an incomplete pair) without binding any network port. An invalid existing
+// pair is kept and reported for explicit reset. Returns the
 // path to ca.crt on success, or "" on failure (details in mitm_last_error).
 //
 //export mitm_ensure_ca

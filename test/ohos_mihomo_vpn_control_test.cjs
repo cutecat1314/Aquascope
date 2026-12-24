@@ -5,7 +5,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
-const { fixture } = require('./support/ohos_runtime.cjs');
+const { fixture, deferred, tick } = require('./support/ohos_runtime.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = path.join(ROOT, 'mihomo/app/ets/data');
@@ -19,6 +19,7 @@ function setup(options = {}) {
     requestError: options.requestError ?? null,
     versionOk: options.versionOk ?? true,
     versionError: options.versionError ?? null,
+    tunEnabled: options.tunEnabled ?? true,
   };
   f.stubs['./MihomoApi'] = {};
   f.stubs['./MitmApi'] = {
@@ -39,6 +40,10 @@ function setup(options = {}) {
   };
   const m = f.load('VpnControl', DATA_DIR);
   const api = {
+    getConfigs: async () => {
+      state.calls.push('getConfigs');
+      return { ok: true, data: { tun: { enable: state.tunEnabled } } };
+    },
     getVersion: async () => {
       state.calls.push('getVersion');
       if (state.versionError) throw state.versionError;
@@ -66,7 +71,7 @@ async function withInstantTimers(run) {
 test('releases the page MITM listener before requesting the tunnel, then waits for the kernel', async () => {
   const { f, m, state, api } = setup({ own: { running: true } });
   const outcome = await withInstantTimers(() => m.startMihomoVpn(CTX, api));
-  assert.deepEqual(state.calls, ['proxyStatus', 'stopProxy', 'requestMihomo:true:ctx', 'getVersion']);
+  assert.deepEqual(state.calls, ['proxyStatus', 'stopProxy', 'requestMihomo:true:ctx', 'getVersion', 'getConfigs']);
   assert.equal(outcome.ok, true);
   assert.equal(outcome.state, '运行中');
   assert.match(outcome.detail, /^已释放页面 MITM 代理端口，/);
@@ -77,7 +82,7 @@ test('keeps the page listener when nothing in the page owns it', async () => {
   for (const own of [{ running: false }, null]) {
     const { m, state, api } = setup({ own });
     const outcome = await withInstantTimers(() => m.startMihomoVpn(CTX, api));
-    assert.deepEqual(state.calls, ['proxyStatus', 'requestMihomo:true:ctx', 'getVersion']);
+    assert.deepEqual(state.calls, ['proxyStatus', 'requestMihomo:true:ctx', 'getVersion', 'getConfigs']);
     assert.equal(outcome.ok, true);
     assert.equal(outcome.state, '运行中');
     assert.equal(outcome.detail.includes('已释放'), false);
@@ -107,23 +112,48 @@ test('reports a failed tunnel request and leaves the session flag untouched', as
   assert.equal(f.storage.get('mihomoTunnelActive'), undefined);
 });
 
-test('gives up after 60 probes and reports a tunnel that is still starting', async () => {
+test('timeout reports failure and stops the incomplete VPN to restore connectivity', async () => {
   const { f, m, state, api } = setup({ versionOk: false });
   const outcome = await withInstantTimers(() => m.startMihomoVpn(CTX, api));
   assert.equal(state.calls.filter(call => call === 'getVersion').length, 60);
-  assert.equal(state.calls.filter(call => call.startsWith('requestMihomo')).length, 1);
-  assert.equal(outcome.ok, true);
-  assert.equal(outcome.state, '启动中');
-  assert.match(outcome.detail, /内核尚未应答控制端口/);
-  assert.equal(f.storage.get('mihomoTunnelActive'), true);
+  assert.equal(state.calls.at(-1), 'requestMihomo:false:ctx');
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.state, '启动失败');
+  assert.match(outcome.detail, /控制端口或 TUN 未就绪/);
+  assert.equal(f.storage.get('mihomoTunnelActive'), false);
 });
 
-test('a probe that throws is treated as a failed start', async () => {
-  const { m, api } = setup({ versionError: new Error('socket closed') });
+test('a live controller with a disabled TUN never reports VPN success', async () => {
+  const { f, m, state, api } = setup({ tunEnabled: false });
+  const outcome = await withInstantTimers(() => m.startMihomoVpn(CTX, api));
+  assert.equal(outcome.ok, false);
+  assert.equal(state.calls.filter(call => call === 'getConfigs').length, 60);
+  assert.equal(state.calls.at(-1), 'requestMihomo:false:ctx');
+  assert.equal(f.storage.get('mihomoTunnelActive'), false);
+});
+
+test('stop during readiness polling prevents a late successful probe reviving the UI', async () => {
+  const { f, m, api } = setup();
+  const pending = deferred();
+  api.getConfigs = () => pending.promise;
+  await withInstantTimers(async () => {
+    const starting = m.startMihomoVpn(CTX, api);
+    await tick();
+    assert.equal((await m.stopMihomoVpn(CTX)).ok, true);
+    pending.resolve({ ok: true, data: { tun: { enable: true } } });
+    assert.equal((await starting).state, '已取消');
+  });
+  assert.equal(f.storage.get('mihomoTunnelActive'), false);
+});
+
+test('a probe that throws is treated as a failed start and tears down its VPN', async () => {
+  const { m, api, state, f } = setup({ versionError: new Error('socket closed') });
   const outcome = await withInstantTimers(() => m.startMihomoVpn(CTX, api));
   assert.equal(outcome.ok, false);
   assert.equal(outcome.state, '启动失败');
   assert.equal(outcome.detail, 'socket closed');
+  assert.equal(state.calls.at(-1), 'requestMihomo:false:ctx');
+  assert.equal(f.storage.get('mihomoTunnelActive'), false);
 });
 
 test('stop asks the extension to stop and clears the session flag', async () => {

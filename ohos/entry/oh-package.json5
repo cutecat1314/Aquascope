@@ -1,13 +1,12 @@
-
 {
   "name": "entry",
   "version": "1.0.0",
-  "description": "Please describe the basic information.",
+  "description": "Aquascope native HarmonyOS entry module.",
   "main": "",
   "author": "",
   "license": "",
   "dependencies": {
-    "libmihomo_napi.so": "file:./src/main/cpp/types/libmihomo_napi"
-  },
+    "libentry.so": "file:./src/main/cpp/types/libentry",
+    "libmihomo_mitm_napi.so": "file:./src/main/cpp/types/libmihomo_mitm_napi"
+  }
 }
-

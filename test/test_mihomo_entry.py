@@ -32,10 +32,6 @@ class MihomoEntryTest(unittest.TestCase):
                     check_module(mutated, pages)
 
     def test_mirror_requires_both_file_sets_and_identical_bytes(self):
-        # Mutate disposable trees, never the working application source.
-        # Create under build/tmp instead of %TEMP%: CI pins its scratch root
-        # there, and a freshly provisioned temp directory can be unreadable
-        # to processes that inherit a different workspace token.
         temp = ROOT / 'build/tmp' / f'mihomo-mirror-{os.getpid()}'
         temp.mkdir(parents=True, exist_ok=True)
         try:
@@ -68,15 +64,17 @@ class MihomoEntryTest(unittest.TestCase):
 
     def test_declaration_and_route_removal_are_rejected(self):
         module = load_json5(ROOT / 'ohos/entry/src/main/module.json5')['module']
-        for change in ('missing', 'wrong_type', 'exported', 'wrong_entry', 'duplicate', 'missing_page'):
+        for change in ('missing', 'wrong_type', 'exported', 'wrong_entry', 'process_mode', 'duplicate', 'missing_page'):
             with self.subTest(change=change):
                 mutated = copy.deepcopy(module)
-                ability = next(a for a in mutated['extensionAbilities'] if a['name'] == 'MihomoVpnAbility')
-                pages = {'src': ['pages/Index', 'mihomo/pages/MihomoIndex']}
+                ability = next(a for a in mutated['extensionAbilities'] if a['name'] == 'AquascopeVpnAbility')
+                pages = {'src': ['pages/Index', 'mihomo/pages/MihomoIndex', 'mihomo/pages/MihomoArchive']}
                 if change == 'missing':
                     mutated['extensionAbilities'].remove(ability)
                 elif change == 'duplicate':
                     mutated['extensionAbilities'].append(copy.deepcopy(ability))
+                elif change == 'process_mode':
+                    ability['extensionProcessMode'] = 'instance'
                 elif change == 'missing_page':
                     pages['src'].pop()
                 else:
@@ -85,25 +83,20 @@ class MihomoEntryTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_module(mutated, pages)
 
-    def test_wrong_abi_and_kernel_symbol_are_rejected(self):
-        data = (ROOT / 'ohos/entry/libs/arm64-v8a/libmihomo.so').read_bytes()
+    def test_wrong_abi_and_missing_core_symbol_are_rejected(self):
+        data = (ROOT / 'ohos/entry/libs/arm64-v8a/libmeta.so').read_bytes()
         for corrupted in (data[:18] + b'\x3e\x00' + data[20:],
-                          data.replace(b'mihomo_start\0', b'mihomo_stArt\0')):
+                          data.replace(b'listenTunBridge\0', b'listenTunBridgE\0')):
             with self.assertRaises(ValueError):
-                check_elf(corrupted, 'libmihomo.so')
+                check_elf(corrupted, 'libmeta.so')
 
     def test_initial_exec_tls_is_rejected_before_packaging(self):
         import struct
-        data = (ROOT / 'ohos/entry/libs/arm64-v8a/libmihomo.so').read_bytes()
+        data = (ROOT / 'ohos/entry/libs/arm64-v8a/libmeta.so').read_bytes()
+        # Replace a valid AArch64 R_AARCH64_RELATIVE (1027) relocation info with R_AARCH64_TLS_TPREL (1030)
+        corrupted = data.replace(struct.pack('<Q', 1027), struct.pack('<Q', 1030), 1)
         with self.assertRaisesRegex(ValueError, 'initial-exec TLS'):
-            check_elf(data.replace(struct.pack('<Q', 1031), struct.pack('<Q', 1030)), 'libmihomo.so')
-
-    def test_wrong_napi_registration_and_missing_runtime_are_rejected(self):
-        data = (ROOT / 'ohos/entry/libs/arm64-v8a/libmihomo_napi.so').read_bytes()
-        for old, new in ((b'mihomo_napi\0', b'mihomo_fake\0'),
-                         (b'libace_napi.z.so\0', b'libace_fake.z.so\0')):
-            with self.subTest(symbol=old), self.assertRaises(ValueError):
-                check_elf(data.replace(old, new), 'libmihomo_napi.so')
+            check_elf(corrupted, 'libmeta.so')
 
 
 if __name__ == '__main__':

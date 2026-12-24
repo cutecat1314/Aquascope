@@ -104,7 +104,7 @@ $machine = (& $readelf -h $output | Select-String 'Machine:').Line.Trim()
 if ($machine -notmatch 'AArch64') { Fail "wrong machine: $machine" }
 $required = @(
     'mitm_start', 'mitm_stop', 'mitm_status_json', 'mitm_recent_json',
-    'mitm_ca_path', 'mitm_clean_bodies', 'mitm_body_preview_json',
+    'mitm_ca_path', 'mitm_ensure_ca', 'mitm_clean_bodies', 'mitm_body_preview_json',
     'mitm_last_error', 'mitm_free_string'
 )
 $exports = (& $nm -D $output | Out-String)

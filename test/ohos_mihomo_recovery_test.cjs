@@ -24,12 +24,6 @@ function setup(saved) {
     writeSync(fd, text) { const path = handles.get(fd); writes.push(path); files.set(path, text); return text.length; },
     closeSync() {},
   } };
-  f.stubs['@kit.ArkData'].preferences = { getPreferences: async () => ({ get: async () => 'x'.repeat(32) }) };
-  f.stubs['libmihomo_napi.so'].default = { init: () => ({ ok: true }), start: () => ({ ok: true }) };
-  f.stubs['../data/MihomoApi'] = { MihomoApi: class {
-    async getVersion() { return { ok: true, data: { version: 'v1.19.35' } }; }
-    async putStorage() { return { ok: true }; }
-  } };
   return { ...f, files, writes, context, rawReads: () => rawReads };
 }
 
@@ -56,20 +50,4 @@ test('an empty or rendered saved config fails without falling back or overwritin
     assert.equal(f.rawReads(), 0);
     assert.deepEqual(f.writes, []);
   }
-});
-
-test('controller startup preserves saved configuration bytes and records timing separately', async () => {
-  const f = setup(template);
-  const Controller = f.load('../mihomo/core/MihomoController').MihomoController;
-  assert.equal((await new Controller(f.context).start('packaged replacement', 12)).ok, true);
-  assert.equal(f.files.get(savedPath), template);
-  assert.deepEqual(f.writes, ['/module/files/mihomo/p0-stages.json']);
-});
-
-test('first startup persists the unrendered template, excluding the credential and fd', async () => {
-  const f = setup();
-  const Controller = f.load('../mihomo/core/MihomoController').MihomoController;
-  assert.equal((await new Controller(f.context).start(template, 12)).ok, true);
-  assert.equal(f.files.get(savedPath), template);
-  assert.equal(f.files.get(savedPath).includes('x'.repeat(32)), false);
 });

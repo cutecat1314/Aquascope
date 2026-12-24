@@ -1,14 +1,18 @@
 /**
  * MITM preferences and kernel-config injection.
  *
- * The pinned kernel has no MITM, so capture works by pointing selected rules at
- * the loopback proxy: `proxies: [{name: MITM, type: http, ...}]` plus one rule
- * per allow-listed host placed at the top of `rules`. Injection is deliberately
- * text-based and only touches two top-level keys, `proxies` and `rules`: an
- * empty list (`proxies: []`) or a block-style list is extended, an inline
- * non-empty list is reported as unsupported instead of being corrupted. That is
- * what lets capture keep working after a subscription merge, which replaces
- * `proxies` with the subscription's own block-style entries.
+ * The pinned kernel has no MITM, so capture works by pointing rules at the
+ * loopback proxy: `proxies: [{name: MITM, type: http, ...}]` plus two global
+ * rules at the top of `rules` - every TCP connection except traffic arriving
+ * through the kernel bypass listener (`mitm-out`) goes to the proxy, and UDP/443
+ * (QUIC) is rejected so clients fall back to TCP HTTPS that can be decrypted.
+ * Capture is no longer limited to a host allow-list: all domains are captured.
+ * Injection is deliberately text-based and only touches `proxies`, `rules` and
+ * (with the kernel chain) `listeners`: an empty list (`proxies: []`) or a
+ * block-style list is extended, an inline non-empty list is reported as
+ * unsupported instead of being corrupted. That is what lets capture keep working
+ * after a subscription merge, which replaces `proxies` with the subscription's
+ * own block-style entries.
  */
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
@@ -28,6 +32,11 @@ export const MITM_BYPASS_UPSTREAM: string = `http://127.0.0.1:${MITM_BYPASS_LIST
 
 export interface MitmPrefs {
   enabled: boolean;
+  /**
+   * Legacy host list from the allow-list era. Capture now covers every host;
+   * the value is kept only so older preferences keep loading and the developer
+   * commands can still filter records by host.
+   */
   hosts: string[];
   port: number;
   /** Master switch for every automatic script path: MITM hooks and cron/event tasks. */
@@ -38,11 +47,11 @@ export interface MitmPrefs {
    * origin directly.
    */
   upstream: string;
-  /** When true, injects UDP/443 REJECT rules for allow-listed hosts so QUIC falls back to TCP HTTPS. */
+  /** When true, rejects UDP/443 (QUIC) so clients fall back to TCP HTTPS that can be decrypted. */
   rejectQuic: boolean;
   /**
    * When true, injects a dedicated loopback bypass listener (`mitm-out` on 7892)
-   * and guards MITM rules with `NOT,((IN-NAME,mitm-out))`, routing decrypted
+   * and guards the capture rule with `NOT,((IN-NAME,mitm-out))`, routing decrypted
    * traffic through the kernel's normal proxy nodes without looping.
    */
   chainKernel: boolean;
@@ -86,7 +95,7 @@ export async function loadMitmPrefs(context: common.Context): Promise<MitmPrefs>
     const portText: string = await store.get(KEY_PORT, '8899') as string;
     const scriptsText: string = await store.get(KEY_SCRIPTS, 'true') as string;
     const upstreamText: string = await store.get(KEY_UPSTREAM, '') as string;
-    const rejectQuic: boolean = (await store.get(KEY_REJECT_QUIC, 'false')) === 'true';
+    const rejectQuic: boolean = (await store.get(KEY_REJECT_QUIC, 'true')) === 'true';
     const chainKernel: boolean = (await store.get(KEY_CHAIN_KERNEL, 'false')) === 'true';
     const port: number = Number(portText);
     const prefs: MitmPrefs = {
@@ -228,12 +237,28 @@ export function mitmChainedRuleLineFor(host: string): string {
 }
 
 /**
+ * The global capture rule: every TCP connection goes to the MITM proxy except
+ * traffic arriving through the kernel bypass listener, which would otherwise
+ * loop the proxy's own origin leg back into the proxy.
+ */
+export const MITM_CAPTURE_ALL_RULE: string =
+  `AND,((NOT,((IN-NAME,${MITM_BYPASS_LISTENER_NAME}))),(NETWORK,TCP)),MITM`;
+
+/** Rejects UDP/443 (QUIC/HTTP3) for every destination so clients fall back to TCP HTTPS. */
+export const MITM_QUIC_REJECT_RULE: string = 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT';
+
+/**
  * The line shapes `injectMitmRoutes` writes. Removal only ever touches these
- * exact shapes, so a configuration that defines its own `MITM` proxy in block
- * style, or a rule with a different layout, is left alone.
+ * exact shapes (and the per-host shapes written by older versions), so a
+ * configuration that defines its own `MITM` proxy in block style, or a rule
+ * with a different layout, is left alone.
  */
 const MITM_PROXY_LINE: RegExp =
   /^\s*-\s*\{\s*name:\s*MITM\s*,\s*type:\s*http\s*,\s*server:\s*127\.0\.0\.1\s*,\s*port:\s*\d+\s*\}\s*$/;
+const MITM_ALL_RULE_LINE: RegExp =
+  /^\s*-\s*AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM\s*$/;
+const MITM_QUIC_ALL_RULE_LINE: RegExp =
+  /^\s*-\s*AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT\s*$/;
 const MITM_RULE_LINE: RegExp = /^\s*-\s*(DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+,MITM\s*$/;
 const MITM_CHAINED_RULE_LINE: RegExp =
   /^\s*-\s*AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\((DOMAIN-SUFFIX|DOMAIN-WILDCARD),[^,\s]+\)\),MITM\s*$/;
@@ -286,7 +311,8 @@ export function stripMitmRoutes(yaml: string): MitmStrip {
       removedListener = true;
       continue;
     }
-    if (MITM_RULE_LINE.test(line) || MITM_CHAINED_RULE_LINE.test(line) || MITM_QUIC_RULE_LINE.test(line)) {
+    if (MITM_ALL_RULE_LINE.test(line) || MITM_QUIC_ALL_RULE_LINE.test(line) ||
+        MITM_RULE_LINE.test(line) || MITM_CHAINED_RULE_LINE.test(line) || MITM_QUIC_RULE_LINE.test(line)) {
       removed++;
       continue;
     }
@@ -338,21 +364,19 @@ export function removeMitmRoutes(yaml: string): string {
 
 /**
  * Reconciles the MITM routes of a configuration with the current preferences:
- * every previously injected line is removed first, then the proxy and one rule
- * per allow-listed host are added again when capture is enabled.
+ * every previously injected line is removed first, then the proxy and the
+ * global capture rules are added again when capture is enabled.
  *
- * This is what makes host or port changes, and disabling capture, take effect on
- * the next kernel start without leaving stale rules behind.
+ * `hosts` is accepted for source compatibility with older callers and ignored:
+ * capture now covers every host. This is what makes port or enable changes
+ * take effect on the next kernel start without leaving stale rules behind.
  */
 export function applyMitmRoutes(yaml: string, enabled: boolean, hosts: string[], port: number,
-  rejectQuic: boolean = false, chainKernel: boolean = false): MitmInjection {
+  rejectQuic: boolean = true, chainKernel: boolean = false): MitmInjection {
   const strip: MitmStrip = stripMitmRoutes(yaml);
   const base: string = strip.text;
   if (!enabled) {
     return injection(base, false, `disabled; stripped=${strip.removed}`);
-  }
-  if (hosts.length === 0) {
-    return injection(base, false, `no allow-listed hosts; stripped=${strip.removed}`);
   }
   const result: MitmInjection = injectMitmRoutes(base, hosts, port, rejectQuic, chainKernel);
   if (!result.applied) {
@@ -371,12 +395,12 @@ function topLevelKeyIndex(lines: string[], key: string): number {
 }
 
 /**
- * Adds the MITM proxy and one rule per host to `yaml`. Pure string work: no
- * file or network access, so the UI and the VPN ability can both call it.
+ * Adds the MITM proxy and the global capture rules to `yaml`. Pure string work:
+ * no file or network access, so the UI and the VPN ability can both call it.
+ * `hosts` is ignored: capture covers every host.
  */
 export function injectMitmRoutes(yaml: string, hosts: string[], port: number,
-  rejectQuic: boolean = false, chainKernel: boolean = false): MitmInjection {
-  if (hosts.length === 0) return injection(yaml, false, 'no allow-listed hosts');
+  rejectQuic: boolean = true, chainKernel: boolean = false): MitmInjection {
   if (yaml.indexOf('name: MITM') >= 0) return injection(yaml, false, 'already injected');
 
   const lines: string[] = yaml.split('\n');
@@ -402,12 +426,10 @@ export function injectMitmRoutes(yaml: string, hosts: string[], port: number,
   if (rulesAt < 0) return injection(yaml, false, 'no rules section');
 
   const ruleLines: string[] = [];
-  for (const host of hosts) {
-    if (rejectQuic) {
-      ruleLines.push(`  - ${quicRejectRuleLineFor(host)}`);
-    }
-    ruleLines.push(`  - ${chainKernel ? mitmChainedRuleLineFor(host) : mitmRuleLineFor(host)}`);
+  if (rejectQuic) {
+    ruleLines.push(`  - ${MITM_QUIC_REJECT_RULE}`);
   }
+  ruleLines.push(`  - ${MITM_CAPTURE_ALL_RULE}`);
   lines.splice(rulesAt + 1, 0, ruleLines.join('\n'));
 
   if (chainKernel) {

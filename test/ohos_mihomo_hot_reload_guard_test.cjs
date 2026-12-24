@@ -53,6 +53,27 @@ function memoryIo(initial = {}) {
 
 const okReload = async () => ({ ok: true, status: 204, error: '' });
 
+test('packaged alternate core cannot disable the extension TUN during hot reload', async () => {
+  for (const hasRecord of [true, false]) {
+    const g = fixture();
+    g.stubs['libentry.so'].default.isCoreAvailable = () => true;
+    g.stubs['../core/MihomoController'] = { loadControllerSecret: async () => 'test-secret' };
+    g.stubs['@ohos.file.fs'].default = {
+      accessSync: () => hasRecord,
+      readTextSync: () => JSON.stringify({ tunFd: 42, writtenAt: 1 }),
+    };
+    const hot = g.load('HotReload', path.join(ROOT, 'mihomo/app/ets/config'));
+    const result = await hot.loadHotReload({ filesDir: '/module/files' });
+    assert.equal(result.ok, hasRecord);
+    if (hasRecord) {
+      const rendered = result.options.render(TEMPLATE);
+      assert.match(rendered, /tun:\n  enable: true/);
+      assert.match(rendered, /file-descriptor: 42/);
+      assert.doesNotMatch(rendered, /__TUN_FD__|__SECRET__/);
+    }
+  }
+});
+
 test('placeholder and tun-section predicates', () => {
   assert.equal(reloadMod.hasUnrenderedPlaceholders(TEMPLATE), true);
   assert.equal(reloadMod.hasUnrenderedPlaceholders('secret: abc\n'), false);
@@ -249,20 +270,21 @@ test('stripping an untouched document changes nothing', () => {
   assert.equal(mitmMod.stripMitmRoutes(foreign).removed, 0);
 });
 
-test('applyMitmRoutes reconciles host, port and disable changes', () => {
+test('applyMitmRoutes reconciles port and disable changes without a host list', () => {
   const first = mitmMod.applyMitmRoutes(TEMPLATE, true, ['a.example.com'], 8899);
   assert.equal(first.applied, true);
   assert.match(first.text, /port: 8899/);
-  assert.match(first.text, /DOMAIN-SUFFIX,a\.example\.com,MITM/);
+  assert.match(first.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
+  assert.match(first.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT/);
+  assert.doesNotMatch(first.text, /DOMAIN-SUFFIX/);
 
-  // A different port and host set must not leave the old lines behind.
+  // A different port must not leave the old lines behind or duplicate rules.
   const second = mitmMod.applyMitmRoutes(first.text, true, ['b.example.com', '*.wild.test'], 9010);
   assert.equal(second.applied, true);
-  assert.doesNotMatch(second.text, /a\.example\.com/);
   assert.doesNotMatch(second.text, /port: 8899/);
   assert.match(second.text, /port: 9010/);
-  assert.match(second.text, /DOMAIN-SUFFIX,b\.example\.com,MITM/);
-  assert.match(second.text, /DOMAIN-SUFFIX,wild\.test,MITM/);
+  assert.equal(second.text.split('name: MITM').length - 1, 1, 'exactly one proxy entry');
+  assert.equal(second.text.split('NETWORK,TCP').length - 1, 1, 'exactly one capture-all rule');
 
   // Disabling capture strips everything and injects nothing.
   const off = mitmMod.applyMitmRoutes(second.text, false, ['b.example.com'], 9010);
@@ -270,11 +292,10 @@ test('applyMitmRoutes reconciles host, port and disable changes', () => {
   assert.match(off.reason, /disabled/);
   assert.equal(off.text, TEMPLATE);
 
-  // Enabled with an empty allow-list is the same as disabled, and says so.
+  // Enabled with an empty legacy host list is still capture-all.
   const empty = mitmMod.applyMitmRoutes(second.text, true, [], 9010);
-  assert.equal(empty.applied, false);
-  assert.match(empty.reason, /no allow-listed hosts/);
-  assert.equal(empty.text, TEMPLATE);
+  assert.equal(empty.applied, true);
+  assert.equal(empty.text, second.text);
 });
 
 test('a configuration that defines its own MITM proxy is left intact', () => {
@@ -299,12 +320,12 @@ test('a configuration that defines its own MITM proxy is left intact', () => {
   assert.equal(extended.applied, true);
   assert.match(extended.text, /\{name: MITM, type: http, server: 127\.0\.0\.1, port: 8899\}/);
   assert.match(extended.text, /HK-01/, 'the subscription proxy stays');
-  assert.match(extended.text, /DOMAIN-SUFFIX,new\.example,MITM/);
+  assert.match(extended.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
   assert.equal(extended.text.split('name: MITM').length - 1, 1, 'exactly one proxy entry');
 
-  // Stripping takes back only what this app wrote.
+  // Stripping takes back only what this app wrote: proxy plus two global rules.
   const back = mitmMod.stripMitmRoutes(extended.text);
-  assert.equal(back.removed, 2);
+  assert.equal(back.removed, 3);
   assert.equal(back.text, subscription);
 
   // An inline non-empty list cannot be extended without rewriting it, so it is
@@ -334,6 +355,7 @@ test('a stale injection from an earlier preference set is replaced, not duplicat
   assert.match(result.reason, /stripped=2/);
   assert.doesNotMatch(result.text, /old\.example/);
   assert.doesNotMatch(result.text, /port: 8899/);
-  assert.match(result.text, /DOMAIN-SUFFIX,new\.example,MITM/);
+  assert.match(result.text, /port: 9010/);
+  assert.match(result.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
   assert.equal(result.text.split('name: MITM').length - 1, 1, 'exactly one proxy entry');
 });

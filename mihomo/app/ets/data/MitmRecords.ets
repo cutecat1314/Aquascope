@@ -8,7 +8,7 @@
  * 本模块的解析、匹配与排序都是纯函数，文件访问走 RecordIo 缝，便于在 Node 下测试。
  */
 import fs from '@ohos.file.fs';
-import { MITM_CAPTURE_SUBDIR, MitmRecord, MitmTiming } from './MitmApi';
+import { MITM_CAPTURE_SUBDIR, MitmClientHello, MitmRecord, MitmTiming, MitmTlsSession } from './MitmApi';
 
 export const MITM_RECORD_LIMIT: number = 200;
 
@@ -113,6 +113,53 @@ function timingField(raw: Record<string, Object>, key: string): MitmTiming | und
   return timing;
 }
 
+function stringArrayField(raw: Record<string, Object>, key: string): Array<string> {
+  const out: Array<string> = [];
+  const value: Object | undefined = raw[key];
+  if (!Array.isArray(value)) {
+    return out;
+  }
+  const items = value as Array<Object>;
+  for (const item of items) {
+    if (typeof item === 'string') {
+      out.push(item as string);
+    }
+  }
+  return out;
+}
+
+function tlsSessionField(raw: Record<string, Object>, key: string): MitmTlsSession | undefined {
+  const value: Object | undefined = raw[key];
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  const source = value as Record<string, Object>;
+  const session: MitmTlsSession = {
+    version: stringField(source, 'version'),
+    cipherSuite: stringField(source, 'cipherSuite'),
+    alpn: stringField(source, 'alpn'),
+    serverName: stringField(source, 'serverName'),
+    peerSubject: stringField(source, 'peerSubject'),
+    peerIssuer: stringField(source, 'peerIssuer'),
+    peerSha256: stringField(source, 'peerSha256')
+  };
+  return session;
+}
+
+function clientHelloField(raw: Record<string, Object>, key: string): MitmClientHello | undefined {
+  const value: Object | undefined = raw[key];
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  const source = value as Record<string, Object>;
+  const hello: MitmClientHello = {
+    serverName: stringField(source, 'serverName'),
+    alpn: stringArrayField(source, 'alpn'),
+    versions: stringArrayField(source, 'versions')
+  };
+  return hello;
+}
+
 function headersField(raw: Record<string, Object>, key: string): Record<string, Array<string>> {
   const out: Record<string, Array<string>> = {};
   const value: Object | undefined = raw[key];
@@ -175,9 +222,15 @@ export function parseRecordDocument(text: string): MitmRecord | null {
     respHeaders: headersField(raw, 'respHeaders'),
     reqBodyFile: optionalString(raw, 'reqBodyFile'),
     respBodyFile: optionalString(raw, 'respBodyFile'),
+    clientProtocol: optionalString(raw, 'clientProtocol'),
+    originProtocol: optionalString(raw, 'originProtocol'),
+    clientTls: tlsSessionField(raw, 'clientTls'),
+    originTls: tlsSessionField(raw, 'originTls'),
+    clientHello: clientHelloField(raw, 'clientHello'),
     timing: timingField(raw, 'timing'),
     stage: optionalString(raw, 'stage'),
-    error: optionalString(raw, 'error')
+    error: optionalString(raw, 'error'),
+    passthroughReason: optionalString(raw, 'passthroughReason')
   };
   return record;
 }
@@ -222,16 +275,118 @@ export function headerLines(headers: Record<string, Array<string>>): string[] {
   return lines;
 }
 
+function safeDecodeQueryToken(raw: string): string {
+  const spaced: string = raw.replace(/\+/g, ' ');
+  try {
+    return decodeURIComponent(spaced);
+  } catch (_) {
+    return spaced;
+  }
+}
+
+/** 解析请求路径中的 Query 参数为 `key = value` 行，容忍非法百分号编码。 */
+export function parseQueryParams(path: string): string[] {
+  const qIndex: number = path.indexOf('?');
+  if (qIndex < 0 || qIndex >= path.length - 1) {
+    return [];
+  }
+  let query: string = path.substring(qIndex + 1);
+  const hashIndex: number = query.indexOf('#');
+  if (hashIndex >= 0) {
+    query = query.substring(0, hashIndex);
+  }
+  if (query.length === 0) {
+    return [];
+  }
+  const pairs: string[] = query.split('&');
+  const out: string[] = [];
+  const limit: number = 100;
+  for (let i = 0; i < pairs.length; i++) {
+    const pair: string = pairs[i];
+    if (pair.length === 0) {
+      continue;
+    }
+    if (out.length >= limit) {
+      out.push(`… (其余 ${pairs.length - i} 项已省略)`);
+      break;
+    }
+    const eq: number = pair.indexOf('=');
+    if (eq < 0) {
+      out.push(`${safeDecodeQueryToken(pair)} = `);
+    } else {
+      const key: string = safeDecodeQueryToken(pair.substring(0, eq));
+      const value: string = safeDecodeQueryToken(pair.substring(eq + 1));
+      out.push(`${key} = ${value}`);
+    }
+  }
+  return out;
+}
+
+/** 列表行响应内容类型短标签（JSON / HTML / XML / PB / IMG 等），无明确类型返回空串。 */
+export function contentTypeBadge(record: MitmRecord): string {
+  if (record.tunneled || record.method === 'CONNECT') {
+    return '';
+  }
+  const names: string[] = Object.keys(record.respHeaders);
+  let ct: string = '';
+  for (let i = 0; i < names.length; i++) {
+    if (names[i].toLowerCase() === 'content-type') {
+      const vals: Array<string> | undefined = record.respHeaders[names[i]];
+      if (vals !== undefined && vals.length > 0) {
+        ct = vals[0].toLowerCase();
+      }
+      break;
+    }
+  }
+  if (ct.length === 0) {
+    return '';
+  }
+  if (ct.indexOf('json') >= 0) return 'JSON';
+  if (ct.indexOf('protobuf') >= 0 || ct.indexOf('grpc') >= 0) return 'PB';
+  if (ct.indexOf('event-stream') >= 0) return 'SSE';
+  if (ct.indexOf('html') >= 0) return 'HTML';
+  if (ct.indexOf('xml') >= 0) return 'XML';
+  if (ct.indexOf('javascript') >= 0 || ct.indexOf('ecmascript') >= 0) return 'JS';
+  if (ct.indexOf('css') >= 0) return 'CSS';
+  if (ct.indexOf('image/') >= 0) return 'IMG';
+  if (ct.indexOf('video/') >= 0 || ct.indexOf('audio/') >= 0) return 'MEDIA';
+  if (ct.indexOf('pdf') >= 0) return 'PDF';
+  if (ct.indexOf('text/') >= 0) return 'TEXT';
+  if (ct.indexOf('octet-stream') >= 0) return 'BIN';
+  return '';
+}
+
 /** 报文体文件路径；kind 为 `request` 或 `response`，没有体时返回空串。 */
 export function bodyFile(record: MitmRecord, kind: string): string {
   const file = kind === 'request' ? record.reqBodyFile : record.respBodyFile;
   return file === undefined ? '' : file;
 }
 
-/** 列表里的一行标题；隧道记录如实标注未解密，不冒充方法与状态。 */
+/** 只有完成客户端 TLS 握手并拿到明文 HTTP 请求，才算成功解密。 */
+export function isDecryptedRecord(record: MitmRecord): boolean {
+  return !record.tunneled && record.method !== 'CONNECT' &&
+    (record.error === undefined || record.error.length === 0);
+}
+
+/** 列表中的捕获状态：CONNECT 与自动直通都不能冒充解密成功。 */
+export function captureStateLabel(record: MitmRecord): string {
+  if (record.tunneled) {
+    return record.passthroughReason !== undefined && record.passthroughReason.length > 0 ? '自动直通' : '隧道';
+  }
+  return isDecryptedRecord(record) ? '解密' : '解密失败';
+}
+
+/** 列表里的一行标题；隧道、自动直通与握手失败都如实标注未解密。 */
 export function recordLabel(record: MitmRecord): string {
   if (record.tunneled) {
+    if (record.passthroughReason !== undefined && record.passthroughReason.length > 0) {
+      return `CONNECT ${record.host}（自动直通，未解密）`;
+    }
     return `CONNECT ${record.host}（隧道，未解密）`;
+  }
+  if (record.method === 'CONNECT') {
+    const reason: string = record.stage === 'client-tls' ? '客户端拒绝代理证书' : '未解密';
+    return `CONNECT ${record.host}（${reason}）`;
   }
   const method = record.method.length > 0 ? record.method : '—';
   const path = record.path.length > 0 ? record.path : '/';
@@ -280,6 +435,75 @@ export function stageSummary(record: MitmRecord): string {
   }
   const label: string = stageLabel(stage);
   return label.length > 0 ? `失败于：${label}（${stage}）` : `失败于：${stage}`;
+}
+
+/** 失败阶段与代理保存的实际错误，解释为何拿不到明文，而不是笼统显示失败。 */
+export function recordFailureDetail(record: MitmRecord): string {
+  const stage: string = stageSummary(record);
+  if (record.error === undefined || record.error.length === 0) return stage;
+  return stage.length > 0 ? `${stage}：${record.error}` : record.error;
+}
+
+/** 列表里的双向 HTTP 协议摘要；旧记录不补猜 HTTP/1.1。 */
+export function protocolSummary(record: MitmRecord): string {
+  const client: string = record.clientProtocol === undefined ? '' : record.clientProtocol;
+  const origin: string = record.originProtocol === undefined ? '' : record.originProtocol;
+  if (client.length > 0 && origin.length > 0) {
+    return `${client} → ${origin}`;
+  }
+  if (client.length > 0) {
+    return `客户端 ${client}`;
+  }
+  return origin.length > 0 ? `源站 ${origin}` : '';
+}
+
+function appendTlsSessionLines(lines: string[], label: string, session: MitmTlsSession): void {
+  const negotiated: string[] = [];
+  if (session.version.length > 0) negotiated.push(session.version);
+  if (session.cipherSuite.length > 0) negotiated.push(session.cipherSuite);
+  if (session.alpn.length > 0) negotiated.push(`ALPN ${session.alpn}`);
+  if (negotiated.length > 0) lines.push(`${label}：${negotiated.join(' · ')}`);
+  if (session.serverName.length > 0) lines.push(`${label} SNI：${session.serverName}`);
+  if (session.peerSubject.length > 0) lines.push(`${label}证书主题：${session.peerSubject}`);
+  if (session.peerIssuer.length > 0) lines.push(`${label}证书签发者：${session.peerIssuer}`);
+  if (session.peerSha256.length > 0) lines.push(`${label}证书 SHA-256：${session.peerSha256}`);
+}
+
+function passthroughReasonLabel(reason: string): string {
+  if (reason === 'tls_passthrough_after_certificate_rejection') {
+    return '客户端曾拒绝代理证书/Pinning，已自动直通 10 分钟';
+  }
+  if (reason === 'tls_passthrough_client_hello_fallback') {
+    return '握手前协议不兼容，已原样回放 ClientHello 直通';
+  }
+  return reason;
+}
+
+/**
+ * 详情里的完整解密证据。客户端与源站是两条独立 TLS 连接，不能拿一方的
+ * 版本/ALPN 代替另一方；握手失败则展示 ClientHello，而不是伪造协商结果。
+ */
+export function tlsMetadataLines(record: MitmRecord): string[] {
+  const lines: string[] = [];
+  if (record.passthroughReason !== undefined && record.passthroughReason.length > 0) {
+    lines.push(`直通降级：${passthroughReasonLabel(record.passthroughReason)}`);
+  }
+  if (record.clientProtocol !== undefined || record.originProtocol !== undefined) {
+    const client: string = record.clientProtocol === undefined || record.clientProtocol.length === 0
+      ? '—' : record.clientProtocol;
+    const origin: string = record.originProtocol === undefined || record.originProtocol.length === 0
+      ? '—' : record.originProtocol;
+    lines.push(`HTTP 协议：客户端 ${client} · 源站 ${origin}`);
+  }
+  const hello: MitmClientHello | undefined = record.clientHello;
+  if (hello !== undefined) {
+    lines.push(`ClientHello SNI：${hello.serverName.length > 0 ? hello.serverName : '（未发送）'}`);
+    lines.push(`ClientHello ALPN：${hello.alpn.length > 0 ? hello.alpn.join(', ') : '（未声明）'}`);
+    lines.push(`ClientHello 版本：${hello.versions.length > 0 ? hello.versions.join(', ') : '（未知）'}`);
+  }
+  if (record.clientTls !== undefined) appendTlsSessionLines(lines, '客户端 TLS', record.clientTls);
+  if (record.originTls !== undefined) appendTlsSessionLines(lines, '源站 TLS', record.originTls);
+  return lines;
 }
 
 /** 链路分段的一段：名字与毫秒数，零值段不进列表。 */
@@ -526,7 +750,7 @@ export function filterRecordsByFacet(records: MitmRecord[], query: string, facet
   const out: MitmRecord[] = [];
   for (let i = 0; i < base.length; i++) {
     const rec: MitmRecord = base[i];
-    if (facet === 'decrypted' && !rec.tunneled && rec.method !== 'CONNECT') {
+    if (facet === 'decrypted' && isDecryptedRecord(rec)) {
       out.push(rec);
     } else if (facet === 'errors' && ((rec.error !== undefined && rec.error.length > 0) || rec.status >= 400)) {
       out.push(rec);
@@ -616,6 +840,12 @@ interface HarEntry {
   response: HarResponse;
   cache: HarEmptyCache;
   timings: HarTimings;
+  /** HAR 1.2 has no TLS fields; underscore-prefixed extensions preserve them. */
+  _originHttpVersion?: string;
+  _clientTls?: MitmTlsSession;
+  _originTls?: MitmTlsSession;
+  _clientHello?: MitmClientHello;
+  _passthroughReason?: string;
 }
 
 interface HarCreator {
@@ -654,10 +884,12 @@ export function recordsToHar(records: MitmRecord[]): string {
     const rec: MitmRecord = records[i];
     const pathPart: string = rec.path.startsWith('/') ? rec.path : `/${rec.path}`;
     const content: HarContent = { size: rec.respBytes, mimeType: '' };
+    const httpVersion: string = rec.clientProtocol !== undefined && rec.clientProtocol.length > 0
+      ? rec.clientProtocol : 'HTTP/1.1';
     const req: HarRequest = {
       method: rec.method,
       url: `https://${rec.host}${pathPart}`,
-      httpVersion: 'HTTP/1.1',
+      httpVersion: httpVersion,
       headers: headersToHar(rec.reqHeaders),
       queryString: [],
       cookies: [],
@@ -667,7 +899,7 @@ export function recordsToHar(records: MitmRecord[]): string {
     const resp: HarResponse = {
       status: rec.status,
       statusText: '',
-      httpVersion: 'HTTP/1.1',
+      httpVersion: httpVersion,
       headers: headersToHar(rec.respHeaders),
       cookies: [],
       content: content,
@@ -692,6 +924,15 @@ export function recordsToHar(records: MitmRecord[]): string {
       cache: cache,
       timings: timings
     };
+    if (rec.originProtocol !== undefined && rec.originProtocol.length > 0) {
+      entry._originHttpVersion = rec.originProtocol;
+    }
+    if (rec.clientTls !== undefined) entry._clientTls = rec.clientTls;
+    if (rec.originTls !== undefined) entry._originTls = rec.originTls;
+    if (rec.clientHello !== undefined) entry._clientHello = rec.clientHello;
+    if (rec.passthroughReason !== undefined && rec.passthroughReason.length > 0) {
+      entry._passthroughReason = rec.passthroughReason;
+    }
     entries.push(entry);
   }
   const creator: HarCreator = { name: 'Aquascope', version: '1.1.0' };

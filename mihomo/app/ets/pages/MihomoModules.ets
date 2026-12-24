@@ -12,8 +12,10 @@
  * MITM hosts stays blocked (see docs/P4-SCRIPT-ENGINE-20261217.md §9 and the P3
  * MITM note); this page never pretends a module is rewriting traffic.
  */
+import { common } from '@kit.AbilityKit';
 import { MihomoApi } from '../data/MihomoApi';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from '../core/MihomoController';
+import { CoreManager } from '../core/CoreManager';
 import { fetchSubscriptionText } from '../data/Subscription';
 import { parseModuleText, shortSourceHash, sourceChanged, validateModuleSource } from '../data/ModulePackage';
 import { fetchModuleScripts } from '../data/ModuleScripts';
@@ -139,7 +141,12 @@ struct MihomoModulesPage {
       }
       const api: MihomoApi = this.api;
       const hot: HotReload = await loadHotReload(ctx);
+      const uiCtx = ctx as common.UIAbilityContext;
       const reload = async (path: string): Promise<ReloadAttempt> => {
+        if (CoreManager.getInstance().isInitialized()) {
+          const err = await CoreManager.getInstance().reloadConfigFile(uiCtx, path);
+          return { ok: err.length === 0, status: err.length === 0 ? 204 : 400, error: err };
+        }
         const res = await api.reloadConfig(path);
         return { ok: res.ok, status: res.status, error: res.error };
       };
@@ -384,11 +391,12 @@ struct MihomoModulesPage {
             .selectedColor($r('app.color.native_primary'))
             .onChange((isOn: boolean) => { this.setPinned(row, isOn); })
         }
-        Text('删除').fontSize(NativeUiTheme.MICRO).fontColor($r('app.color.native_error'))
-          .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+        Blank()
+        Button('删除', { type: ButtonType.Capsule }).fontSize(NativeUiTheme.MICRO)
+          .fontColor($r('app.color.native_error'))
+          .height(30).padding({ left: 12, right: 12 })
           .backgroundColor($r('app.color.native_track'))
-          .layoutWeight(1).textAlign(TextAlign.End)
-          .onClick(() => this.remove(row))
+          .onClick(() => this.confirmRemove(row))
       }.width('100%').alignItems(VerticalAlign.Center)
     }
     .width('100%')
@@ -398,13 +406,43 @@ struct MihomoModulesPage {
     .border({ width: 1, color: $r('app.color.native_border') })
   }
 
+  private confirmRemove(row: ModuleRow): void {
+    this.getUIContext().getPromptAction().showDialog({
+      title: '确认删除插件包',
+      message: `确定移除模块「${row.name}」并同步内核配置吗？`,
+      buttons: [
+        { text: '取消', color: '#888888' },
+        { text: '删除', color: '#E53935' }
+      ]
+    }).then((resp) => {
+      if (resp.index === 1) {
+        this.remove(row);
+      }
+    }).catch(() => {});
+  }
+
+  private argumentSelectOptions(options: string[]): SelectOption[] {
+    const out: SelectOption[] = [];
+    for (let i = 0; i < options.length; i++) {
+      out.push({ value: options[i] });
+    }
+    return out;
+  }
+
+  @Builder
+  swipeDeleteModule(row: ModuleRow) {
+    Button('删除', { type: ButtonType.Capsule }).fontSize(NativeUiTheme.CAPTION).height(36)
+      .fontColor(Color.White).backgroundColor($r('app.color.native_error'))
+      .margin({ left: 8 })
+      .onClick(() => this.confirmRemove(row))
+  }
+
   @Builder
   smallChip(label: string, action: () => void) {
-    Text(label)
+    Button(label, { type: ButtonType.Capsule })
       .fontSize(NativeUiTheme.MICRO)
       .height(30)
       .padding({ left: 12, right: 12 })
-      .borderRadius(15)
       .fontColor($r('app.color.native_text'))
       .backgroundColor($r('app.color.native_track'))
       .onClick(action)
@@ -412,15 +450,13 @@ struct MihomoModulesPage {
 
   @Builder
   wideChip(label: string, primary: boolean, enabled: boolean, action: () => void) {
-    Text(label)
+    Button(label, { type: ButtonType.Capsule })
       .fontSize(NativeUiTheme.BODY_MEDIUM)
       .height(42)
-      .borderRadius(21)
-      .textAlign(TextAlign.Center)
       .width('100%')
+      .enabled(enabled)
       .fontColor(primary ? Color.White : $r('app.color.native_text'))
       .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
-      .opacity(enabled ? 1 : 0.5)
       .onClick(() => {
         if (enabled) {
           action();
@@ -431,13 +467,13 @@ struct MihomoModulesPage {
   build() {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
-        Button('‹')
-          .fontSize(26)
-          .fontColor($r('app.color.native_text'))
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('app.color.native_text')])
+        }
           .width(40)
           .height(40)
-          .padding(0)
           .backgroundColor(Color.Transparent)
+          .accessibilityText('返回')
           .onClick(() => { this.getUIContext().getRouter().back(); })
         Column({ space: 2 }) {
           Text('插件包').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
@@ -494,19 +530,11 @@ struct MihomoModulesPage {
                       .selectedColor($r('app.color.native_primary'))
                       .onChange((isOn: boolean) => { this.setArgumentValue(index, isOn ? 'true' : 'false'); })
                   } else if (field.arg.kind === 'select') {
-                    Row({ space: 6 }) {
-                      ForEach(field.arg.options, (option: string) => {
-                        Text(option)
-                          .fontSize(NativeUiTheme.MICRO)
-                          .height(28)
-                          .padding({ left: 10, right: 10 })
-                          .borderRadius(14)
-                          .fontColor(option === field.value ? Color.White : $r('app.color.native_text'))
-                          .backgroundColor(option === field.value
-                            ? $r('app.color.native_primary') : $r('app.color.native_track'))
-                          .onClick(() => { this.setArgumentValue(index, option); })
-                      }, (option: string) => option)
-                    }.width('100%')
+                    Select(this.argumentSelectOptions(field.arg.options))
+                      .selected(Math.max(0, field.arg.options.indexOf(field.value)))
+                      .value(field.value)
+                      .font({ size: NativeUiTheme.CAPTION })
+                      .onSelect((_idx: number, val: string) => { this.setArgumentValue(index, val); })
                   } else {
                     TextInput({ text: field.value })
                       .fontSize(NativeUiTheme.CAPTION)
@@ -550,6 +578,7 @@ struct MihomoModulesPage {
       List({ space: 12 }) {
         ForEach(this.modules, (row: ModuleRow) => {
           ListItem() { this.moduleRow(row) }
+            .swipeAction({ end: this.swipeDeleteModule(row) })
         }, (row: ModuleRow) => row.id)
       }.layoutWeight(1).width('100%')
     }

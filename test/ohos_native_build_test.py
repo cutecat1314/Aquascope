@@ -39,7 +39,7 @@ class OhosNativeBuildTest(unittest.TestCase):
         cls.libs = {}
         with ZipFile(cls.hap) as package:
             cls.packaged = set(package.namelist())
-            for name in ['mihomo', 'mihomo_mitm', 'mihomo_script', 'mihomo_napi', 'mihomo_mitm_napi']:
+            for name in ['meta', 'entry', 'mihomo_mitm', 'mihomo_script', 'mihomo_mitm_napi']:
                 path = Path(cls.temp.name) / f'lib{name}.so'
                 path.write_bytes(package.read(f'libs/arm64-v8a/lib{name}.so'))
                 cls.libs[name] = path
@@ -95,9 +95,11 @@ class OhosNativeBuildTest(unittest.TestCase):
             dynamic = subprocess.check_output([str(self.readelf), '-d', str(path)], text=True)
             needed = set(re.findall(r'\(NEEDED\).*?\[([^]]+)\]', dynamic))
             allowed = {'libc.so', 'libc++_shared.so', 'libm.so', 'libdl.so'}
-            if name in ('mihomo_napi', 'mihomo_mitm_napi'):
+            if name in ('entry', 'mihomo_mitm_napi'):
                 allowed.add('libace_napi.z.so')
                 self.assertIn('libace_napi.z.so', needed)
+            if name == 'entry':
+                allowed.add('libhilog_ndk.z.so')
             self.assertEqual(needed - allowed, set(), f'{name}: unexpected dependency')
             if 'libc++_shared.so' in needed:
                 self.assertIn('libs/arm64-v8a/libc++_shared.so', self.packaged)
@@ -105,10 +107,11 @@ class OhosNativeBuildTest(unittest.TestCase):
     def test_mihomo_ui_is_in_delivered_package(self):
         with ZipFile(self.hap) as package:
             ark = package.read('ets/modules.abc')
-            for name in ['NativeWorkspace', 'MihomoDashboard', 'MihomoPolicy', 'MihomoRequests', 'MihomoConfigHome',
-                         'MihomoIndex', 'MihomoSessionDetail', 'MihomoHistoryPage', 'MihomoFavoritesPage',
-                         'MihomoAppFilter', 'MihomoArchive', 'ConnectionLibrary',
-                         'NativeUiStore', 'NativeFeatureHub', 'NativeNavigation',
+            for name in ['NativeWorkspace', 'AquascopeVpnAbility', 'CoreManager', 'VpnManager',
+                         'NetworkMonitor', 'KeepAliveManager', 'MihomoDashboard', 'MihomoPolicy',
+                         'MihomoRequests', 'MihomoConfigHome', 'MihomoIndex', 'MihomoSessionDetail',
+                         'MihomoHistoryPage', 'MihomoFavoritesPage', 'MihomoAppFilter', 'MihomoArchive',
+                         'ConnectionLibrary', 'NativeUiStore', 'NativeFeatureHub', 'NativeNavigation',
                          'NativeSecondaryHeader', 'NativeAboutPage', 'NativeAboutInfo', 'NativeBrandLaunch']:
                 self.assertIn(name.encode(), ark, f'{name} missing from compiled ArkUI')
 

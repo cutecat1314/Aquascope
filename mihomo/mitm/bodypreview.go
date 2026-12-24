@@ -101,6 +101,9 @@ type bodyPreviewResult struct {
 	EncodingMismatch bool `json:"encodingMismatch,omitempty"`
 	// Fields counts the form fields a bodyKindForm preview lists.
 	Fields int `json:"fields,omitempty"`
+	// Decoded holds non-destructive previews of embedded Base64 JSON or JWT
+	// payloads discovered inside the formatted body.
+	Decoded []string `json:"decoded,omitempty"`
 }
 
 // errPreviewLimit stops the copy once the caller's budget is spent. It is not a
@@ -411,7 +414,7 @@ func decodeText(raw []byte, contentType string) (text string, charset string, ok
 	if order, isUTF16 := looksLikeUTF16(raw); isUTF16 {
 		return decodeUTF16(raw, order == "utf-16le"), order, true
 	}
-	if trimmed, valid := trimIncompleteUTF8Tail(raw); valid {
+	if trimmed, valid := trimIncompleteUTF8Tail(raw); valid && looksLikeText(trimmed) {
 		return string(trimmed), "utf-8", true
 	}
 	// Undeclared non-UTF-8: only trust a legacy decoder when the payload looks
@@ -483,14 +486,17 @@ func prettyJSON(text string) (string, bool) {
 	if json.Valid([]byte(trimmed)) {
 		var out bytes.Buffer
 		if err := json.Indent(&out, []byte(trimmed), "", "  "); err == nil {
-			return out.String(), true
+			return unescapePrintableJSONUnicode(out.String()), true
 		}
 		return text, false
+	}
+	if ndjson, ok := prettyNDJSON(trimmed); ok {
+		return ndjson, true
 	}
 	// A body cut by MaxBodyBytes or by the preview budget is no longer valid
 	// JSON, but its structure is still what makes it readable. Indent it
 	// leniently rather than collapsing the whole document onto one line.
-	return indentLooseJSON(trimmed), true
+	return unescapePrintableJSONUnicode(indentLooseJSON(trimmed)), true
 }
 
 // looksLikeJSON reports whether a document opens like a JSON object or array.
@@ -590,6 +596,14 @@ func decodeForm(text string) (string, int, bool) {
 			}
 			builder.WriteString(key)
 			builder.WriteString(" = ")
+			trimmedVal := strings.TrimSpace(value)
+			if looksLikeJSON(trimmedVal) {
+				if pretty, isJSON := prettyJSON(trimmedVal); isJSON {
+					builder.WriteString(pretty)
+					count++
+					continue
+				}
+			}
 			builder.WriteString(value)
 			count++
 		}
@@ -699,6 +713,39 @@ func previewBody(raw []byte, encoding, contentType string, maxBytes int) bodyPre
 		return result
 	}
 
+	if decoded, count, ok := decodeMultipart(body, contentType); ok {
+		result.Kind = bodyKindMultipart
+		result.Charset = "utf-8"
+		result.Fields = count
+		result.Decoded = extractDecodedPayloads(decoded)
+		if len(decoded) > maxBytes {
+			decoded = trimToRune(decoded, maxBytes) + "\n… (truncated)"
+			result.Truncated = true
+		}
+		result.Text = decoded
+		return result
+	}
+	if isProtobufContentType(contentType) {
+		if decoded, count, ok := decodeProtobuf(body, contentType); ok {
+			result.Kind = bodyKindProtobuf
+			result.Fields = count
+			if len(decoded) > maxBytes {
+				decoded = trimToRune(decoded, maxBytes) + "\n… (truncated)"
+				result.Truncated = true
+			}
+			result.Text = decoded
+			return result
+		}
+	}
+
+	if binReason := identifyBinaryFormat(body); binReason != "" {
+		result.Kind = bodyKindBinary
+		result.Charset = ""
+		result.Reason = binReason
+		result.Text = hexDump(body, maxBytes)
+		return result
+	}
+
 	text, charset, ok := decodeText(body, contentType)
 	if !ok {
 		result.Kind = bodyKindBinary
@@ -707,10 +754,37 @@ func previewBody(raw []byte, encoding, contentType string, maxBytes int) bodyPre
 		return result
 	}
 	result.Charset = charset
-	if strings.Contains(strings.ToLower(contentType), "application/x-www-form-urlencoded") {
+
+	// Unwrap whole-body Base64 payloads carrying compressed streams (e.g.
+	// `H4sI...` = Base64-encoded gzip, very common in mobile telemetry SDKs)
+	// or raw JSON/XML before falling back to plain text.
+	if unwrapped, b64Enc, truncated, partial, ok := unwrapBase64Body(text, maxBytes); ok {
+		if result.Encoding == "" {
+			result.Encoding = b64Enc
+		} else {
+			result.Encoding = result.Encoding + "," + b64Enc
+		}
+		result.BytesOut = int64(len(unwrapped))
+		result.Truncated = result.Truncated || truncated
+		result.Partial = result.Partial || partial
+		if innerText, innerCharset, innerOK := decodeText(unwrapped, contentType); innerOK {
+			text = innerText
+			result.Charset = innerCharset
+		} else if binReason := identifyBinaryFormat(unwrapped); binReason != "" {
+			result.Kind = bodyKindBinary
+			result.Charset = ""
+			result.Reason = binReason
+			result.Text = hexDump(unwrapped, maxBytes)
+			return result
+		}
+	}
+
+	lowerCT := strings.ToLower(contentType)
+	if strings.Contains(lowerCT, "application/x-www-form-urlencoded") || looksLikeFormEncoded(text) {
 		if decoded, count, isForm := decodeForm(text); isForm {
 			result.Kind = bodyKindForm
 			result.Fields = count
+			result.Decoded = extractDecodedPayloads(decoded)
 			text = decoded
 			if len(text) > maxBytes {
 				text = trimToRune(text, maxBytes) + "\n… (truncated)"
@@ -721,10 +795,24 @@ func previewBody(raw []byte, encoding, contentType string, maxBytes int) bodyPre
 		}
 	}
 	kind := bodyKindText
-	if pretty, isJSON := prettyJSON(text); isJSON {
+	if strings.Contains(lowerCT, "text/event-stream") {
+		text = prettySSE(text)
+	} else if pretty, isJSON := prettyJSON(text); isJSON {
 		text = pretty
 		kind = bodyKindJSON
+	} else if pretty, isURLJSON := decodeURLEncodedJSON(text); isURLJSON {
+		text = pretty
+		kind = bodyKindJSON
+	} else if pretty, isJSONP := prettyJSONP(text); isJSONP {
+		text = pretty
+		kind = bodyKindJSON
+	} else if isXMLContent(contentType, strings.TrimSpace(text)) {
+		if pretty, isXML := prettyXML(text); isXML {
+			text = pretty
+			kind = bodyKindXML
+		}
 	}
+	result.Decoded = extractDecodedPayloads(text)
 	if len(text) > maxBytes {
 		text = trimToRune(text, maxBytes) + "\n… (truncated)"
 		result.Truncated = true

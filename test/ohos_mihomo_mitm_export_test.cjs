@@ -77,10 +77,30 @@ test('exportRecordWith reports a write failure instead of pretending success', (
   assert.match(result.error, /disk full/);
 });
 
+test('buildExportDocument prefers readBody with Content-Encoding and Content-Type per side', () => {
+  const calls = [];
+  const io = fakeIo({ 'C:/files/mitm/capture/1.req': 'raw-req', 'C:/files/mitm/capture/1.resp': 'raw-resp' });
+  io.readBody = (filePath, encoding, contentType, maxBytes) => {
+    calls.push({ filePath, encoding, contentType, maxBytes });
+    return `decoded:${encoding}:${contentType}`;
+  };
+  const compressedRecord = {
+    ...RECORD,
+    reqHeaders: { 'Content-Encoding': ['br'], 'Content-Type': ['application/json'] },
+    respHeaders: { 'Content-Encoding': ['gzip'], 'Content-Type': ['application/json; charset=utf-8'] }
+  };
+  const doc = JSON.parse(api.buildExportDocument(compressedRecord, io));
+  assert.equal(doc.requestBody, 'decoded:br:application/json');
+  assert.equal(doc.responseBody, 'decoded:gzip:application/json; charset=utf-8');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].maxBytes, api.MITM_EXPORT_BODY_LIMIT);
+  assert.equal(calls[1].maxBytes, api.MITM_EXPORT_BODY_LIMIT);
+});
+
 test('buildConfig passes the system CA store path for upstream verification', () => {
-  const cfg = api.buildConfig('C:/files', ['example.com'], true);
+  const cfg = api.buildConfig('C:/files', true);
   assert.equal(cfg.caDir, 'C:/files/mihomo/mitm/ca');
-  assert.deepEqual(cfg.allowHosts, ['example.com']);
+  assert.deepEqual(cfg.allowHosts, [], 'capture-all mode: every host is intercepted');
   assert.deepEqual(cfg.upstreamCaPaths, ['/system/test-ca']);
 });
 

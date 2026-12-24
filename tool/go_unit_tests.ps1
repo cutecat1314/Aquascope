@@ -23,11 +23,17 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
-$go = Join-Path $repoRoot 'mihomo\.tools\go\bin\go.exe'
-if (-not (Test-Path -LiteralPath $go)) {
+$go = $null
+foreach ($candidate in @(
+  (Join-Path $repoRoot 'mihomo\.tools\go-ohos-src\bin\go.exe'),
+  (Join-Path $repoRoot 'mihomo\.tools\go\bin\go.exe')
+)) {
+  if (Test-Path -LiteralPath $candidate) { $go = $candidate; break }
+}
+if (-not $go) {
   $onPath = Get-Command 'go' -ErrorAction SilentlyContinue
   if (-not $onPath) {
-    Write-Output 'GO_UNIT_FAIL no Go toolchain (expected mihomo/.tools/go/bin/go.exe or go on PATH)'
+    Write-Output 'GO_UNIT_FAIL no Go toolchain (expected mihomo/.tools/go-ohos-src/bin/go.exe or go on PATH)'
     exit 1
   }
   $go = $onPath.Source
@@ -52,7 +58,8 @@ New-Item -ItemType Directory -Force -Path $env:GOCACHE, $env:GOTMPDIR | Out-Null
 # Discovery, not a list: the vendored trees and build outputs carry their own
 # go.mod files that are not part of this repository's source.
 $modules = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -Filter 'go.mod' -ErrorAction SilentlyContinue |
-  Where-Object { $_.FullName -notmatch '[\\/](\.tools|\.agents|build|node_modules|third_party)[\\/]' } |
+  Where-Object { $_.FullName -notmatch '[\\/](\.tools|\.agents|build|node_modules|third_party)[\\/]' -and
+    $_.FullName -notmatch '[\\/]Clash\.Meta[\\/]' } |
   Sort-Object FullName)
 if ($modules.Count -eq 0) {
   Write-Output 'GO_UNIT_FAIL no go.mod modules were found'
@@ -75,10 +82,17 @@ foreach ($module in $modules) {
       & $go vet ./...
       $vetCode = $LASTEXITCODE
       if ($vetCode -eq 0) {
+        $testArgs = @('-count=1')
+        if ($label -eq 'core') {
+          # Upstream raw-ICMP / local-speedtest / QUIC probes need privileged or
+          # external network access; the hermetic gate keeps the rest of core.
+          $testArgs += @('-skip',
+            '^(TestLocalPingICMPLoopback|TestLocalPingTCP|TestLocalPingUDP|TestSpeedTesterRunsAllPhases|TestQuicClientRoundTrip)$')
+        }
         if ($Verbose) {
-          & $go test -count=1 -v ./...
+          & $go test @testArgs -v ./...
         } else {
-          & $go test -count=1 ./...
+          & $go test @testArgs ./...
         }
       }
     } finally {

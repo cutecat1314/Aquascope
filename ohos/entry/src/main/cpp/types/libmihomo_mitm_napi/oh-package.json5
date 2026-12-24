@@ -1,0 +1,6 @@
+{
+  "name": "libmihomo_mitm_napi.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "HarmonyOS native NAPI bridge for Aquascope MITM proxy (libmihomo_mitm.so)."
+}

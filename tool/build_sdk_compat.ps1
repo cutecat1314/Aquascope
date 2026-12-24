@@ -95,6 +95,16 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/entry/hvigorfile.ts') -Destina
 Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/entry/oh-package.json5') -Destination (Join-Path $workRoot 'entry/oh-package.json5') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/hvigorfile.ts') -Destination (Join-Path $workRoot 'hvigorfile.ts') -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot 'ohos/oh-package.json5') -Destination (Join-Path $workRoot 'oh-package.json5') -Force
+# Local NAPI type packages (libentry.so / libmihomo_napi.so) are installed by
+# ohpm into oh_modules. The isolated compatibility build must carry them too;
+# otherwise `entry` resolves as an untyped module and arkts-no-any-unknown
+# rejects every bridge call under the lower compatible SDK.
+if (Test-Path -LiteralPath (Join-Path $repoRoot 'ohos/entry/oh_modules')) {
+  Copy-Tree (Join-Path $repoRoot 'ohos/entry/oh_modules') (Join-Path $workRoot 'entry/oh_modules')
+}
+if (Test-Path -LiteralPath (Join-Path $repoRoot 'ohos/oh_modules')) {
+  Copy-Tree (Join-Path $repoRoot 'ohos/oh_modules') (Join-Path $workRoot 'oh_modules')
+}
 
 $product = [ordered]@{
   name = 'default'
@@ -122,6 +132,19 @@ $entryProfile = [ordered]@{
   apiType = 'stageMode'
   buildOption = [ordered]@{}
   targets = @([ordered]@{ name = 'default'; runtimeOS = 'HarmonyOS' })
+}
+if (-not $ArkTsOnly) {
+  # The full compatibility package must include the NAPI bridge, exactly like
+  # the API 26 build. The ArkTsOnly probe intentionally skips CMake.
+  $entryProfile.buildOption = [ordered]@{
+    externalNativeOptions = [ordered]@{
+      path = './src/main/cpp/CMakeLists.txt'
+      arguments = ''
+      cppFlags = ''
+      abiFilters = @('arm64-v8a')
+    }
+    napiLibFilterOption = [ordered]@{ excludes = @('**/x86_64/**') }
+  }
 }
 [System.IO.File]::WriteAllText((Join-Path $workRoot 'entry/build-profile.json5'),
   ($entryProfile | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))

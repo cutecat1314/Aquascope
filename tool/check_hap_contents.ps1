@@ -52,12 +52,17 @@ try {
   $required = @("ets/modules.abc", "module.json")
   if ($ExpectNativeOnly) {
     $required += @(
-      "libs/arm64-v8a/libmihomo.so",
+      "libs/arm64-v8a/libmeta.so",
+      "libs/arm64-v8a/libentry.so",
       "libs/arm64-v8a/libmihomo_mitm.so",
       "libs/arm64-v8a/libmihomo_script.so",
-      "libs/arm64-v8a/libmihomo_napi.so",
       "libs/arm64-v8a/libmihomo_mitm_napi.so",
-      "libs/arm64-v8a/libc++_shared.so"
+      "libs/arm64-v8a/libc++_shared.so",
+      "resources/rawfile/geoip.metadb",
+      "resources/rawfile/GeoSite.dat",
+      "resources/rawfile/ASN.mmdb",
+      "resources/rawfile/BundleMRS.7z",
+      "resources/rawfile/zash.zip"
     )
     if (-not $ReadElf -or -not (Test-Path -LiteralPath $ReadElf)) {
       throw "Native-only delivery requires llvm-readelf; dependency verification cannot be skipped."
@@ -86,7 +91,7 @@ try {
   }
 
   if (-not $probeLib) {
-    $coreLib = $libs | Where-Object { $_ -like "*libmihomo_napi.so" } | Select-Object -First 1
+    $coreLib = $libs | Where-Object { $_ -like "*libentry.so" } | Select-Object -First 1
     if ($coreLib) { $probeLib = Join-Path $temp $coreLib }
   }
 
@@ -101,7 +106,7 @@ try {
       exit 1
     }
     if ($ExpectNativeOnly) {
-      $allowed = @('libace_napi.z.so', 'libc++_shared.so', 'libc.so', 'libm.so', 'libdl.so')
+      $allowed = @('libace_napi.z.so', 'libhilog_ndk.z.so', 'libc++_shared.so', 'libc.so', 'libm.so', 'libdl.so')
       foreach ($line in $needed) {
         if ($line -match '\[([^]]+)\]' -and $Matches[1] -notin $allowed) {
           throw "Unexpected native core dependency: $($Matches[1])"

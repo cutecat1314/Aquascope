@@ -1,29 +1,37 @@
 /**
  * 「请求」页：mihomo 内核实时连接（控制端口 WS `/connections`）。
  *
- * 只走 mihomo 内核栈（MihomoVpnAbility + 控制端口）。旧 VpnTunnelAbility /
- * VpnPacket 抓包栈已从应用移除；这里开关 VPN 用 requestMihomo，连接表来自
- * mihomo 的 WS `/connections`。配置面在「配置」页（MihomoConfigHome →
- * MihomoIndex），策略组在「策略」页（MihomoPolicy）。
+ * 只走 mihomo 内核栈（MihomoVpnAbility + 控制端口）。VPN 启停由「首页」
+ * （MihomoDashboard）统一控制，本页仅订阅 mihomo 的 WS `/connections` 并展示实时连接。
+ * 配置面在「配置」页（MihomoConfigHome → MihomoIndex），策略组在「策略」页（MihomoPolicy）。
  */
 import { common } from '@kit.AbilityKit';
 import { MihomoApi } from '../data/MihomoApi';
 import { CONTROLLER_ENDPOINT_PORT, loadControllerSecret } from '../core/MihomoController';
+import { CoreManager } from '../core/CoreManager';
 import {
   applyConnectionsFrame,
   ConnectionRow,
   filterRows,
   formatBytes,
-  removeConnection
+  parseRequestsArray,
+  removeConnection,
+  sortConnectionRows
 } from '../data/ConnectionsModel';
+import {
+  CONNECTION_FAVORITES_LIMIT,
+  loadFavorites,
+  saveFavorites,
+  toggleFavorite
+} from '../data/ConnectionLibrary';
 import { ConnectionsSink, ConnectionsSocket } from '../data/ConnectionsSocket';
 import { exportFileName, writeConnectionsCsv } from '../data/ConnectionsExport';
-import { startMihomoVpn, stopMihomoVpn } from '../data/VpnControl';
-import { NativeUiStore } from '../../nativeui/NativeUiStore';
 import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
+import { AppLanguage, LANGUAGE_STORAGE_KEY, localize } from '../config/Appearance';
 import { SessionDetailParams } from './MihomoSessionDetail';
 
 const MAX_ROWS = 200;
+const SORT_MODES: string[] = ['time', 'traffic', 'download', 'host'];
 
 class RequestsSink implements ConnectionsSink {
   private readonly page: MihomoRequests;
@@ -44,29 +52,32 @@ class RequestsSink implements ConnectionsSink {
 @Component
 export struct MihomoRequests {
   @StorageLink('nativeUiAccent') accent: string = '#FF4A6CF7';
-  @Prop secondary: boolean = false;
+  @StorageLink(LANGUAGE_STORAGE_KEY) lang: AppLanguage = 'zh-Hans';
   @State rows: ConnectionRow[] = [];
   @State vpnState: string = '检查中';
-  @State versionText: string = '';
-  @State statusDetail: string = '';
   @State uploadTotal: number = 0;
   @State downloadTotal: number = 0;
   @State liveState: string = '未连接';
   @State liveDetail: string = '等待实时连接';
   @State paused: boolean = false;
+  @State refreshing: boolean = false;
   @State searchText: string = '';
   @State filter: string = '全部';
+  @State sortIdx: number = 0;
+  @State viewTab: string = 'live';
+  @State trackedRows: ConnectionRow[] = [];
+  @State trackingRequests: boolean = false;
+  @State favoriteRows: ConnectionRow[] = [];
   @State notice: string = '';
-  @State busy: boolean = false;
 
   private socket: ConnectionsSocket | null = null;
   private api: MihomoApi | null = null;
-  private ctx: common.UIAbilityContext | null = null;
   private filesDir: string = '';
   private probeTimer: number = -1;
 
   aboutToAppear(): void {
     this.filesDir = AppStorage.get<string>('filesDir') ?? '';
+    this.loadFavoriteRows();
     void this.bootstrap();
   }
 
@@ -86,8 +97,8 @@ export struct MihomoRequests {
       if (host === undefined) {
         throw new Error('页面上下文不可用（页面可能已销毁）');
       }
-      this.ctx = host as common.UIAbilityContext;
-      const secret: string = await loadControllerSecret(this.ctx);
+      const ctx = host as common.UIAbilityContext;
+      const secret: string = await loadControllerSecret(ctx);
       this.api = new MihomoApi(CONTROLLER_ENDPOINT_PORT, secret);
       this.socket = new ConnectionsSocket(CONTROLLER_ENDPOINT_PORT, secret, new RequestsSink(this));
       this.socket.start();
@@ -97,71 +108,29 @@ export struct MihomoRequests {
       }, 3000);
     } catch (err) {
       this.vpnState = '错误';
-      this.statusDetail = err instanceof Error ? err.message : String(err);
+      this.notice = err instanceof Error ? err.message : String(err);
     }
   }
 
   private async probeKernel(): Promise<void> {
     const api: MihomoApi | null = this.api;
-    if (api === null || this.busy) return;
+    if (api === null) return;
     const result = await api.getVersion();
     if (result.ok && result.data !== undefined) {
       this.vpnState = '运行中';
-      this.versionText = `${result.data.version} (meta=${result.data.meta})`;
-    } else if (this.vpnState !== '启动中') {
+      if (this.socket !== null && !this.socket.isRunning() && !this.paused) {
+        this.socket.start();
+      }
+    } else {
       this.vpnState = '已停止';
-      this.versionText = '';
       if (this.socket !== null && this.socket.isRunning()) {
         this.socket.stop();
       }
       if (this.liveState !== '暂停') {
         this.liveState = '未连接';
-        this.liveDetail = '内核未启动，启动 VPN 后自动订阅连接';
+        this.liveDetail = '内核未启动，在首页启动 VPN 后自动订阅连接';
       }
     }
-  }
-
-  private async startVpn(): Promise<void> {
-    if (this.busy) return;
-    const ctx: common.UIAbilityContext | null = this.ctx;
-    const api: MihomoApi | null = this.api;
-    if (ctx === null || api === null) {
-      this.statusDetail = '页面上下文不可用（页面可能已销毁）';
-      return;
-    }
-    this.busy = true;
-    this.vpnState = '启动中';
-    this.statusDetail = '正在请求 VPN 扩展启动 mihomo 内核';
-    // 启动流程（释放页面 MITM 端口 → 请求扩展 → 轮询 /version）只有 VpnControl 一处。
-    const outcome = await startMihomoVpn(ctx, api);
-    this.vpnState = outcome.state;
-    this.statusDetail = outcome.detail;
-    this.busy = false;
-    if (outcome.ok && this.socket !== null && !this.socket.isRunning()) {
-      this.socket.start();
-    }
-    await this.probeKernel();
-  }
-
-  private async stopVpn(): Promise<void> {
-    if (this.busy) return;
-    const ctx: common.UIAbilityContext | null = this.ctx;
-    if (ctx === null) {
-      this.statusDetail = '页面上下文不可用（页面可能已销毁）';
-      return;
-    }
-    this.busy = true;
-    const outcome = await stopMihomoVpn(ctx);
-    this.vpnState = outcome.state;
-    this.statusDetail = outcome.detail;
-    if (outcome.ok) {
-      this.versionText = '';
-      this.rows = [];
-      this.liveState = '未连接';
-      this.liveDetail = '等待实时连接';
-    }
-    this.busy = false;
-    await this.probeKernel();
   }
 
   private async refreshStatus(): Promise<void> {
@@ -169,10 +138,111 @@ export struct MihomoRequests {
     if (this.socket !== null && !this.socket.isRunning()) {
       this.socket.start();
     }
+    if (this.viewTab === 'requests') {
+      await this.refreshTrackedRequests();
+    } else if (this.viewTab === 'favorites') {
+      this.loadFavoriteRows();
+    }
   }
 
-  private openConsole(): void {
-    this.getUIContext().getRouter().pushUrl({ url: 'mihomo/pages/MihomoIndex' }).catch(() => {});
+  private async refreshTrackedRequests(): Promise<void> {
+    const core = CoreManager.getInstance();
+    if (!core.isInitialized()) {
+      this.notice = localize(this.lang, '内核未启动，无法读取请求记录', 'Kernel stopped');
+      return;
+    }
+    try {
+      const raw = await core.invokeAction('getRequests');
+      this.trackedRows = parseRequestsArray(raw, Date.now(), MAX_ROWS);
+      this.notice = localize(this.lang, `已读取 ${this.trackedRows.length} 条内核请求记录`, `Loaded ${this.trackedRows.length} tracked requests`);
+    } catch (err) {
+      this.notice = `${localize(this.lang, '读取记录失败', 'Load failed')}: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private async toggleRequestTracking(enable: boolean): Promise<void> {
+    const core = CoreManager.getInstance();
+    if (!core.isInitialized()) {
+      this.trackingRequests = false;
+      this.notice = localize(this.lang, '请先启动内核后再开启请求追踪', 'Start kernel first');
+      return;
+    }
+    try {
+      await core.invokeAction(enable ? 'startTrackRequests' : 'stopTrackRequests');
+      this.trackingRequests = enable;
+      if (enable) {
+        await this.refreshTrackedRequests();
+      }
+      this.notice = enable
+        ? localize(this.lang, '已开启内核请求流追踪', 'Kernel request tracking enabled')
+        : localize(this.lang, '已暂停内核请求流追踪', 'Kernel request tracking paused');
+    } catch (err) {
+      this.notice = `${localize(this.lang, '切换追踪失败', 'Toggle failed')}: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private async clearTrackedRequests(): Promise<void> {
+    const core = CoreManager.getInstance();
+    if (!core.isInitialized()) {
+      return;
+    }
+    try {
+      await core.invokeAction('clearRequests');
+      this.trackedRows = [];
+      this.notice = localize(this.lang, '已清空内核请求记录', 'Cleared tracked requests');
+    } catch (_) {}
+  }
+
+  private loadFavoriteRows(): void {
+    const dir = this.filesDir;
+    if (dir.length === 0) {
+      this.favoriteRows = [];
+      return;
+    }
+    const loaded = loadFavorites(dir);
+    if (!loaded.ok) {
+      this.favoriteRows = [];
+      return;
+    }
+    const out: ConnectionRow[] = [];
+    for (let i = 0; i < loaded.state.entries.length; i++) {
+      out.push(loaded.state.entries[i].row);
+    }
+    this.favoriteRows = out;
+  }
+
+  private unpinFavorite(row: ConnectionRow): void {
+    if (this.filesDir.length === 0 || row.id.length === 0) {
+      return;
+    }
+    const loaded = loadFavorites(this.filesDir);
+    if (!loaded.ok) {
+      return;
+    }
+    const next = toggleFavorite(loaded.state, row, Date.now(), CONNECTION_FAVORITES_LIMIT);
+    if (saveFavorites(this.filesDir, next).ok) {
+      this.loadFavoriteRows();
+      this.notice = localize(this.lang, `已取消收藏 ${row.host}`, `Unpinned ${row.host}`);
+    }
+  }
+
+  private activeSourceRows(): ConnectionRow[] {
+    if (this.viewTab === 'requests') {
+      return this.trackedRows;
+    }
+    if (this.viewTab === 'favorites') {
+      return this.favoriteRows;
+    }
+    return this.rows;
+  }
+
+  private switchViewTab(next: string): void {
+    this.viewTab = next;
+    if (next === 'requests') {
+      void this.refreshTrackedRequests();
+    } else if (next === 'favorites') {
+      this.loadFavoriteRows();
+    }
   }
 
   applyFrame(json: string): void {
@@ -216,11 +286,18 @@ export struct MihomoRequests {
   }
 
   private visibleRows(): ConnectionRow[] {
-    const filtered = filterRows(this.rows, this.searchText);
-    if (this.filter === '全部') {
-      return filtered;
-    }
-    return filtered.filter((row: ConnectionRow) => this.matchesFilter(row));
+    const filtered = filterRows(this.activeSourceRows(), this.searchText);
+    const matched = this.filter === '全部'
+      ? filtered
+      : filtered.filter((row: ConnectionRow) => this.matchesFilter(row));
+    return sortConnectionRows(matched, SORT_MODES[this.sortIdx] ?? 'time');
+  }
+
+  private sortLabel(idx: number): string {
+    if (idx === 1) return localize(this.lang, '按流量', 'Traffic');
+    if (idx === 2) return localize(this.lang, '按下载', 'Download');
+    if (idx === 3) return localize(this.lang, '按域名', 'Host');
+    return localize(this.lang, '按时间', 'Recent');
   }
 
   private matchesFilter(row: ConnectionRow): boolean {
@@ -299,13 +376,36 @@ export struct MihomoRequests {
     }.layoutWeight(1).alignItems(HorizontalAlign.Start)
   }
 
+  private async closeAllRows(): Promise<void> {
+    const api: MihomoApi | null = this.api;
+    if (api === null) {
+      return;
+    }
+    const res = await api.closeAllConnections();
+    if (res.ok) {
+      this.rows = [];
+      this.notice = localize(this.lang, '已断开全部活跃连接', 'Closed all active connections');
+    } else {
+      this.notice = `${localize(this.lang, '全部断开失败', 'Close all failed')}: ${res.error}`;
+    }
+  }
+
+  private filterLabel(label: string): string {
+    if (this.lang !== 'en-US') {
+      return label;
+    }
+    if (label === '全部') return 'All';
+    if (label === '直连') return 'Direct';
+    if (label === '代理') return 'Proxy';
+    return label;
+  }
+
   @Builder
   chip(label: string) {
-    Text(label)
-      .fontSize(NativeUiTheme.BODY_MEDIUM)
-      .height(34)
-      .padding({ left: 16, right: 16 })
-      .borderRadius(17)
+    Button(this.filterLabel(label), { type: ButtonType.Capsule })
+      .fontSize(NativeUiTheme.CAPTION)
+      .height(32)
+      .padding({ left: 12, right: 12 })
       .fontColor(this.filter === label ? Color.White : $r('app.color.native_text'))
       .backgroundColor(this.filter === label ? $r('app.color.native_primary') : $r('app.color.native_surface'))
       .border({ width: 1, color: this.filter === label ? $r('app.color.native_primary') : $r('app.color.native_border') })
@@ -315,81 +415,14 @@ export struct MihomoRequests {
   }
 
   @Builder
-  controlCard() {
-    Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Text(this.versionText.length > 0 ? `mihomo ${this.versionText}` : 'mihomo 内核未应答')
-          .fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text')).layoutWeight(1)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.busy) {
-          LoadingProgress().width(16).height(16)
-        }
-        Text(this.vpnState)
-          .fontSize(NativeUiTheme.CAPTION)
-          .fontColor(this.vpnState === '运行中' ? $r('app.color.native_success') : $r('app.color.native_muted'))
-          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-          .borderRadius(12)
-          .backgroundColor($r('app.color.native_track'))
-      }.width('100%').alignItems(VerticalAlign.Center)
-
-      if (this.statusDetail.length > 0) {
-        Text(this.statusDetail).fontSize(NativeUiTheme.CAPTION)
-          .fontColor($r('app.color.native_muted')).width('100%').maxLines(2)
-      }
-
-      Row({ space: 8 }) {
-        this.controlButton('启动 VPN', 'primary', () => {
-          void this.startVpn();
-        })
-        this.controlButton('停止 VPN', 'outline', () => {
-          void this.stopVpn();
-        })
-      }.width('100%')
-      Row({ space: 8 }) {
-        this.controlButton('刷新', 'track', () => {
-          void this.refreshStatus();
-        })
-        this.controlButton('控制台', 'track', () => this.openConsole())
-      }.width('100%')
-    }
-    .width('100%')
-    .padding(NativeUiTheme.CARD_PADDING)
-    .borderRadius(NativeUiTheme.CARD_RADIUS)
-    .backgroundColor($r('app.color.native_surface'))
-    .border({ width: 1, color: $r('app.color.native_border') })
-  }
-
-  @Builder
-  controlButton(label: string, kind: string, action: () => void) {
-    Text(label)
-      .fontSize(NativeUiTheme.BODY_MEDIUM)
-      .fontWeight(kind === 'primary' ? FontWeight.Medium : FontWeight.Normal)
-      .textAlign(TextAlign.Center)
-      .height(40)
-      .layoutWeight(1)
-      .borderRadius(20)
-      .fontColor(kind === 'primary' ? Color.White : $r('app.color.native_text'))
-      .backgroundColor(kind === 'primary'
-        ? $r('app.color.native_primary')
-        : (kind === 'outline' ? $r('app.color.native_surface') : $r('app.color.native_track')))
-      .border(kind === 'outline' ? { width: 1, color: $r('app.color.native_border') } : { width: 0 })
-      .opacity(this.busy ? 0.5 : 1)
-      .onClick(() => {
-        if (!this.busy) {
-          action();
-        }
-      })
-  }
-
-  @Builder
   trafficCard() {
     Column({ space: 10 }) {
       Row() {
-        this.statCell('活跃连接', `${this.rows.length}`, $r('app.color.native_text'))
+        this.statCell(localize(this.lang, '活跃连接', 'Active'), `${this.rows.length}`, $r('app.color.native_text'))
         Column().width(1).height(30).backgroundColor($r('app.color.native_border'))
-        this.statCell('累计上传', formatBytes(this.uploadTotal, false), $r('app.color.native_upload'))
+        this.statCell(localize(this.lang, '累计上传', 'Upload'), formatBytes(this.uploadTotal, false), $r('app.color.native_upload'))
         Column().width(1).height(30).backgroundColor($r('app.color.native_border'))
-        this.statCell('累计下载', formatBytes(this.downloadTotal, false), $r('app.color.native_download'))
+        this.statCell(localize(this.lang, '累计下载', 'Download'), formatBytes(this.downloadTotal, false), $r('app.color.native_download'))
       }.width('100%').alignItems(VerticalAlign.Center)
       Row({ space: 8 }) {
         Text(this.liveState).fontSize(NativeUiTheme.CAPTION)
@@ -398,24 +431,47 @@ export struct MihomoRequests {
           .fontColor($r('app.color.native_muted')).layoutWeight(1).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.vpnState === '运行中') {
-          Text(this.paused ? '继续' : '暂停')
+          Button(this.paused ? localize(this.lang, '继续', 'Resume') : localize(this.lang, '暂停', 'Pause'), { type: ButtonType.Capsule })
             .fontSize(NativeUiTheme.CAPTION).height(28)
             .padding({ left: 10, right: 10 })
-            .borderRadius(14)
             .fontColor($r('app.color.native_text'))
             .backgroundColor($r('app.color.native_track'))
             .onClick(() => this.togglePause())
+          if (this.rows.length > 0) {
+            Button(localize(this.lang, '全部断开', 'Close All'), { type: ButtonType.Capsule })
+              .fontSize(NativeUiTheme.CAPTION).height(28)
+              .padding({ left: 10, right: 10 })
+              .fontColor($r('app.color.native_error'))
+              .backgroundColor($r('app.color.native_track'))
+              .onClick(() => {
+                this.getUIContext().getPromptAction().showDialog({
+                  title: localize(this.lang, '确认断开全部连接', 'Close All Connections'),
+                  message: localize(this.lang, `将立即断开当前 ${this.rows.length} 条活跃代理与直连会话。`, `Close ${this.rows.length} active connections now?`),
+                  buttons: [
+                    { text: localize(this.lang, '取消', 'Cancel'), color: '#888888' },
+                    { text: localize(this.lang, '全部断开', 'Close All'), color: '#E53935' }
+                  ]
+                }).then((resp) => {
+                  if (resp.index === 1) {
+                    void this.closeAllRows();
+                  }
+                }).catch(() => {});
+              })
+          }
         }
-        Text('清空')
+        Button(localize(this.lang, '清空', 'Clear'), { type: ButtonType.Capsule })
           .fontSize(NativeUiTheme.CAPTION).height(28)
           .padding({ left: 10, right: 10 })
-          .borderRadius(14)
           .fontColor($r('app.color.native_text'))
           .backgroundColor($r('app.color.native_track'))
           .onClick(() => {
             this.rows = [];
             this.uploadTotal = 0;
             this.downloadTotal = 0;
+            if (CoreManager.getInstance().isInitialized()) {
+              void CoreManager.getInstance().invokeAction('resetTraffic').catch(() => {});
+            }
+            this.notice = localize(this.lang, '已清空连接列表并重置内核流量计数', 'Cleared list & reset kernel traffic');
           })
       }.width('100%').alignItems(VerticalAlign.Center)
     }
@@ -424,6 +480,23 @@ export struct MihomoRequests {
     .borderRadius(NativeUiTheme.CARD_RADIUS)
     .backgroundColor($r('app.color.native_surface'))
     .border({ width: 1, color: $r('app.color.native_border') })
+  }
+
+  @Builder
+  swipeActionEnd(row: ConnectionRow) {
+    Row({ space: 6 }) {
+      if (this.viewTab === 'live') {
+        Button(localize(this.lang, '断开', 'Close'), { type: ButtonType.Capsule })
+          .fontSize(NativeUiTheme.CAPTION).height(36)
+          .fontColor(Color.White).backgroundColor($r('app.color.native_error'))
+          .onClick(() => { void this.closeRow(row.id); })
+      } else if (this.viewTab === 'favorites') {
+        Button(localize(this.lang, '移除', 'Unpin'), { type: ButtonType.Capsule })
+          .fontSize(NativeUiTheme.CAPTION).height(36)
+          .fontColor(Color.White).backgroundColor($r('app.color.native_error'))
+          .onClick(() => this.unpinFavorite(row))
+      }
+    }.padding({ left: 8, right: 4 }).alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -444,15 +517,23 @@ export struct MihomoRequests {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(row.duration).fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
-        Text('断开')
-          .fontSize(NativeUiTheme.CAPTION).height(28)
-          .padding({ left: 10, right: 10 })
-          .borderRadius(14)
-          .fontColor($r('app.color.native_error'))
-          .backgroundColor($r('app.color.native_track'))
-          .onClick(() => {
-            void this.closeRow(row.id);
-          })
+        if (this.viewTab === 'live') {
+          Button(localize(this.lang, '断开', 'Close'), { type: ButtonType.Capsule })
+            .fontSize(NativeUiTheme.CAPTION).height(28)
+            .padding({ left: 10, right: 10 })
+            .fontColor($r('app.color.native_error'))
+            .backgroundColor($r('app.color.native_track'))
+            .onClick(() => {
+              void this.closeRow(row.id);
+            })
+        } else if (this.viewTab === 'favorites') {
+          Button(localize(this.lang, '移除', 'Unpin'), { type: ButtonType.Capsule })
+            .fontSize(NativeUiTheme.CAPTION).height(28)
+            .padding({ left: 10, right: 10 })
+            .fontColor($r('app.color.native_error'))
+            .backgroundColor($r('app.color.native_track'))
+            .onClick(() => this.unpinFavorite(row))
+        }
       }.width('100%').alignItems(VerticalAlign.Center)
 
       Text(`${row.sourceIp} → ${row.destinationIp}`)
@@ -494,54 +575,101 @@ export struct MihomoRequests {
   build() {
     Column({ space: NativeUiTheme.SECTION_SPACE }) {
       Row({ space: 10 }) {
-        if (this.secondary) {
-          Text('‹')
-            .fontSize(26)
-            .width(36)
-            .height(36)
-            .textAlign(TextAlign.Center)
-            .fontColor($r('app.color.native_text'))
-            .onClick(() => NativeUiStore.leaveAdvanced())
-        }
         Column({ space: 4 }) {
-          Text('请求').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
+          Text(localize(this.lang, '请求', 'Requests')).fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.native_text'))
-          Text('实时连接与流量 · mihomo /connections')
+          Text(localize(this.lang, '实时连接与流量 · mihomo /connections', 'Live connections & traffic · mihomo /connections'))
             .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Button(localize(this.lang, '刷新', 'Refresh'), { type: ButtonType.Capsule }).fontSize(NativeUiTheme.BODY_MEDIUM).height(32)
+          .fontColor($r('app.color.native_text'))
+          .backgroundColor($r('app.color.native_surface'))
+          .border({ width: 1, color: $r('app.color.native_border') })
+          .onClick(() => { void this.refreshStatus(); })
       }.width('100%').alignItems(VerticalAlign.Center)
 
-      this.controlCard()
+      Row({ space: 8 }) {
+        Button(`${localize(this.lang, '实时连接', 'Live')} (${this.rows.length})`, { type: ButtonType.Capsule })
+          .fontSize(NativeUiTheme.CAPTION).height(34).layoutWeight(1)
+          .fontColor(this.viewTab === 'live' ? Color.White : $r('app.color.native_text'))
+          .backgroundColor(this.viewTab === 'live' ? this.accent : $r('app.color.native_surface'))
+          .onClick(() => this.switchViewTab('live'))
+        Button(`${localize(this.lang, '请求记录', 'History')} (${this.trackedRows.length})`, { type: ButtonType.Capsule })
+          .fontSize(NativeUiTheme.CAPTION).height(34).layoutWeight(1)
+          .fontColor(this.viewTab === 'requests' ? Color.White : $r('app.color.native_text'))
+          .backgroundColor(this.viewTab === 'requests' ? this.accent : $r('app.color.native_surface'))
+          .onClick(() => this.switchViewTab('requests'))
+        Button(`${localize(this.lang, '已收藏', 'Pinned')} (${this.favoriteRows.length})`, { type: ButtonType.Capsule })
+          .fontSize(NativeUiTheme.CAPTION).height(34).layoutWeight(1)
+          .fontColor(this.viewTab === 'favorites' ? Color.White : $r('app.color.native_text'))
+          .backgroundColor(this.viewTab === 'favorites' ? this.accent : $r('app.color.native_surface'))
+          .onClick(() => this.switchViewTab('favorites'))
+      }.width('100%')
+
+      if (this.viewTab === 'requests') {
+        Row({ space: 8 }) {
+          Text(localize(this.lang, '内核请求追踪', 'Track Requests')).fontSize(NativeUiTheme.CAPTION)
+            .fontColor($r('app.color.native_text'))
+          Toggle({ type: ToggleType.Switch, isOn: this.trackingRequests })
+            .selectedColor(this.accent)
+            .onChange((isOn: boolean) => {
+              if (isOn !== this.trackingRequests) {
+                void this.toggleRequestTracking(isOn);
+              }
+            })
+          Blank()
+          Button(localize(this.lang, '清空记录', 'Clear'), { type: ButtonType.Capsule })
+            .fontSize(NativeUiTheme.MICRO).height(28)
+            .fontColor($r('app.color.native_error')).backgroundColor($r('app.color.native_track'))
+            .onClick(() => { void this.clearTrackedRequests(); })
+        }
+        .width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .borderRadius(12).backgroundColor($r('app.color.native_surface'))
+        .border({ width: 1, color: $r('app.color.native_border') })
+        .alignItems(VerticalAlign.Center)
+      }
+
       this.trafficCard()
 
       Row({ space: 8 }) {
-        TextInput({ placeholder: '搜索 域名 / IP / 进程 / 规则 / 链', text: this.searchText })
+        Search({ value: this.searchText, placeholder: localize(this.lang, '搜索 域名 / IP / 进程 / 规则 / 链', 'Search host / IP / process / rule / chain') })
           .height(NativeUiTheme.SEARCH_HEIGHT)
-          .borderRadius(NativeUiTheme.RADIUS_PILL)
-          .fontSize(NativeUiTheme.BODY_MEDIUM)
-          .placeholderColor($r('app.color.native_muted'))
           .backgroundColor($r('app.color.native_surface'))
-          .border({ width: 1, color: $r('app.color.native_border') })
+          .placeholderColor($r('app.color.native_muted'))
+          .textFont({ size: NativeUiTheme.BODY_MEDIUM })
           .layoutWeight(1)
           .onChange((value: string) => {
             this.searchText = value;
           })
-        Text('导出')
+        Button(localize(this.lang, '导出', 'Export'), { type: ButtonType.Capsule })
           .fontSize(NativeUiTheme.BODY_MEDIUM).height(NativeUiTheme.SEARCH_HEIGHT)
           .padding({ left: 16, right: 16 })
-          .borderRadius(NativeUiTheme.RADIUS_PILL)
           .fontColor($r('app.color.native_text'))
           .backgroundColor($r('app.color.native_track'))
           .onClick(() => this.doExport())
       }.width('100%')
 
-      Row({ space: 8 }) {
-        this.chip('全部')
-        this.chip('TCP')
-        this.chip('UDP')
-        this.chip('直连')
-        this.chip('代理')
-      }.width('100%')
+      Row({ space: 6 }) {
+        Scroll() {
+          Row({ space: 6 }) {
+            this.chip('全部')
+            this.chip('TCP')
+            this.chip('UDP')
+            this.chip('直连')
+            this.chip('代理')
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1)
+        Select([
+          { value: localize(this.lang, '按时间', 'Recent') },
+          { value: localize(this.lang, '按流量', 'Traffic') },
+          { value: localize(this.lang, '按下载', 'Download') },
+          { value: localize(this.lang, '按域名', 'Host') }
+        ])
+          .selected(this.sortIdx)
+          .value(this.sortLabel(this.sortIdx))
+          .font({ size: NativeUiTheme.CAPTION })
+          .onSelect((idx: number) => { this.sortIdx = idx; })
+      }.width('100%').alignItems(VerticalAlign.Center)
 
       if (this.notice.length > 0) {
         Text(this.notice).fontSize(NativeUiTheme.CAPTION)
@@ -550,9 +678,13 @@ export struct MihomoRequests {
 
       if (this.visibleRows().length === 0) {
         Column({ space: 8 }) {
-          Text(this.rows.length === 0 ? '暂无连接' : '无匹配连接')
+          Text(this.rows.length === 0
+            ? localize(this.lang, '暂无连接', 'No connections')
+            : localize(this.lang, '无匹配连接', 'No matching connections'))
             .fontSize(NativeUiTheme.BODY).fontColor($r('app.color.native_text'))
-          Text(this.rows.length === 0 ? '启动 VPN 并产生流量后，连接会实时出现在这里' : '换个关键词或筛选条件试试')
+          Text(this.rows.length === 0
+            ? localize(this.lang, '在首页启动 VPN 并产生流量后，连接会实时出现在这里', 'Start VPN on Dashboard to see live connections here')
+            : localize(this.lang, '换个关键词或筛选条件试试', 'Try another keyword or filter'))
             .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted'))
         }
         .width('100%')
@@ -561,17 +693,27 @@ export struct MihomoRequests {
         .backgroundColor($r('app.color.native_surface'))
         .border({ width: 1, color: $r('app.color.native_border') })
       } else {
-        List({ space: NativeUiTheme.LIST_SPACE }) {
-          ForEach(this.visibleRows(), (row: ConnectionRow) => {
-            ListItem() {
-              this.rowCard(row)
-            }
-          }, (row: ConnectionRow) => row.id)
+        Refresh({ refreshing: $$this.refreshing }) {
+          List({ space: NativeUiTheme.LIST_SPACE }) {
+            ForEach(this.visibleRows(), (row: ConnectionRow) => {
+              ListItem() {
+                this.rowCard(row)
+              }
+              .swipeAction({ end: this.swipeActionEnd(row) })
+            }, (row: ConnectionRow) => `${this.viewTab}-${row.id}`)
+          }
+          .width('100%')
+          .height('100%')
+          .scrollBar(BarState.Auto)
+          .edgeEffect(EdgeEffect.Spring)
         }
         .layoutWeight(1)
         .width('100%')
-        .scrollBar(BarState.Auto)
-        .edgeEffect(EdgeEffect.Spring)
+        .onRefreshing(() => {
+          void this.refreshStatus().finally(() => {
+            this.refreshing = false;
+          });
+        })
       }
     }
     .padding({ left: NativeUiTheme.PAGE_MARGIN, right: NativeUiTheme.PAGE_MARGIN, top: 8 })

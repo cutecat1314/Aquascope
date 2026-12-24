@@ -80,7 +80,8 @@ function canonicalType(type: string): string {
 
 /**
  * True when a running rule is one this app injected: it aims at the MITM proxy and
- * its type is exactly the one `mitmRuleLineFor` writes for that payload.
+ * is either the global capture rule (an AND composite) or one of the legacy
+ * per-host DOMAIN-SUFFIX / DOMAIN-WILDCARD rules an older version wrote.
  *
  * The second half is what keeps a restore semantically identical to what was
  * running: a rule this app would rewrite as another type (a wildcard rule whose
@@ -91,12 +92,16 @@ function isInjectedRule(rule: MitmRunningRule): boolean {
   if (rule.proxy !== MITM_PROXY_NAME) {
     return false;
   }
+  const type: string = canonicalType(rule.type);
+  if (type === 'and') {
+    return true;
+  }
   const payload: string = rule.payload.trim();
   if (!PAYLOAD.test(payload)) {
     return false;
   }
   const line: string = mitmRuleLineFor(payload);
-  return canonicalType(rule.type) === canonicalType(line.substring(0, line.indexOf(',')));
+  return type === canonicalType(line.substring(0, line.indexOf(',')));
 }
 
 /**
@@ -120,12 +125,18 @@ export function mitmRestorePlan(rules: MitmRunningRule[], proxies: MitmRunningPr
     }
   }
   const hosts: string[] = [];
+  let ruleCount: number = 0;
   for (let i = 0; i < rules.length; i++) {
     const rule: MitmRunningRule = rules[i];
     if (!isInjectedRule(rule)) {
       continue;
     }
+    ruleCount++;
     const payload: string = rule.payload.trim();
+    // A composite rule's payload is an expression, not a host name.
+    if (!PAYLOAD.test(payload)) {
+      continue;
+    }
     if (hosts.indexOf(payload) >= 0) {
       continue;
     }
@@ -140,7 +151,7 @@ export function mitmRestorePlan(rules: MitmRunningRule[], proxies: MitmRunningPr
       reason: '运行中的 MITM 代理不是本应用的 http 代理' };
     return foreign;
   }
-  if (hosts.length === 0) {
+  if (ruleCount === 0) {
     const noRules: MitmRestorePlan = { hadRoutes: false, restore: false, hosts: [],
       reason: '运行中的配置没有 MITM 规则' };
     return noRules;
@@ -151,7 +162,7 @@ export function mitmRestorePlan(rules: MitmRunningRule[], proxies: MitmRunningPr
     return down;
   }
   const plan: MitmRestorePlan = { hadRoutes: true, restore: true, hosts: hosts,
-    reason: `${hosts.length} 条 MITM 规则` };
+    reason: `${ruleCount} 条 MITM 规则` };
   return plan;
 }
 

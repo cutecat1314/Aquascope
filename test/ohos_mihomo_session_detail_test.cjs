@@ -149,6 +149,10 @@ test('recordLabel never invents a method or status for a tunnel', () => {
   assert.equal(mod.recordLabel(record({ method: '', path: '' })), '— / · 200');
   assert.equal(mod.recordLabel(record({ method: '', path: '', status: 0 })), '— /');
   assert.equal(mod.recordLabel(record({ tunneled: true })), 'CONNECT example.com（隧道，未解密）');
+  assert.equal(mod.recordLabel(record({ method: 'CONNECT', stage: 'client-tls', error: 'client tls handshake' })),
+    'CONNECT example.com（客户端拒绝代理证书）');
+  assert.equal(mod.recordFailureDetail(record({ method: 'CONNECT', stage: 'client-tls', error: 'client tls handshake' })),
+    '失败于：客户端拒绝代理证书（client-tls）：client tls handshake');
 });
 
 test('bodyFile picks the requested side and tolerates absence', () => {
@@ -173,6 +177,25 @@ test('formatClock renders local HH:mm:ss and dashes unknown times', () => {
 
 test('captureDir points at the directory the proxy writes to', () => {
   assert.equal(mod.captureDir('/data/files'), '/data/files/mihomo/mitm/capture');
+});
+
+test('parseQueryParams decodes URL query pairs and tolerates invalid escapes', () => {
+  assert.deepEqual(mod.parseQueryParams('/search?q=hello+world&name=%E5%BC%A0%E4%B8%89&empty=&flag#frag'), [
+    'q = hello world',
+    'name = 张三',
+    'empty = ',
+    'flag = ',
+  ]);
+  assert.deepEqual(mod.parseQueryParams('/bad?k=%E0%A4%A'), ['k = %E0%A4%A']);
+  assert.deepEqual(mod.parseQueryParams('/no-query'), []);
+});
+
+test('contentTypeBadge classifies response media types and stays silent on tunnels', () => {
+  assert.equal(mod.contentTypeBadge(record({ respHeaders: { 'Content-Type': ['application/json; charset=utf-8'] } })), 'JSON');
+  assert.equal(mod.contentTypeBadge(record({ respHeaders: { 'content-type': ['application/grpc+proto'] } })), 'PB');
+  assert.equal(mod.contentTypeBadge(record({ respHeaders: { 'Content-Type': ['text/event-stream'] } })), 'SSE');
+  assert.equal(mod.contentTypeBadge(record({ respHeaders: { 'Content-Type': ['image/webp'] } })), 'IMG');
+  assert.equal(mod.contentTypeBadge(record({ tunneled: true, respHeaders: { 'Content-Type': ['application/json'] } })), '');
 });
 
 test('loadRecordsWith skips unusable files and returns newest first', () => {

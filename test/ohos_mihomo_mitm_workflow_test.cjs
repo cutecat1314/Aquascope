@@ -14,28 +14,44 @@ const rewriteStore = f.load('MitmRewriteStore', DATA_DIR);
 const replay = f.load('MitmReplay', DATA_DIR);
 const hooks = f.load('MitmHooks', DATA_DIR);
 
-test('injectMitmRoutes optionally adds QUIC UDP/443 REJECT rules and stripMitmRoutes removes them cleanly', () => {
+test('injectMitmRoutes adds global QUIC fallback and capture-all rules and stripMitmRoutes removes them cleanly', () => {
   const base = 'proxies: []\nrules:\n  - MATCH,DIRECT\n';
+  // The host list is legacy and ignored: capture covers every host.
   const injected = routes.injectMitmRoutes(base, ['example.com', '*.api.test'], 8899, true);
   assert.equal(injected.applied, true);
-  assert.match(injected.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\),\(DOMAIN-SUFFIX,example\.com\)\),REJECT/);
-  assert.match(injected.text, /DOMAIN-SUFFIX,example\.com,MITM/);
-  assert.match(injected.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\),\(DOMAIN-SUFFIX,api\.test\)\),REJECT/);
-  assert.match(injected.text, /DOMAIN-SUFFIX,api\.test,MITM/);
+  assert.match(injected.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT/);
+  assert.match(injected.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
+  assert.doesNotMatch(injected.text, /DOMAIN-SUFFIX|DOMAIN-WILDCARD/, 'no per-host allow-list rules remain');
 
   const stripped = routes.stripMitmRoutes(injected.text);
-  assert.equal(stripped.removed, 5);
+  assert.equal(stripped.removed, 3, 'one proxy entry plus two global rules');
   assert.equal(stripped.text, base);
+});
+
+test('applyMitmRoutes captures every host even when the legacy host list is empty', () => {
+  const base = 'proxies: []\nrules:\n  - MATCH,DIRECT\n';
+  const injected = routes.applyMitmRoutes(base, true, [], 8899);
+  assert.equal(injected.applied, true);
+  assert.match(injected.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
+  assert.match(injected.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT/);
+  const noQuic = routes.applyMitmRoutes(base, true, [], 8899, false);
+  assert.equal(noQuic.applied, true);
+  assert.doesNotMatch(noQuic.text, /DST-PORT,443/);
+  assert.match(noQuic.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
 });
 
 test('filterRecordsByFacet separates decrypted, error and POST records', () => {
   const sample = [
     { id: '1', startedAt: 1, durationMs: 10, host: 'a.com', method: 'GET', path: '/ok', status: 200, tunneled: false, truncated: false, reqBytes: 10, respBytes: 20, reqHeaders: {}, respHeaders: {} },
     { id: '2', startedAt: 2, durationMs: 12, host: 'b.com', method: 'POST', path: '/api', status: 500, tunneled: false, truncated: false, reqBytes: 30, respBytes: 40, reqHeaders: {}, respHeaders: {} },
-    { id: '3', startedAt: 3, durationMs: 5, host: 'c.com', method: 'CONNECT', path: '', status: 0, tunneled: true, truncated: false, reqBytes: 0, respBytes: 0, reqHeaders: {}, respHeaders: {}, error: 'client tls handshake' },
+    { id: '3', startedAt: 3, durationMs: 5, host: 'c.com', method: 'CONNECT', path: '', status: 0, tunneled: false, truncated: false, reqBytes: 0, respBytes: 0, reqHeaders: {}, respHeaders: {}, stage: 'client-tls', error: 'client tls handshake' },
   ];
   assert.equal(records.filterRecordsByFacet(sample, '', 'all').length, 3);
-  assert.deepEqual(records.filterRecordsByFacet(sample, '', 'decrypted').map(r => r.id), ['1', '2']);
+  assert.deepEqual(records.filterRecordsByFacet(sample, '', 'decrypted').map(r => r.id), ['1', '2'],
+    'a CONNECT that never reached plaintext HTTP is not a decrypted exchange');
+  assert.equal(records.captureStateLabel(sample[0]), '解密');
+  assert.equal(records.captureStateLabel(sample[2]), '解密失败');
+  assert.equal(records.recordLabel(sample[2]), 'CONNECT c.com（客户端拒绝代理证书）');
   assert.deepEqual(records.filterRecordsByFacet(sample, '', 'errors').map(r => r.id), ['2', '3']);
   assert.deepEqual(records.filterRecordsByFacet(sample, '', 'post').map(r => r.id), ['2']);
 });
@@ -98,11 +114,11 @@ test('injectMitmRoutes with chainKernel adds mitm-out bypass listener and guards
   const injected = routes.injectMitmRoutes(base, ['api.example.com'], 8899, true, true);
   assert.equal(injected.applied, true);
   assert.match(injected.text, /listeners:\n  - \{name: mitm-out, type: http, port: 7892, listen: 127\.0\.0\.1\}/);
-  assert.match(injected.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(DOMAIN-SUFFIX,api\.example\.com\)\),MITM/);
-  assert.match(injected.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\),\(DOMAIN-SUFFIX,api\.example\.com\)\),REJECT/);
+  assert.match(injected.text, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
+  assert.match(injected.text, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT/);
 
   const stripped = routes.stripMitmRoutes(injected.text);
-  assert.equal(stripped.removed, 4);
+  assert.equal(stripped.removed, 4, 'proxy, listener and two global rules');
   assert.equal(stripped.text, base);
 });
 

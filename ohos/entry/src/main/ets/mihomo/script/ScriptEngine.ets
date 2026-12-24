@@ -17,7 +17,7 @@ import fileio from '@ohos.fileio';
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import { SuppressWarnings, SuppressWarningsType } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { scriptInstall } from '../core/MihomoBridge';
+import entry from 'libentry.so';
 
 export const ENGINE_FILE_NAME = 'libmihomo_script.so';
 /** Engine packaged under entry/libs; HarmonyOS only dlopens app-signed libs. */
@@ -111,7 +111,7 @@ export function writeEngineFile(path: string, data: ArrayBuffer): boolean {
 
 export function loadEngine(path: string): EngineInstallCall {
   try {
-    const result = scriptInstall(path);
+    const result = entry.scriptInstall(path);
     return { ok: result.ok, error: result.ok ? '' : result.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

@@ -13,7 +13,7 @@ import { NativeNavigation } from './NativeNavigation';
 import { NativeUiStore } from './NativeUiStore';
 import { NativeUiTheme } from './NativeUiTheme';
 
-// Loon style bottom tabs: dashboard, policy, requests, config, settings.
+// Five-tab native workspace: dashboard, policy, requests, config, settings.
 const TAB_IDS: string[] = ['capture', 'tools', 'requests', 'config', 'settings'];
 
 interface DeepLinkParams {
@@ -56,7 +56,7 @@ export struct NativeWorkspace {
     }
     const router = this.getUIContext().getRouter();
     if (target.kind === 'tab') {
-      if (Number(router.getLength()) > 1) {
+      if (router.getState().index > 1) {
         router.back({ url: 'pages/Index' });
       }
       NativeUiStore.switchTab(target.tab);

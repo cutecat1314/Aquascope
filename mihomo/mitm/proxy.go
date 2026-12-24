@@ -76,6 +76,9 @@ type Proxy struct {
 	// hosts is the allow list in use; replaced in place when it comes from a
 	// file.
 	hosts atomic.Pointer[allowMatcher]
+	// passthrough tracks hosts that rejected our forged certificate or failed
+	// pre-ServerHello so later connections fail open to raw TLS passthrough.
+	passthrough *tlsPassthroughTable
 	// done is closed by Stop; the allow-list watcher exits on it.
 	done chan struct{}
 	// serving maps each decrypted connection handed to srv to a channel the
@@ -85,9 +88,9 @@ type Proxy struct {
 	adminLn     net.Listener
 	adminSrv    *http.Server
 	adminSecret string
-	mu      sync.Mutex
-	conn    map[net.Conn]struct{}
-	wg      sync.WaitGroup
+	mu          sync.Mutex
+	conn        map[net.Conn]struct{}
+	wg          sync.WaitGroup
 
 	startedAt time.Time
 	closed    bool
@@ -165,15 +168,16 @@ func Start(cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("upstream %s is this proxy's own listener: every origin dial would come straight back", upstreamLabel(upstream))
 	}
 	p := &Proxy{
-		cfg:       cfg,
-		ca:        ca,
-		rec:       newRecorder(cfg.CaptureDir, int(cfg.MaxBodyBytes), cfg.MaxRecords),
-		roots:     roots,
-		upstream:  upstream,
-		ln:        ln,
-		conn:      map[net.Conn]struct{}{},
-		done:      make(chan struct{}),
-		startedAt: time.Now(),
+		cfg:         cfg,
+		ca:          ca,
+		rec:         newRecorder(cfg.CaptureDir, int(cfg.MaxBodyBytes), cfg.MaxRecords),
+		roots:       roots,
+		upstream:    upstream,
+		passthrough: newTLSPassthroughTable(),
+		ln:          ln,
+		conn:        map[net.Conn]struct{}{},
+		done:        make(chan struct{}),
+		startedAt:   time.Now(),
 	}
 	p.hook.Store(hooks)
 	p.hosts.Store(matcher)
@@ -305,7 +309,7 @@ func (p *Proxy) watchScriptsDir() {
 
 // StatusJSON describes the running proxy for the ArkTS/NAPI layer.
 func (p *Proxy) StatusJSON() string {
-	payload, _ := json.Marshal(map[string]any{
+	status := map[string]any{
 		"running":   true,
 		"addr":      p.Addr(),
 		"caPath":    p.CAPath(),
@@ -315,7 +319,11 @@ func (p *Proxy) StatusJSON() string {
 		// The upstream without its credentials; empty while the origin leg
 		// dials directly.
 		"upstream": upstreamLabel(p.upstream),
-	})
+	}
+	if fallback := p.passthrough.summary(time.Now()); fallback.Count > 0 || fallback.ActiveHosts > 0 {
+		status["tlsFallback"] = fallback
+	}
+	payload, _ := json.Marshal(status)
 	return string(payload)
 }
 
@@ -348,9 +356,12 @@ func (p *Proxy) acceptLoop() {
 	}
 }
 
+// initialReadDeadline bounds reading the initial HTTP proxy request line/headers.
+var initialReadDeadline = 120 * time.Second
+
 func (p *Proxy) handle(conn net.Conn) {
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(120 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(initialReadDeadline))
 	reader := bufio.NewReader(conn)
 	req, err := http.ReadRequest(reader)
 	if err != nil {
@@ -362,6 +373,18 @@ func (p *Proxy) handle(conn net.Conn) {
 	}
 	p.forwardPlainHTTP(conn, reader, req)
 }
+
+// nonTLSProbeTimeout bounds the wait for the first client byte after a CONNECT
+// tunnel is established. A server-speaks-first protocol (SMTP, FTP control, SSH)
+// sends nothing until the server greets, so a timeout falls back to a blind
+// relay instead of failing the connection. Local TLS clients send ClientHello
+// immediately after 200 Connection Established, so 2s is ample without stalling
+// non-TLS protocols.
+var nonTLSProbeTimeout = 2 * time.Second
+
+// tlsHandshakeTimeout bounds the client-side TLS handshake after the first
+// 0x16 record byte arrives, so a stalled client cannot hold a goroutine forever.
+var tlsHandshakeTimeout = 15 * time.Second
 
 // handleConnect decides between TLS interception and a blind tunnel.
 func (p *Proxy) handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request) {
@@ -375,19 +398,56 @@ func (p *Proxy) handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Req
 		host = h
 	}
 	if !p.interceptHost(host) {
-		p.tunnel(conn, reader, target, host)
+		p.tunnelWithReason(conn, reader, target, host, "")
+		return
+	}
+	if p.passthrough.active(host, time.Now()) {
+		p.tunnelWithReason(conn, reader, target, host, passthroughReasonAfterRejection)
 		return
 	}
 
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
+	// A CONNECT tunnel is not always TLS: capture-all routes every TCP
+	// connection here, so a protocol that does not start with a TLS ClientHello
+	// (record type 0x16) is relayed as a blind tunnel instead of being cut off
+	// by a failed TLS handshake. Peeked bytes stay in the reader for the relay.
+	_ = conn.SetReadDeadline(time.Now().Add(nonTLSProbeTimeout))
+	first, peekErr := reader.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	if peekErr != nil {
+		if timeout, ok := peekErr.(net.Error); !ok || !timeout.Timeout() {
+			return
+		}
+		p.tunnelEstablishedWithPrefix(conn, reader, target, host, startedAt, nil, "")
+		return
+	}
+	if first[0] != 0x16 {
+		p.tunnelEstablishedWithPrefix(conn, reader, target, host, startedAt, nil, "")
+		return
+	}
 	// http.ReadRequest may have buffered bytes beyond the CONNECT headers
 	// (the TLS ClientHello); hand them to the TLS server via a reader-backed
-	// conn instead of reading the raw socket separately.
+	// conn instead of reading the raw socket separately. handshakeProbeConn
+	// records the ClientHello and suppresses pre-ServerHello alerts so an
+	// early handshake failure or SNI passthrough hit can replay raw to origin.
 	wrapped := &bufferedConn{Conn: conn, reader: reader}
-	tlsConn := tls.Server(wrapped, &tls.Config{
+	probe := newHandshakeProbeConn(wrapped)
+	var helloSnapshot *clientHelloSnapshot
+	tlsConn := tls.Server(probe, &tls.Config{
 		MinVersion: tls.VersionTLS12,
+		// Keep the client's advertised TLS capabilities even when it later
+		// rejects our certificate. When SNI matches a host already remembered
+		// for passthrough (e.g. a CONNECT carrying a raw IP), abort before any
+		// ServerHello so the recorded ClientHello replays to the real origin.
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			helloSnapshot = captureClientHello(hello)
+			if hello.ServerName != "" && p.passthrough.active(hello.ServerName, time.Now()) {
+				return nil, errPassthroughRequested
+			}
+			return nil, nil
+		},
 		// Offer HTTP/2 next to HTTP/1.1: a client that negotiates h2 gets the
 		// same pipeline served over multiplexed streams.
 		NextProtos: []string{alpnH2, "http/1.1"},
@@ -399,18 +459,46 @@ func (p *Proxy) handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Req
 			return p.ca.leafFor(name)
 		},
 	})
-	if err := tlsConn.Handshake(); err != nil {
-		// The client refused the certificate this proxy signed (user CA not
-		// installed, certificate pinning). Record it: no record at all would
-		// make the exchange look like it never reached the proxy.
+	_ = conn.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
+	err := tlsConn.Handshake()
+	probe.finishProbe()
+	if err != nil {
+		// Tier 1 fail-open: no server handshake bytes reached the client, so
+		// it is still waiting for ServerHello. Replay the recorded ClientHello
+		// over a raw TCP tunnel to the real origin on this same connection.
+		if !probe.wroteServerHandshake && len(probe.recorded) > 0 && !probe.overflowed &&
+			(errors.Is(err, errPassthroughRequested) || !isHandshakeTimeoutOrEOF(err)) {
+			reason := passthroughReasonClientHelloFallback
+			if errors.Is(err, errPassthroughRequested) {
+				reason = passthroughReasonAfterRejection
+			} else {
+				p.passthrough.recordFallback(passthroughKeyFor(host, helloSnapshot), reason, time.Now())
+			}
+			recordHost := host
+			if helloSnapshot != nil && helloSnapshot.ServerName != "" {
+				recordHost = helloSnapshot.ServerName
+			}
+			p.tunnelEstablishedWithPrefix(conn, reader, target, recordHost, startedAt, probe.recorded, reason)
+			return
+		}
+		// Tier 2 fail-open: the client saw our forged certificate and rejected
+		// it (unknown CA / SSL pinning). That connection holds forged state and
+		// must close, but remember the host for tlsPassthroughTTL so retries
+		// succeed over raw TLS passthrough instead of breaking the app.
+		if probe.wroteServerHandshake {
+			p.passthrough.remember(passthroughKeyFor(host, helloSnapshot), "client tls handshake: "+err.Error(), time.Now())
+		}
+		// Record the failure honestly: no record at all would make the exchange
+		// look like it never reached the proxy.
 		p.rec.add(sessionRecord{
-			ID:         p.rec.newID(),
-			StartedAt:  startedAt.UnixMilli(),
-			DurationMs: time.Since(startedAt).Milliseconds(),
-			Host:       host,
-			Method:     http.MethodConnect,
-			Stage:      stageClientTLS,
-			Error:      "client tls handshake: " + err.Error(),
+			ID:          p.rec.newID(),
+			StartedAt:   startedAt.UnixMilli(),
+			DurationMs:  time.Since(startedAt).Milliseconds(),
+			Host:        host,
+			Method:      http.MethodConnect,
+			ClientHello: helloSnapshot,
+			Stage:       stageClientTLS,
+			Error:       "client tls handshake: " + err.Error(),
 		})
 		return
 	}
@@ -422,16 +510,18 @@ func (p *Proxy) handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Req
 	p.serve(tlsConn)
 }
 
-// tunnel copies bytes without decryption (host not in the interception list).
-func (p *Proxy) tunnel(client net.Conn, reader *bufio.Reader, target, host string) {
+// tunnelWithReason copies bytes without decryption (non-intercepted host or
+// remembered TLS passthrough after certificate rejection).
+func (p *Proxy) tunnelWithReason(client net.Conn, reader *bufio.Reader, target, host, reason string) {
 	clock := newStageClock(time.Now())
 	rec := sessionRecord{
-		ID:        p.rec.newID(),
-		StartedAt: clock.start.UnixMilli(),
-		Host:      host,
-		Method:    "CONNECT",
-		Tunneled:  true,
-		clock:     clock,
+		ID:                p.rec.newID(),
+		StartedAt:         clock.start.UnixMilli(),
+		Host:              host,
+		Method:            "CONNECT",
+		Tunneled:          true,
+		PassthroughReason: reason,
+		clock:             clock,
 	}
 	upstream, err := net.DialTimeout("tcp", ensurePort(target, "443"), 15*time.Second)
 	clock.markConnect(time.Now())
@@ -451,6 +541,57 @@ func (p *Proxy) tunnel(client net.Conn, reader *bufio.Reader, target, host strin
 		p.rec.add(rec)
 		return
 	}
+	p.relayTunnel(client, reader, upstream, nil, &rec)
+}
+
+// tunnelEstablishedWithPrefix relays a CONNECT tunnel whose 200 response was
+// already written: either the protocol is not TLS, or a pre-ServerHello TLS
+// fallback is replaying the recorded ClientHello prefix to the real origin.
+func (p *Proxy) tunnelEstablishedWithPrefix(client net.Conn, reader *bufio.Reader, target, host string, startedAt time.Time, prefix []byte, reason string) {
+	clock := newStageClock(startedAt)
+	rec := sessionRecord{
+		ID:                p.rec.newID(),
+		StartedAt:         startedAt.UnixMilli(),
+		Host:              host,
+		Method:            "CONNECT",
+		Tunneled:          true,
+		PassthroughReason: reason,
+		clock:             clock,
+	}
+	upstream, err := net.DialTimeout("tcp", ensurePort(target, "443"), 15*time.Second)
+	clock.markConnect(time.Now())
+	if err != nil {
+		rec.Stage = stageDial
+		rec.Error = "dial: " + err.Error()
+		p.stampDuration(&rec)
+		p.rec.add(rec)
+		return
+	}
+	defer upstream.Close()
+	p.relayTunnel(client, reader, upstream, prefix, &rec)
+}
+
+// relayTunnel copies bytes in both directions and records the byte totals.
+// Each direction half-closes its destination when the source ends, so a peer
+// that waits for EOF before closing (an echo server, a plain request/response
+// protocol) lets the other direction finish and the record be written.
+func (p *Proxy) relayTunnel(client net.Conn, reader *bufio.Reader, upstream net.Conn, prefix []byte, rec *sessionRecord) {
+	// Clear the initial request deadline from handle() so long-lived blind
+	// tunnels (SSH, IM push sockets, non-intercepted streams) are not cut off.
+	_ = client.SetDeadline(time.Time{})
+	var prefixWritten int64
+	if len(prefix) > 0 {
+		n, err := upstream.Write(prefix)
+		prefixWritten = int64(n)
+		if err != nil {
+			rec.ReqBytes = prefixWritten
+			rec.Stage = stageOrigin
+			rec.Error = "replay client hello: " + err.Error()
+			p.stampDuration(rec)
+			p.rec.add(*rec)
+			return
+		}
+	}
 	upBytes := &countingWriter{}
 	downBytes := &countingWriter{}
 	var wg sync.WaitGroup
@@ -458,16 +599,25 @@ func (p *Proxy) tunnel(client net.Conn, reader *bufio.Reader, target, host strin
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(upstream, io.TeeReader(reader, upBytes))
+		closeWrite(upstream)
 	}()
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(client, io.TeeReader(upstream, downBytes))
+		closeWrite(client)
 	}()
 	wg.Wait()
-	rec.ReqBytes = upBytes.n
+	rec.ReqBytes = prefixWritten + upBytes.n
 	rec.RespBytes = downBytes.n
-	p.stampDuration(&rec)
-	p.rec.add(rec)
+	p.stampDuration(rec)
+	p.rec.add(*rec)
+}
+
+// closeWrite half-closes a TCP connection; other net.Conn types are left alone.
+func closeWrite(conn net.Conn) {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+	}
 }
 
 // forwardPlainHTTP handles absolute-form http:// requests (no CONNECT).
@@ -475,13 +625,14 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 	_ = reader
 	clock := newStageClock(time.Now())
 	rec := sessionRecord{
-		ID:         p.rec.newID(),
-		StartedAt:  clock.start.UnixMilli(),
-		Host:       req.Host,
-		Method:     req.Method,
-		Path:       req.URL.RequestURI(),
-		ReqHeaders: maskHeaderValues(req.Header),
-		clock:      clock,
+		ID:             p.rec.newID(),
+		StartedAt:      clock.start.UnixMilli(),
+		Host:           req.Host,
+		Method:         req.Method,
+		Path:           req.URL.RequestURI(),
+		ReqHeaders:     maskHeaderValues(req.Header),
+		ClientProtocol: req.Proto,
+		clock:          clock,
 	}
 	targetURL := req.URL.String()
 	hooks := p.currentHooks()
@@ -519,8 +670,11 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 		}
 	}
 	if hooks.HasRequest() {
-		body, _, err := readBodyLimited(req.Body, p.cfg.MaxBodyBytes)
+		body, replay, truncated, err := readBodyPrefix(req.Body, p.cfg.MaxBodyBytes)
 		if err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
 			rec.Error = "read request body: " + err.Error()
 			rec.Stage = stageRequest
 			p.stampDuration(&rec)
@@ -528,27 +682,41 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 			writeProxyError(client, http.StatusBadGateway, rec.Error)
 			return
 		}
-		view := hookRequestView(req, "http", body)
-		hookStart := time.Now()
-		rewritten, synthetic, hookErrs := runRequestHooks(hooks, view, p.cfg.MaxBodyBytes)
-		clock.addHooks(time.Since(hookStart))
-		for _, hookErr := range hookErrs {
-			log.Printf("[mitm] request hook: %s", hookErr)
+		if truncated {
+			// Match the decrypted HTTPS leg: an over-budget body is not handed
+			// to scripts in part. Replay every byte already consumed and keep
+			// streaming the remainder so the origin receives the intact body.
+			req.Body = &boundReadCloser{Reader: replay, closer: req.Body}
+			defer req.Body.Close()
+			rec.HookErrors = append(rec.HookErrors,
+				fmt.Sprintf("request body exceeds %d bytes: request hooks skipped", p.cfg.MaxBodyBytes))
+			rec.Truncated = true
+		} else {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			view := hookRequestView(req, "http", body)
+			hookStart := time.Now()
+			rewritten, synthetic, hookErrs := runRequestHooks(hooks, view, p.cfg.MaxBodyBytes)
+			clock.addHooks(time.Since(hookStart))
+			for _, hookErr := range hookErrs {
+				log.Printf("[mitm] request hook: %s", hookErr)
+			}
+			rec.HookErrors = append(rec.HookErrors, hookErrs...)
+			if synthetic != nil {
+				p.respondSynthetic(client, rec, *synthetic)
+				return
+			}
+			if err := applyHookRequest(req, rewritten, p.cfg.MaxBodyBytes); err != nil {
+				rec.Error = "apply request hook: " + err.Error()
+				rec.Stage = stageRequestHooks
+				p.stampDuration(&rec)
+				p.rec.add(rec)
+				writeProxyError(client, http.StatusBadGateway, rec.Error)
+				return
+			}
+			rec.ReqHeaders = maskHeaderValues(req.Header)
 		}
-		rec.HookErrors = append(rec.HookErrors, hookErrs...)
-		if synthetic != nil {
-			p.respondSynthetic(client, rec, *synthetic)
-			return
-		}
-		if err := applyHookRequest(req, rewritten, p.cfg.MaxBodyBytes); err != nil {
-			rec.Error = "apply request hook: " + err.Error()
-			rec.Stage = stageRequestHooks
-			p.stampDuration(&rec)
-			p.rec.add(rec)
-			writeProxyError(client, http.StatusBadGateway, rec.Error)
-			return
-		}
-		rec.ReqHeaders = maskHeaderValues(req.Header)
 	}
 	host := req.URL.Hostname()
 	if req.URL.Port() == "" {
@@ -583,10 +751,11 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 			rec.Error = "read response: " + err.Error()
 			rec.Stage = stageOrigin
 		} else {
+			defer resp.Body.Close()
 			clock.markFirstByte(time.Now())
 			rec.Status = resp.StatusCode
 			if hooks.HasResponse() {
-				body, truncated, readErr := readBodyLimited(resp.Body, p.cfg.MaxBodyBytes)
+				body, replay, truncated, readErr := readBodyPrefix(resp.Body, p.cfg.MaxBodyBytes)
 				if readErr != nil {
 					rec.Error = "read response body: " + readErr.Error()
 					rec.Stage = stageResponse
@@ -594,19 +763,26 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 					p.finish(rec, bodyCapture, nil)
 					return
 				}
-				view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
-				hookStart := time.Now()
-				rewritten, hookErrs := runResponseHooks(hooks, hookRequestView(req, "http", nil), view, p.cfg.MaxBodyBytes)
-				clock.addHooks(time.Since(hookStart))
-				for _, hookErr := range hookErrs {
-					log.Printf("[mitm] response hook: %s", hookErr)
-				}
-				rec.HookErrors = append(rec.HookErrors, hookErrs...)
-				if err := applyHookResponse(resp, rewritten, p.cfg.MaxBodyBytes); err != nil {
-					rec.Error = "apply response hook: " + err.Error()
-					rec.Stage = stageResponseHooks
+				if truncated {
+					// Keep the original Content-Length and the complete stream for
+					// the client; only the capture buffer below retains a prefix.
+					resp.Body = &boundReadCloser{Reader: replay, closer: resp.Body}
+					rec.HookErrors = append(rec.HookErrors,
+						fmt.Sprintf("response body exceeds %d bytes: response hooks skipped", p.cfg.MaxBodyBytes))
+					rec.Truncated = true
 				} else {
-					rec.Truncated = rec.Truncated || truncated
+					view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
+					hookStart := time.Now()
+					rewritten, hookErrs := runResponseHooks(hooks, hookRequestView(req, "http", nil), view, p.cfg.MaxBodyBytes)
+					clock.addHooks(time.Since(hookStart))
+					for _, hookErr := range hookErrs {
+						log.Printf("[mitm] response hook: %s", hookErr)
+					}
+					rec.HookErrors = append(rec.HookErrors, hookErrs...)
+					if err := applyHookResponse(resp, rewritten, p.cfg.MaxBodyBytes); err != nil {
+						rec.Error = "apply response hook: " + err.Error()
+						rec.Stage = stageResponseHooks
+					}
 				}
 			}
 			rec.RespHeaders = maskHeaderValues(resp.Header)
@@ -620,7 +796,7 @@ func (p *Proxy) forwardPlainHTTP(client net.Conn, reader *bufio.Reader, req *htt
 				rec.Stage = stageClient
 			}
 			rec.RespBytes = respBytes.n
-			rec.Truncated = bodyCapture.truncated || respCapture.truncated
+			rec.Truncated = rec.Truncated || bodyCapture.truncated || respCapture.truncated
 			rec.ReqBytes = reqBytes.n
 			p.finish(rec, bodyCapture, respCapture)
 			return

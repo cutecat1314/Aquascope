@@ -47,12 +47,12 @@ test('mihomo hub delegates VPN control and keeps only its read-only/navigation a
   const control = read(path.join(OHOS, 'ets/mihomo/data/VpnControl.ets'));
   assert.match(control, /export async function startMihomoVpn\(/);
   assert.match(control, /export async function stopMihomoVpn\(/);
-  for (const page of ['MihomoDashboard', 'MihomoRequests']) {
-    const consumer = read(path.join(OHOS, `ets/mihomo/pages/${page}.ets`));
-    assert.match(consumer, /import \{ startMihomoVpn, stopMihomoVpn \} from '\.\.\/data\/VpnControl';/);
-    assert.match(consumer, /\bstartMihomoVpn\(/);
-    assert.match(consumer, /\bstopMihomoVpn\(/);
-  }
+  const dashboard = read(path.join(OHOS, 'ets/mihomo/pages/MihomoDashboard.ets'));
+  assert.match(dashboard, /import \{ startMihomoVpn, stopMihomoVpn \} from '\.\.\/data\/VpnControl';/);
+  assert.match(dashboard, /\bstartMihomoVpn\(/);
+  assert.match(dashboard, /\bstopMihomoVpn\(/);
+  const requests = read(path.join(OHOS, 'ets/mihomo/pages/MihomoRequests.ets'));
+  assert.doesNotMatch(requests, /\b(?:startMihomoVpn|stopMihomoVpn|startVpn|stopVpn|controlCard)\b/);
 });
 
 test('advanced panel page, bridge, assets and route are gone', () => {

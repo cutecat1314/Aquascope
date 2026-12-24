@@ -150,6 +150,11 @@ export class MihomoApi {
     return this.request<void>(http.RequestMethod.DELETE, `/connections/${encodeURIComponent(id)}`);
   }
 
+  /** DELETE /connections — closes all active connections (204 on success). */
+  async closeAllConnections(): Promise<ApiResult<void>> {
+    return this.request<void>(http.RequestMethod.DELETE, '/connections');
+  }
+
   /**
    * PATCH /configs with the partial body built by ConfigPatch.buildConfigPatch().
    * The kernel maps it through hub/route/configs.go configSchema and answers 204.

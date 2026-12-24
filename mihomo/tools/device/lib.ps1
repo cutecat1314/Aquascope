@@ -646,15 +646,21 @@ function Get-RuleField {
 
 <#
 .SYNOPSIS
-    Judges `GET /rules`: the allow-listed host is routed to the MITM proxy and MATCH stays last.
+    Judges `GET /rules`: the global capture-all rule routes every TCP connection
+    (except traffic from the kernel bypass listener) to the MITM proxy and MATCH
+    stays last.
 .DESCRIPTION
-    The kernel reports its own type spelling (`DomainSuffix`), so the type is
-    compared with the shape the app injects (`DOMAIN-SUFFIX`) case-insensitively.
+    Capture no longer has a host allow-list. The kernel reports its own type
+    spelling (`And`) and renders a composed AND payload with `&&`, so both the
+    document shape `((NOT,((InName,mitm-out))),(Network,tcp))` and the rendered
+    shape `((NOT,(!(InName,mitm-out))) && (Network,tcp))` are accepted.
+    `-MitmHost` is kept for callers of the probe script and is not a gate any
+    more: the global rule covers every host.
 #>
 function Test-MitmRules {
     param(
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Body,
-        [Parameter(Mandatory = $true)][string]$MitmHost
+        [string]$MitmHost = ''
     )
 
     try {
@@ -665,16 +671,17 @@ function Test-MitmRules {
     $rules = @($parsed.rules)
     $problems = @()
     if ($rules.Count -eq 0) { $problems += 'GET /rules returned no rules' }
-    $suffix = $MitmHost
-    if ($MitmHost.StartsWith('*.')) { $suffix = $MitmHost.Substring(2) }
     $mine = @($rules | Where-Object { (Get-RuleField $_ 'proxy') -eq 'MITM' })
     if ($mine.Count -eq 0) { $problems += 'no rule routes traffic to the MITM proxy' }
     $hit = @($mine | Where-Object {
-        (Get-RuleField $_ 'payload') -eq $suffix -and (Get-RuleField $_ 'type') -match '^(DomainSuffix|DomainWildcard)$'
+        $payload = Get-RuleField $_ 'payload'
+        (Get-RuleField $_ 'type') -match '^And$' -and
+        $payload -match '(?i)Network\s*,\s*tcp' -and
+        $payload -match '(?i)InName\s*,\s*mitm-out'
     })
     if ($hit.Count -eq 0) {
         $seen = ($mine | ForEach-Object { '{0},{1}' -f (Get-RuleField $_ 'type'), (Get-RuleField $_ 'payload') }) -join ' '
-        $problems += ('no MITM rule for {0} (MITM rules seen: {1})' -f $MitmHost, $seen)
+        $problems += ('no global capture-all MITM rule (Network,tcp excluding mitm-out) (MITM rules seen: {0})' -f $seen)
     }
     $lastType = ''
     $lastPayload = ''
@@ -736,7 +743,11 @@ function Test-MitmRecord {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Fields,
         [Parameter(Mandatory = $true)][string]$MitmHost,
-        [switch]$AllowRefused
+        [switch]$AllowRefused,
+        # A browser is not the curl client that supplied Authorization above.
+        # Its successful GET proves the kernel hop, not header masking; the
+        # dedicated proxy exchange still checks masking without this switch.
+        [switch]$AllowUnmasked
     )
 
     if (-not $Fields.ContainsKey('id')) { return @{ Problems = @('no mitm-record line was answered'); Refused = $false } }
@@ -751,7 +762,7 @@ function Test-MitmRecord {
     if ([string]$Fields['host'] -ne $MitmHost) { $problems += ('record host is {0}, want {1}' -f $Fields['host'], $MitmHost) }
     if ([string]$Fields['tunneled'] -ne 'false') { $problems += 'the record is a blind tunnel, not an interception' }
     if ([string]$Fields['status'] -ne '200') { $problems += ('status is {0}, want 200' -f $Fields['status']) }
-    if ([string]$Fields['authMasked'] -ne 'true') { $problems += 'the Authorization header is not masked as ***' }
+    if (-not $AllowUnmasked -and [string]$Fields['authMasked'] -ne 'true') { $problems += 'the Authorization header is not masked as ***' }
     if ([string]$Fields['respBody'] -ne 'true') { $problems += 'no response body file was kept' }
     return @{ Problems = $problems; Refused = $false }
 }
@@ -816,6 +827,40 @@ function Test-MitmExportDocument {
         if ($null -eq $hostProperty -or [string]$hostProperty.Value -ne $MitmHost) {
             $problems += ('the exported record is not for {0}' -f $MitmHost)
         }
+    }
+    return @{ Problems = $problems }
+}
+
+<#
+.SYNOPSIS
+    Judges the body cleanup step under live capture-all traffic.
+.DESCRIPTION
+    While capture-all is active, the 200-record ring can evict older body files
+    between the pre-clean state query and `mitm-clean`, or background traffic
+    can land a fresh body right after cleanup. Cleanup still has to prove it
+    actually deleted files and reduced the directory rather than doing nothing.
+#>
+function Test-MitmBodyCleanup {
+    param(
+        [int]$Before,
+        [int]$After,
+        [int]$Removed,
+        [int]$Keep = 1
+    )
+
+    $problems = @()
+    if ($Before -gt $Keep) {
+        if ($Removed -le 0) {
+            $problems += ('clean removed 0 bodies when {0} existed' -f $Before)
+        }
+        if ($After -ge $Before) {
+            $problems += ('bodies {0} -> {1} after clean({2})' -f $Before, $After, $Keep)
+        }
+        if ($After -gt $Keep -and $Removed -lt ($Before - $Keep)) {
+            $problems += ('removed={0}, bodies {1} -> {2} after clean({3})' -f $Removed, $Before, $After, $Keep)
+        }
+    } elseif ($After -gt $Before -and $Removed -eq 0) {
+        $problems += 'clean removed nothing but the count changed'
     }
     return @{ Problems = $problems }
 }

@@ -63,12 +63,20 @@ function fixture() {
       on: () => {},
     }) } },
     '@ohos.base': { BusinessError: class extends Error {} },
-    'libmihomo_napi.so': { default: {} },
+    'libentry.so': { default: {
+      isCoreAvailable: () => false,
+      getCoreLoadError: () => '',
+      onCoreEvent: () => false,
+      offCoreEvent: () => true,
+      scriptInstall: () => ({ ok: true, error: '' }),
+      scriptExec: () => ({ ok: true, error: '', value: '{}' }),
+    } },
     'libmihomo_mitm_napi.so': { default: {
       start: () => ({ ok: true, value: true }),
       stop: () => ({ ok: true, value: true }),
-      status: () => ({ ok: true, value: '{"running":false}' }),
-      recent: () => ({ ok: true, value: '[]' }),
+      statusJson: () => ({ ok: true, value: '{"running":false}' }),
+      recentJson: () => ({ ok: true, value: '[]' }),
+      ensureCa: () => ({ ok: true, value: '/data/files/mihomo/mitm/ca/ca.crt' }),
       caPath: () => ({ ok: true, value: '' }),
       cleanBodies: () => ({ ok: true, value: 0 }),
       // The real bridge answers with a JSON document (mitm/previewBodyJSON). Tests
@@ -84,7 +92,6 @@ function fixture() {
     '@kit.NetworkKit': { socket: { constructTCPSocketInstance: () => tcp },
       vpnExtension: { createVpnConnection: () => connection },
       VpnExtensionAbility: class {} },
-    '@ohos/flutter_ohos': { FlutterAbility: class {} },
     '@kit.AbilityKit': { UIAbility: class {}, AbilityConstant: {}, common: {},
       wantAgent: {
         getWantAgent: async info => info, OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 },
@@ -113,16 +120,6 @@ function fixture() {
     } },
     '@ohos.file.fileuri': { default: { getUriFromPath: (p) => `file://${p}` } },
     '@kit.ScanKit': {},
-    '../plugins/GeneratedPluginRegistrant': {},
-    // NativeCore imports the N-API module at module scope, so any test that
-    // loads a page or ability needs a stub even when it never dispatches.
-    // Tests that assert native traffic replace this entry before loading.
-    'libaquascope_core.so': { default: {
-      initialize: () => JSON.stringify({ ok: true, output: '', error: '' }),
-      dispatch: () => JSON.stringify({ ok: true, output: '', error: '' }),
-      dispatchAsync: async () => JSON.stringify({ ok: true, output: '', error: '' }),
-      shutdown: () => {},
-    } },
     '@ohos.security.certManager': { default: {
       CertType: { CA_CERT_SYSTEM: 0 },
       getCertificateStorePath: () => '/system/test-ca',

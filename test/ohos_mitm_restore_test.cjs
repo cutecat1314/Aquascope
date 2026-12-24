@@ -130,6 +130,16 @@ test('plan accepts the adapter name the kernel reports for the injected proxy', 
   assert.deepEqual(plan.hosts, ['a.example']);
 });
 
+test('plan recognises the global capture-all rule as ours', () => {
+  const plan = restore.mitmRestorePlan(
+    [{ type: 'And', payload: '((Network,tcp) && (!(InName,mitm-out)))', proxy: 'MITM' }],
+    [OTHER_PROXY, { name: 'MITM', type: 'Http' }], true);
+  assert.equal(plan.hadRoutes, true);
+  assert.equal(plan.restore, true);
+  assert.deepEqual(plan.hosts, [], 'a composite payload is not a host name');
+  assert.match(plan.reason, /1 条 MITM 规则/);
+});
+
 test('restore writes the running routes back, reloads the candidate and promotes it', async () => {
   const files = { [MAIN_PATH]: BASE_CONFIG };
   const log = [];
@@ -150,13 +160,14 @@ test('restore writes the running routes back, reloads the candidate and promotes
   const main = files[MAIN_PATH];
   assert.match(main, /name: MITM/);
   assert.match(main, /port: 8899/);
-  assert.match(main, /DOMAIN-SUFFIX,mitm-example\.com,MITM/);
-  assert.match(main, /DOMAIN-WILDCARD,api\.\*\.mitm\.test,MITM/);
+  assert.match(main, /AND,\(\(NOT,\(\(IN-NAME,mitm-out\)\)\),\(NETWORK,TCP\)\),MITM/);
+  assert.match(main, /AND,\(\(NETWORK,UDP\),\(DST-PORT,443\)\),REJECT/);
+  assert.doesNotMatch(main, /DOMAIN-SUFFIX,mitm-example\.com/);
   assert.match(main, /DOMAIN-SUFFIX,user\.example,DIRECT/);
   assert.equal(files[PREVIOUS], BASE_CONFIG);
   assert.equal(Object.hasOwn(files, CANDIDATE), false);
   const lines = main.split('\n').filter((line) => /MITM\s*$/.test(line.trim()));
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 1, 'one global capture rule targets MITM');
   assert.ok(main.indexOf('MITM,') < main.indexOf('MATCH,DIRECT'), 'MITM rules stay before MATCH');
   assert.match(restore.describeMitmRestore(result), /MITM 捕获已恢复/);
 });

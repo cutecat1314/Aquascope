@@ -164,3 +164,29 @@ test('a document without a kind reads as text so the page still shows the body',
   assert.equal(preview.kind, 'text');
   assert.equal(preview.text, 'raw');
 });
+
+test('bodyKindBadge and nextPreviewBudget cover new parsed formats and progressive expansion', () => {
+  assert.equal(api.bodyKindBadge(api.BODY_KIND_JSON), 'JSON');
+  assert.equal(api.bodyKindBadge(api.BODY_KIND_MULTIPART), 'MULTIPART');
+  assert.equal(api.bodyKindBadge(api.BODY_KIND_PROTOBUF), 'PROTOBUF');
+  assert.equal(api.bodyKindBadge(api.BODY_KIND_XML), 'XML');
+  assert.equal(api.bodyKindBadge(api.BODY_KIND_BINARY), 'HEX');
+  assert.equal(api.bodyKindBadge(api.BODY_KIND_EMPTY), '');
+
+  const first = api.nextPreviewBudget(api.MITM_BODY_PREVIEW_LIMIT);
+  assert.equal(first, api.MITM_BODY_PREVIEW_EXPANDED_LIMIT);
+  assert.equal(api.nextPreviewBudget(first), api.MITM_EXPORT_BODY_LIMIT);
+
+  const sent = stubPreview({
+    ok: true,
+    kind: 'protobuf',
+    text: 'field 1 (varint): 42',
+    fields: 1,
+    decoded: ['[Base64 JSON]\n{"ok": true}']
+  });
+  const preview = api.recordBodyPreview(record(), 'response', first);
+  assert.equal(sent().maxBytes, first);
+  assert.equal(preview.kind, 'protobuf');
+  assert.equal(preview.fields, 1);
+  assert.deepEqual(preview.decoded, ['[Base64 JSON]\n{"ok": true}']);
+});

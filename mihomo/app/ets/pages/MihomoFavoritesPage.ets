@@ -61,6 +61,7 @@ export struct MihomoFavoritesPage {
   @State query: string = '';
   @State error: string = '';
   @State notice: string = '';
+  @State refreshing: boolean = false;
   private active: boolean = false;
   private filesDir: string = '';
   private card: NativeCardModifier = new NativeCardModifier();
@@ -143,17 +144,25 @@ export struct MihomoFavoritesPage {
   }
 
   @Builder
+  swipeRemove(entry: FavoriteEntry) {
+    Button('删除', { type: ButtonType.Capsule }).fontSize(NativeUiTheme.CAPTION).height(34)
+      .fontColor(Color.White).backgroundColor($r('app.color.native_error'))
+      .margin({ left: 8 })
+      .onClick(() => this.remove(entry))
+  }
+
+  @Builder
   entryRow(entry: FavoriteEntry) {
     Column({ space: 5 }) {
       Row({ space: 8 }) {
         Text(entry.row.host).fontSize(14).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.native_text')).layoutWeight(1)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('删除').fontSize(11).height(28)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.native_error'))
+        Button('删除', { type: ButtonType.Capsule }).fontSize(11).height(28)
+          .backgroundColor($r('app.color.native_track')).fontColor($r('app.color.native_error'))
           .accessibilityText('删除收藏')
           .onClick(() => this.remove(entry))
-      }.width('100%')
+      }.width('100%').alignItems(VerticalAlign.Center)
       Text(`${entry.row.network} / ${entry.row.type} · 规则 ${entry.row.rule}`).fontSize(11)
         .fontColor($r('app.color.native_muted')).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -184,8 +193,12 @@ export struct MihomoFavoritesPage {
         Text(this.notice).fontSize(11).fontColor($r('app.color.native_muted'))
           .padding({ left: 16, right: 16 }).width('100%')
       }
-      TextInput({ placeholder: '搜索 域名/IP/规则/进程/类型', text: this.query })
-        .height(34).margin({ left: 16, right: 16, top: 4 })
+      Search({ placeholder: '搜索 域名/IP/规则/进程/类型', value: this.query })
+        .height(NativeUiTheme.SEARCH_HEIGHT)
+        .backgroundColor($r('app.color.native_surface'))
+        .placeholderColor($r('app.color.native_muted'))
+        .textFont({ size: NativeUiTheme.BODY_MEDIUM })
+        .margin({ left: 16, right: 16, top: 4 })
         .onChange((value: string) => { this.query = value; })
       if (this.visibleEntries().length === 0) {
         NativeEmptyState({
@@ -204,12 +217,20 @@ export struct MihomoFavoritesPage {
           }
         })
       } else {
-        List({ space: NativeUiTheme.LIST_SPACE }) {
-          ForEach(this.visibleEntries(), (entry: FavoriteEntry) => {
-            ListItem() { this.entryRow(entry) }
-          }, (entry: FavoriteEntry) => `${entry.id}:${entry.savedAt}`)
-        }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 })
-          .scrollBar(BarState.Off)
+        Refresh({ refreshing: $$this.refreshing }) {
+          List({ space: NativeUiTheme.LIST_SPACE }) {
+            ForEach(this.visibleEntries(), (entry: FavoriteEntry) => {
+              ListItem() { this.entryRow(entry) }
+                .swipeAction({ end: this.swipeRemove(entry) })
+            }, (entry: FavoriteEntry) => `${entry.id}:${entry.savedAt}`)
+          }.width('100%').height('100%').padding({ left: 16, right: 16, bottom: 16 })
+            .scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
+        }
+        .layoutWeight(1).width('100%')
+        .onRefreshing(() => {
+          this.reload();
+          this.refreshing = false;
+        })
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.native_background'))
   }

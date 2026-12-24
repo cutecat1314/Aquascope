@@ -1,6 +1,11 @@
+/**
+ * Unified VPN session persistence & start/stop entrypoint backed by CoreManager
+ * (main-process libmeta.so + AquascopeVpnAbility abstract-socket TUN fd handover).
+ */
 import { preferences } from '@kit.ArkData';
 import { vpnExtension } from '@kit.NetworkKit';
-import { common, Want } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
+import { CoreManager } from './CoreManager';
 
 const RUN_REQUESTED = 'mihomo.run.requested';
 let generation: number = 0;
@@ -10,10 +15,6 @@ let requestedRunning: boolean = false;
 /** Last persisted run intent issued (or restored) by this process; synchronous UI hint. */
 export function mihomoRequested(): boolean {
   return requestedRunning;
-}
-
-function vpnWant(context: common.UIAbilityContext): Want {
-  return { bundleName: context.abilityInfo.bundleName, abilityName: 'MihomoVpnAbility' };
 }
 
 /** API 26 capability probe: VPN extension control stays optional below the floor. */
@@ -33,9 +34,9 @@ export async function requestMihomo(context: common.UIAbilityContext, running: b
     if (!extensionAvailable()) { throw new Error('vpn_extension_unavailable'); }
     if (token !== generation && running) { return; }
     if (running) {
-      await vpnExtension.startVpnExtensionAbility(vpnWant(context));
+      await CoreManager.getInstance().startVpn(context);
     } else {
-      await vpnExtension.stopVpnExtensionAbility(vpnWant(context));
+      await CoreManager.getInstance().stopVpn(context);
     }
   });
   operation = next.catch(() => {});
@@ -51,7 +52,7 @@ export async function restoreMihomo(context: common.UIAbilityContext): Promise<b
     if (token !== generation || requested !== 'true') { return false; }
     requestedRunning = true;
     if (!extensionAvailable()) { throw new Error('vpn_extension_unavailable'); }
-    await vpnExtension.startVpnExtensionAbility(vpnWant(context));
+    await CoreManager.getInstance().startVpn(context);
     return true;
   });
   operation = next.then(() => {}).catch(() => {});

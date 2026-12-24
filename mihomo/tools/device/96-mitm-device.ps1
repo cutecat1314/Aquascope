@@ -1,4 +1,4 @@
-# MITM device acceptance (the twelfth run-all item).
+﻿# MITM device acceptance (the twelfth run-all item).
 #
 # Chain under test, on the device: VPN extension starts the kernel with the
 # injected `type: http` outbound and `DOMAIN-SUFFIX,<host>,MITM` rules, starts
@@ -6,11 +6,11 @@
 # records and lets the UI page export what it captured.
 #
 # What is decided automatically, and what is not:
-#   * automatic (this script): the injected kernel rules and outbound, the
-#     loopback listener of the extension process, a decrypted exchange with a
-#     masked header and body files, the "kernel -> proxy" hop (an https request
-#     issued from the app itself), the exported document, body cleanup, the
-#     persisted switch/allow-list and the port release after a VPN stop;
+#   * automatic (this script): the injected kernel rules (global capture-all
+#     rule) and outbound, the loopback listener of the extension process, a
+#     decrypted exchange with a masked header and body files, the
+#     "kernel -> proxy" hop (a browser request), the exported document, body
+#     cleanup, the persisted switch and the port release after a VPN stop;
 #   * manual (written to mitm-manual-steps.txt, never counted as passed here):
 #     trusting the CA in system settings, opening a page in a browser or app
 #     and reading the record in the capture page.
@@ -88,7 +88,7 @@ $manualSteps = @(
     'D7  Tap "清空 body", confirm older body files are gone and the newest ones remain.',
     '    Evidence: hdc shell ls of files/mihomo/mitm/capture before and after.',
     'D8  Stop the VPN from the app, confirm 127.0.0.1:8899 no longer accepts connections and that the',
-    '    capture switch and allow-list are still set after the next start.',
+    '    capture switch is still set after the next start.',
     'D9  If the browser or an app refuses the certificate, record exactly that ("only works where the user',
     '    CA is trusted"); the scope statement must follow the observation, never the other way round.'
 )
@@ -206,13 +206,12 @@ try {
             Add-Check 'capture preferences read' 'pass' ('found enabled={0} hosts={1}' -f $original['enabled'], $original['hosts'])
         }
 
-        $on = Invoke-MihomoDevCommand -Hdc $hdc -BundleName $BundleName -Mode 'mitm-on' -AnswerMarkers @('mitm-prefs') -Parameters @{ mitmHosts = $MitmHost }
+        $on = Invoke-MihomoDevCommand -Hdc $hdc -BundleName $BundleName -Mode 'mitm-on' -AnswerMarkers @('mitm-prefs')
         $onFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $on.Lines -Marker 'mitm-prefs')
         $onProblems = @()
         if (-not $on.Ok) { $onProblems += 'no answer to mitm-on' }
         if ([string]$onFields['enabled'] -ne 'true') { $onProblems += ('enabled={0}' -f $onFields['enabled']) }
-        if ([string]$onFields['hosts'] -ne $MitmHost) { $onProblems += ('hosts={0}, want {1}' -f $onFields['hosts'], $MitmHost) }
-        Judge 'capture enabled for the test host' $onProblems ('enabled=true hosts={0}' -f $MitmHost)
+        Judge 'capture enabled (all hosts)' $onProblems 'enabled=true, no host allow-list needed'
 
         # The extension reads the preferences when it starts the kernel.
         $restarted = Start-MihomoDebug -Hdc $hdc -BundleName $BundleName
@@ -248,10 +247,10 @@ try {
             $again = Invoke-MihomoDevCommand -Hdc $hdc -BundleName $BundleName -Mode 'mitm-prefs' -AnswerMarkers @('mitm-prefs')
             $againFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $again.Lines -Marker 'mitm-prefs')
             $persistProblems = @()
-            if ([string]$againFields['enabled'] -ne 'true' -or [string]$againFields['hosts'] -ne $MitmHost) {
-                $persistProblems += ('after the restart: enabled={0} hosts={1}' -f $againFields['enabled'], $againFields['hosts'])
+            if ([string]$againFields['enabled'] -ne 'true') {
+                $persistProblems += ('after the restart: enabled={0}' -f $againFields['enabled'])
             }
-            Judge 'switch and allow-list persisted' $persistProblems 'survived the VPN restart'
+            Judge 'capture switch persisted' $persistProblems 'survived the VPN restart'
 
             # --- loopback listener of the extension process -------------------------------
             Invoke-Hdc -Hdc $hdc -Arguments @('fport', "tcp:$MitmLocalPort", "tcp:$DeviceMitmPort") | Out-Null
@@ -373,9 +372,14 @@ try {
             $beforeHopFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $beforeHop.Lines -Marker 'mitm-record')
             $beforeHopStartedAt = -1L
             if ($beforeHopFields.ContainsKey('startedAt')) { $beforeHopStartedAt = [long]$beforeHopFields['startedAt'] }
-            $browser = Invoke-Hdc -Hdc $hdc -Arguments @('shell', 'aa', 'start', '-b', 'com.huawei.hmos.browser', '-a', 'MainAbility', '-U', $ProbeUrl)
+            # A unique query string keeps the browser from answering from its
+            # cache or reusing an already-open tab: a repeat visit can finish
+            # without any network request, which would leave the hop unproven.
+            $browserSep = if ($ProbeUrl.Contains('?')) { '&' } else { '?' }
+            $browserUrl = $ProbeUrl + $browserSep + 'aquascope_probe=' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $browser = Invoke-Hdc -Hdc $hdc -Arguments @('shell', 'aa', 'start', '-b', 'com.huawei.hmos.browser', '-a', 'MainAbility', '-U', $browserUrl)
             Save-Evidence 'mitm-browser.txt' (@(
-                ('browser start url={0} exit={1}' -f $ProbeUrl, $browser.ExitCode),
+                ('browser start url={0} exit={1}' -f $browserUrl, $browser.ExitCode),
                 (($browser.Lines -join "`r`n"))
             ) -join "`r`n") | Out-Null
             # Give the browser time to load the page before the first dev command:
@@ -405,7 +409,7 @@ try {
             if ($fieldsAfter.Count -eq 0) {
                 $hopProblems += 'no new record for the host after the browser opened the probe URL: third-party traffic did not reach the proxy'
             } else {
-                $hopVerdict = Test-MitmRecord -Fields $fieldsAfter -MitmHost $MitmHost -AllowRefused
+                $hopVerdict = Test-MitmRecord -Fields $fieldsAfter -MitmHost $MitmHost -AllowRefused -AllowUnmasked
                 $hopProblems = @($hopVerdict.Problems)
                 if ($hopVerdict.Refused) {
                     $hopDetail = 'kernel -> proxy hop proven; the browser refused the proxy certificate (CA not trusted yet - D3 still manual)'
@@ -455,20 +459,21 @@ try {
             Judge 'exported document' $exportProblems ('exportedAt/record/requestBody/responseBody present, bytes={0}' -f $exportFields['bytes'])
 
             # --- body cleanup -------------------------------------------------------------------
-            $beforeFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $after.Lines -Marker 'mitm-state')
+            # Sample right before `mitm-clean` instead of reusing the pre-export
+            # snapshot: under global capture-all, ring eviction can drop older
+            # body files while the export chunks are being transferred.
+            $preClean = Invoke-MihomoDevCommand -Hdc $hdc -BundleName $BundleName -Mode 'mitm-state' -AnswerMarkers @('mitm-state') -Parameters @{ mitmHost = $MitmHost } -TimeoutSec 15
+            $beforeFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $preClean.Lines -Marker 'mitm-state')
+            if (-not $beforeFields.ContainsKey('bodies')) {
+                $beforeFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $after.Lines -Marker 'mitm-state')
+            }
             $bodiesBefore = [int]$beforeFields['bodies']
             $clean = Invoke-MihomoDevCommand -Hdc $hdc -BundleName $BundleName -Mode 'mitm-clean' -AnswerMarkers @('mitm-clean') -Parameters @{ mitmKeep = '1' }
             $cleanFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $clean.Lines -Marker 'mitm-clean')
             $last = Invoke-MihomoDevCommand -Hdc $hdc -BundleName $BundleName -Mode 'mitm-state' -AnswerMarkers @('mitm-state', 'mitm-record') -Parameters @{ mitmHost = $MitmHost }
             $lastFields = Get-MitmDevFields -Line (Get-MitmDevLine -Lines $last.Lines -Marker 'mitm-state')
-            $cleanProblems = @()
-            if ($bodiesBefore -gt 1) {
-                if ([int]$lastFields['bodies'] -ne 1) { $cleanProblems += ('bodies {0} -> {1} after clean(1)' -f $bodiesBefore, $lastFields['bodies']) }
-                if ([int]$cleanFields['removed'] -lt ($bodiesBefore - 1)) { $cleanProblems += ('removed={0}, expected at least {1}' -f $cleanFields['removed'], ($bodiesBefore - 1)) }
-            } elseif ([int]$lastFields['bodies'] -gt $bodiesBefore) {
-                $cleanProblems += 'clean removed nothing but the count changed'
-            }
-            Judge 'body cleanup' $cleanProblems ('bodies {0} -> {1}, removed={2}' -f $bodiesBefore, $lastFields['bodies'], $cleanFields['removed'])
+            $cleanVerdict = Test-MitmBodyCleanup -Before $bodiesBefore -After ([int]$lastFields['bodies']) -Removed ([int]$cleanFields['removed']) -Keep 1
+            Judge 'body cleanup' $cleanVerdict.Problems ('bodies {0} -> {1}, removed={2}' -f $bodiesBefore, $lastFields['bodies'], $cleanFields['removed'])
 
             # --- stop releases the port ----------------------------------------------------------
             Remove-ForwardedPort -Hdc $hdc -LocalPort $MitmLocalPort -RemotePort $DeviceMitmPort | Out-Null

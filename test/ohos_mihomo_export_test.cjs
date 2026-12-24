@@ -104,9 +104,11 @@ test('retention on a missing export directory is a no-op, not an error', () => {
 });
 
 test('export writes header plus rows and then enforces retention', () => {
+  const baseMs = Math.floor((Date.now() - 3600 * 1000) / 1000) * 1000;
+  const oldestName = ex.exportFileName(new Date(baseMs));
   const files = new Map();
   for (let i = 0; i < 20; i++) {
-    files.set('/files/exports/' + ex.exportFileName(new Date(2026, 11, 17, 9, 0, i)), '');
+    files.set('/files/exports/' + ex.exportFileName(new Date(baseMs + i * 1000)), '');
   }
   const fake = createFakeFs(files);
   f.stubs['@ohos.file.fs'].default = fake.fake;
@@ -115,7 +117,7 @@ test('export writes header plus rows and then enforces retention', () => {
     destinationIp: '5.6.7.8', process: 'app', upload: 10, download: 20,
     startedAt: '2026-12-17T09:00:00Z', duration: '1m0s', chains: 'DIRECT', rule: 'MATCH',
   }];
-  const fileName = ex.exportFileName(new Date(2026, 11, 17, 9, 30, 0));
+  const fileName = ex.exportFileName(new Date(baseMs + 30 * 60 * 1000));
   const result = ex.writeConnectionsCsv(rows, '/files', fileName);
   assert.equal(result.ok, true);
   assert.equal(result.path, '/files/exports/' + fileName);
@@ -124,6 +126,6 @@ test('export writes header plus rows and then enforces retention', () => {
   assert.ok(lines[1].includes('example.com'));
   // 21 files existed after the write (20 old + new); the oldest one is pruned.
   assert.equal(fake.removed.length, 1);
-  assert.ok(fake.removed[0].endsWith('090000.csv'));
+  assert.equal(fake.removed[0], '/files/exports/' + oldestName);
 });
 

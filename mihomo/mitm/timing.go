@@ -31,6 +31,7 @@ type stageClock struct {
 	firstByte   time.Time
 	reused      bool
 	hooks       time.Duration
+	originTLS   *tlsSessionSnapshot
 }
 
 func newStageClock(start time.Time) *stageClock {
@@ -47,7 +48,14 @@ func (c *stageClock) trace() *httptrace.ClientTrace {
 			// separately and the time spent reaching it is real.
 			c.connectDone = time.Now()
 		},
-		TLSHandshakeDone:     func(tls.ConnectionState, error) { c.tlsDone = time.Now() },
+		TLSHandshakeDone: func(state tls.ConnectionState, err error) {
+			c.tlsDone = time.Now()
+			if err == nil {
+				// RoundTrip can still fail while reading the response. Preserve the
+				// successful handshake so that failure record remains diagnosable.
+				c.originTLS = tlsSessionFromState(&state)
+			}
+		},
 		WroteRequest:         func(httptrace.WroteRequestInfo) { c.wroteReq = time.Now() },
 		GotFirstResponseByte: func() { c.firstByte = time.Now() },
 		GotConn:              func(info httptrace.GotConnInfo) { c.reused = info.Reused },

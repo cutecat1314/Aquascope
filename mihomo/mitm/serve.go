@@ -159,13 +159,15 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	maxBody := p.cfg.MaxBodyBytes
 	clock := newStageClock(time.Now())
 	rec := sessionRecord{
-		ID:         p.rec.newID(),
-		StartedAt:  clock.start.UnixMilli(),
-		Host:       req.Host,
-		Method:     req.Method,
-		Path:       req.URL.RequestURI(),
-		ReqHeaders: maskHeaderValues(req.Header),
-		clock:      clock,
+		ID:             p.rec.newID(),
+		StartedAt:      clock.start.UnixMilli(),
+		Host:           req.Host,
+		Method:         req.Method,
+		Path:           req.URL.RequestURI(),
+		ReqHeaders:     maskHeaderValues(req.Header),
+		ClientProtocol: req.Proto,
+		ClientTLS:      tlsSessionFromState(req.TLS),
+		clock:          clock,
 	}
 	targetURL := "https://" + req.Host + req.URL.RequestURI()
 	hooks := p.currentHooks()
@@ -221,7 +223,7 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	bodyCapture := &cappedBuffer{limit: int(maxBody)}
 	p.wrapBody(req, bodyCounter, bodyCapture)
 	if hooks.HasRequest() {
-		body, truncated, err := readBodyLimited(req.Body, maxBody)
+		body, replay, truncated, err := readBodyPrefix(req.Body, maxBody)
 		if err != nil {
 			rec.Stage = stageRequest
 			p.fail(w, rec, bodyCapture, "read request body: "+err.Error(), req.Context().Err())
@@ -230,8 +232,9 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 		if truncated {
 			// A body larger than the limit is not handed to scripts in part:
 			// it travels on untouched and the record says why nothing ran.
-			req.Body = &boundReadCloser{Reader: io.MultiReader(bytes.NewReader(body), req.Body), closer: bodyCounter.rc}
-			p.wrapBody(req, bodyCounter, bodyCapture)
+			// The consumed prefix already passed the counter and capture
+			// wrapper once; replaying it raw keeps both exact.
+			req.Body = &boundReadCloser{Reader: replay, closer: bodyCounter.rc}
 			rec.HookErrors = append(rec.HookErrors,
 				fmt.Sprintf("request body exceeds %d bytes: request hooks skipped", maxBody))
 			rec.Truncated = true
@@ -293,18 +296,29 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 	}
 	defer resp.Body.Close()
 	rec.Status = resp.StatusCode
+	rec.OriginProtocol = resp.Proto
+	rec.OriginTLS = tlsSessionFromState(resp.TLS)
 	streaming := isStreamingResponse(resp)
 	hooks.ApplyHeaderRewrites("response", targetURL, resp.Header)
+	respTruncated := false
 	if !streaming && hooks.HasBodyRewrites("response", targetURL) {
-		body, truncated, err := readBodyLimited(resp.Body, maxBody)
+		body, replay, truncated, err := readBodyPrefix(resp.Body, maxBody)
 		if err != nil {
 			rec.Stage = stageResponse
 			p.fail(w, rec, bodyCapture, "read response body: "+err.Error(), req.Context().Err())
 			return
 		}
 		if truncated {
-			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), resp.Body))
+			// Over the capture budget: forward the original stream untouched
+			// and keep only its prefix in the record. The copy below caps the
+			// captured bytes exactly once, so the prefix stays decodable.
+			resp.Body = io.NopCloser(replay)
 			rec.Truncated = true
+			respTruncated = true
+			if hooks.HasResponse() {
+				rec.HookErrors = append(rec.HookErrors,
+					fmt.Sprintf("response body exceeds %d bytes: response hooks skipped", maxBody))
+			}
 		} else {
 			updated, _ := hooks.ApplyBodyRewrites("response", targetURL, body)
 			resp.Body = io.NopCloser(bytes.NewReader(updated))
@@ -312,17 +326,18 @@ func (p *Proxy) serveExchange(w http.ResponseWriter, req *http.Request) {
 			resp.Header.Set("Content-Length", strconv.Itoa(len(updated)))
 		}
 	}
-	if hooks.HasResponse() && !streaming {
-		body, truncated, err := readBodyLimited(resp.Body, maxBody)
+	if hooks.HasResponse() && !streaming && !respTruncated {
+		body, replay, truncated, err := readBodyPrefix(resp.Body, maxBody)
 		if err != nil {
 			rec.Stage = stageResponse
 			p.fail(w, rec, bodyCapture, "read response body: "+err.Error(), req.Context().Err())
 			return
 		}
 		if truncated {
-			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), resp.Body))
+			resp.Body = io.NopCloser(replay)
 			rec.HookErrors = append(rec.HookErrors,
 				fmt.Sprintf("response body exceeds %d bytes: response hooks skipped", maxBody))
+			rec.Truncated = true
 		} else {
 			view := script.Response{StatusCode: resp.StatusCode, Headers: flattenHeaders(resp.Header), Body: string(body)}
 			hookStart := time.Now()
@@ -440,6 +455,8 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, req *http.Request, rec ses
 		p.fail(w, rec, nil, "tls handshake: "+err.Error(), req.Context().Err())
 		return
 	}
+	originState := originConn.ConnectionState()
+	rec.OriginTLS = tlsSessionFromState(&originState)
 	defer originConn.Close()
 
 	outReq := req.Clone(req.Context())
@@ -459,6 +476,7 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, req *http.Request, rec ses
 		return
 	}
 	rec.Status = resp.StatusCode
+	rec.OriginProtocol = resp.Proto
 	rec.RespHeaders = maskHeaderValues(resp.Header)
 
 	clientConn, clientRW, err := hijacker.Hijack()
@@ -504,6 +522,25 @@ func (p *Proxy) serveWebSocket(w http.ResponseWriter, req *http.Request, rec ses
 	p.finish(rec, nil, nil)
 }
 
+// readBodyPrefix reads up to limit bytes from body without closing it and
+// returns a reader that replays every consumed byte followed by the unread
+// remainder. Unlike readBodyLimited it never drops the byte that revealed
+// truncation, so the caller can forward the original stream untouched while
+// the capture keeps only the prefix.
+func readBodyPrefix(body io.ReadCloser, limit int64) (prefix []byte, replay io.Reader, truncated bool, err error) {
+	if body == nil || body == http.NoBody {
+		return nil, body, false, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if int64(len(data)) > limit {
+		return data[:limit], io.MultiReader(bytes.NewReader(data), body), true, nil
+	}
+	return data, bytes.NewReader(data), false, nil
+}
+
 // wrapBody routes a request body through the byte counter and the capture buffer.
 func (p *Proxy) wrapBody(req *http.Request, counter *countingReadCloser, capture *cappedBuffer) {
 	if req.Body == nil || req.Body == http.NoBody {
@@ -526,7 +563,7 @@ func (p *Proxy) finish(rec sessionRecord, reqBody, respBody *cappedBuffer) {
 		}
 	}
 	p.rec.add(rec)
-	if p.cfg.BodyKeep > 0 {
+	if p.cfg.BodyKeep > 0 && (rec.ReqBodyFile != "" || rec.RespBodyFile != "") {
 		p.rec.cleanBodies(p.cfg.BodyKeep)
 	}
 }
@@ -537,6 +574,9 @@ func (p *Proxy) finish(rec sessionRecord, reqBody, respBody *cappedBuffer) {
 func (p *Proxy) stampDuration(rec *sessionRecord) {
 	rec.DurationMs = time.Now().UnixMilli() - rec.StartedAt
 	if rec.clock != nil {
+		if rec.OriginTLS == nil {
+			rec.OriginTLS = rec.clock.originTLS
+		}
 		rec.Timing = rec.clock.snapshot(time.Duration(rec.DurationMs) * time.Millisecond)
 		rec.clock = nil
 	}

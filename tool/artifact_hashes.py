@@ -28,9 +28,9 @@ SDK_METADATA = [
 ]
 REQUIRED_LIBS = [
     'libc++_shared.so',
-    'libmihomo.so',
+    'libmeta.so',
+    'libentry.so',
     'libmihomo_script.so',
-    'libmihomo_napi.so',
     'libmihomo_mitm.so',
     'libmihomo_mitm_napi.so',
 ]

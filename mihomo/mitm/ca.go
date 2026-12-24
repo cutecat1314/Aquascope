@@ -22,11 +22,18 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
 const maxLeafCacheEntries = 512
+
+type inflightLeaf struct {
+	done chan struct{}
+	cert *tls.Certificate
+	err  error
+}
 
 // certificateAuthority is a self-signed CA used to sign per-host leaf certs.
 type certificateAuthority struct {
@@ -34,9 +41,10 @@ type certificateAuthority struct {
 	key     *ecdsa.PrivateKey
 	pemCert []byte
 
-	mu    sync.Mutex
-	cache map[string]*tls.Certificate
-	order []string
+	mu       sync.Mutex
+	cache    map[string]*tls.Certificate
+	order    []string
+	inflight map[string]*inflightLeaf
 }
 
 // loadOrCreateCA reads ca.crt/ca.key from dir, generating them on first use.
@@ -47,10 +55,17 @@ func loadOrCreateCA(dir string) (*certificateAuthority, error) {
 	}
 	certPath := filepath.Join(dir, "ca.crt")
 	keyPath := filepath.Join(dir, "ca.key")
-	if certPEM, keyPEM, err := readPair(certPath, keyPath); err == nil {
-		ca, err := parseCA(certPEM, keyPEM)
-		if err == nil {
+	certPEM, keyPEM, readErr := readPair(certPath, keyPath)
+	if readErr == nil {
+		ca, parseErr := parseCA(certPEM, keyPEM)
+		if parseErr == nil {
 			return ca, nil
+		}
+		// A pair that both exists and contains certificate material is not a
+		// first-run condition. Replacing it silently would strand the CA the
+		// user already installed and make every client refuse the new one.
+		if len(certPEM) > 0 || len(keyPEM) > 0 {
+			return nil, fmt.Errorf("ca pair is invalid (kept unchanged): %w", parseErr)
 		}
 	}
 	ca, certPEM, keyPEM, err := generateCA()
@@ -92,7 +107,32 @@ func parseCA(certPEM, keyPEM []byte) (*certificateAuthority, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ca key: %w", err)
 	}
-	return &certificateAuthority{cert: cert, key: key, pemCert: certPEM, cache: map[string]*tls.Certificate{}}, nil
+	if !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, errors.New("ca cert: not a certificate-signing CA")
+	}
+	publicKey, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || !publicKey.Equal(&key.PublicKey) {
+		return nil, errors.New("ca cert/key pair: public and private keys do not match")
+	}
+	if err := cert.CheckSignatureFrom(cert); err != nil {
+		return nil, fmt.Errorf("ca cert/key pair: %w", err)
+	}
+	now := time.Now()
+	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return nil, fmt.Errorf("ca cert: outside its validity period (%s to %s)", cert.NotBefore, cert.NotAfter)
+	}
+	// CAs written before the SKI/AKI fix remain trusted on the device. Keep
+	// their DER (and therefore their fingerprint) unchanged, but derive the
+	// identifiers used by newly signed leaves instead of rotating the CA.
+	cert.SubjectKeyId = subjectKeyID(&key.PublicKey)
+	cert.AuthorityKeyId = append([]byte(nil), cert.SubjectKeyId...)
+	return &certificateAuthority{
+		cert:     cert,
+		key:      key,
+		pemCert:  certPEM,
+		cache:    map[string]*tls.Certificate{},
+		inflight: map[string]*inflightLeaf{},
+	}, nil
 }
 
 func subjectKeyID(pub *ecdsa.PublicKey) []byte {
@@ -141,7 +181,13 @@ func generateCA() (*certificateAuthority, []byte, []byte, error) {
 		return nil, nil, nil, err
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	return &certificateAuthority{cert: cert, key: key, pemCert: certPEM, cache: map[string]*tls.Certificate{}}, certPEM, keyPEM, nil
+	return &certificateAuthority{
+		cert:     cert,
+		key:      key,
+		pemCert:  certPEM,
+		cache:    map[string]*tls.Certificate{},
+		inflight: map[string]*inflightLeaf{},
+	}, certPEM, keyPEM, nil
 }
 
 func randomSerial() (*big.Int, error) {
@@ -149,18 +195,62 @@ func randomSerial() (*big.Int, error) {
 	return rand.Int(rand.Reader, limit)
 }
 
+func normalizeLeafHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
 // leafFor returns a cached TLS certificate for host, signed by the CA.
 // The returned chain includes the CA certificate so strict clients can verify
 // it, and the cache is bounded to maxLeafCacheEntries with expiry checks.
+// Signing runs outside ca.mu with per-host in-flight deduplication so cache
+// hits and parallel handshakes for distinct hosts never block on ECDSA keygen.
 func (ca *certificateAuthority) leafFor(host string) (*tls.Certificate, error) {
+	keyHost := normalizeLeafHost(host)
 	ca.mu.Lock()
-	defer ca.mu.Unlock()
-	if cert, ok := ca.cache[host]; ok {
+	if cert, ok := ca.cache[keyHost]; ok {
 		if cert.Leaf != nil && time.Now().Add(time.Hour).Before(cert.Leaf.NotAfter) {
+			ca.mu.Unlock()
 			return cert, nil
 		}
-		delete(ca.cache, host)
+		delete(ca.cache, keyHost)
 	}
+	if ca.inflight == nil {
+		ca.inflight = map[string]*inflightLeaf{}
+	}
+	if call, ok := ca.inflight[keyHost]; ok {
+		ca.mu.Unlock()
+		<-call.done
+		return call.cert, call.err
+	}
+	call := &inflightLeaf{done: make(chan struct{})}
+	ca.inflight[keyHost] = call
+	ca.mu.Unlock()
+
+	cert, err := ca.signLeaf(keyHost)
+
+	ca.mu.Lock()
+	delete(ca.inflight, keyHost)
+	if err == nil {
+		if len(ca.cache) >= maxLeafCacheEntries {
+			for len(ca.order) > 0 && len(ca.cache) >= maxLeafCacheEntries {
+				oldest := ca.order[0]
+				ca.order = ca.order[1:]
+				delete(ca.cache, oldest)
+			}
+		}
+		if _, exists := ca.cache[keyHost]; !exists {
+			ca.order = append(ca.order, keyHost)
+		}
+		ca.cache[keyHost] = cert
+	}
+	call.cert = cert
+	call.err = err
+	close(call.done)
+	ca.mu.Unlock()
+	return cert, err
+}
+
+func (ca *certificateAuthority) signLeaf(host string) (*tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -190,21 +280,11 @@ func (ca *certificateAuthority) leafFor(host string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	leaf, _ := x509.ParseCertificate(der)
-	cert := &tls.Certificate{
+	return &tls.Certificate{
 		Certificate: [][]byte{der, ca.cert.Raw},
 		PrivateKey:  key,
 		Leaf:        leaf,
-	}
-	if len(ca.cache) >= maxLeafCacheEntries {
-		for len(ca.order) > 0 && len(ca.cache) >= maxLeafCacheEntries {
-			oldest := ca.order[0]
-			ca.order = ca.order[1:]
-			delete(ca.cache, oldest)
-		}
-	}
-	ca.cache[host] = cert
-	ca.order = append(ca.order, host)
-	return cert, nil
+	}, nil
 }
 
 // certPool returns a pool containing only this CA (used by tests/clients that

@@ -4,6 +4,7 @@ import { fileUri } from '@kit.CoreFileKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { systemShare } from '@kit.ShareKit';
 import { scanBarcode, scanCore, detectBarcode } from '@kit.ScanKit';
+import { validateImportUrl } from '../mihomo/data/ImportGuard';
 
 export interface ShareOutcome {
   status: string;
@@ -19,6 +20,9 @@ export class OhosServices {
   }
 
   canLaunchUrl(url: string): boolean {
+    if (!validateImportUrl(url, false).ok) {
+      return false;
+    }
     try {
       return bundleManager.canOpenLink(url);
     } catch (error) {
@@ -27,11 +31,15 @@ export class OhosServices {
   }
 
   async launchUrl(url: string): Promise<boolean> {
+    const checked = validateImportUrl(url, false);
+    if (!checked.ok) {
+      return false;
+    }
     try {
       await this.context.startAbility({
         action: 'ohos.want.action.viewData',
         entities: ['entity.system.browsable'],
-        uri: url
+        uri: checked.normalized
       });
       return true;
     } catch (error) {

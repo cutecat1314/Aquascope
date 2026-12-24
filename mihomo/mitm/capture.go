@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,13 +34,78 @@ type sessionRecord struct {
 	RespHeaders  map[string][]string `json:"respHeaders"`
 	ReqBodyFile  string              `json:"reqBodyFile,omitempty"`
 	RespBodyFile string              `json:"respBodyFile,omitempty"`
-	HookErrors   []string            `json:"hookErrors,omitempty"`
-	Timing       *sessionTiming      `json:"timing,omitempty"`
-	Stage        string              `json:"stage,omitempty"`
-	Error        string              `json:"error,omitempty"`
+	// Protocol and TLS metadata make a captured exchange self-describing: the
+	// client and origin legs are separate connections and may negotiate
+	// different HTTP versions, ALPN values and cipher suites.
+	ClientProtocol string               `json:"clientProtocol,omitempty"`
+	OriginProtocol string               `json:"originProtocol,omitempty"`
+	ClientTLS      *tlsSessionSnapshot  `json:"clientTls,omitempty"`
+	OriginTLS      *tlsSessionSnapshot  `json:"originTls,omitempty"`
+	ClientHello    *clientHelloSnapshot `json:"clientHello,omitempty"`
+	HookErrors        []string             `json:"hookErrors,omitempty"`
+	Timing            *sessionTiming       `json:"timing,omitempty"`
+	Stage             string               `json:"stage,omitempty"`
+	Error             string               `json:"error,omitempty"`
+	PassthroughReason string               `json:"passthroughReason,omitempty"`
 	// clock is the live stage breakdown; finish renders it into Timing once
 	// the total is known. Unexported, so it never reaches JSON or disk.
 	clock *stageClock
+}
+
+// tlsSessionSnapshot is the negotiated state of one TLS leg. Certificate
+// metadata is descriptive only: no private key, session key or raw certificate
+// is copied into the capture document.
+type tlsSessionSnapshot struct {
+	Version     string `json:"version"`
+	CipherSuite string `json:"cipherSuite"`
+	ALPN        string `json:"alpn"`
+	ServerName  string `json:"serverName"`
+	PeerSubject string `json:"peerSubject"`
+	PeerIssuer  string `json:"peerIssuer"`
+	PeerSHA256  string `json:"peerSha256"`
+}
+
+// clientHelloSnapshot records what a client offered before the handshake
+// completed. It is especially useful on client-tls failures, where there is no
+// HTTP request and therefore no request header or negotiated state to inspect.
+type clientHelloSnapshot struct {
+	ServerName string   `json:"serverName"`
+	ALPN       []string `json:"alpn"`
+	Versions   []string `json:"versions"`
+}
+
+func tlsSessionFromState(state *tls.ConnectionState) *tlsSessionSnapshot {
+	if state == nil {
+		return nil
+	}
+	out := &tlsSessionSnapshot{
+		Version:     tls.VersionName(state.Version),
+		CipherSuite: tls.CipherSuiteName(state.CipherSuite),
+		ALPN:        state.NegotiatedProtocol,
+		ServerName:  state.ServerName,
+	}
+	if len(state.PeerCertificates) > 0 {
+		cert := state.PeerCertificates[0]
+		out.PeerSubject = cert.Subject.String()
+		out.PeerIssuer = cert.Issuer.String()
+		out.PeerSHA256 = fmt.Sprintf("%X", sha256.Sum256(cert.Raw))
+	}
+	return out
+}
+
+func captureClientHello(hello *tls.ClientHelloInfo) *clientHelloSnapshot {
+	if hello == nil {
+		return nil
+	}
+	out := &clientHelloSnapshot{
+		ServerName: hello.ServerName,
+		ALPN:       append([]string{}, hello.SupportedProtos...),
+		Versions:   make([]string, 0, len(hello.SupportedVersions)),
+	}
+	for _, version := range hello.SupportedVersions {
+		out.Versions = append(out.Versions, tls.VersionName(version))
+	}
+	return out
 }
 
 // sessionTiming is the stage breakdown of one exchange, in whole milliseconds.
@@ -190,11 +257,16 @@ func (r *recorder) pruneRecordFiles() {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
-			continue
+		millis := idMillis(e.Name())
+		var mtime time.Time
+		if millis == 0 {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			mtime = info.ModTime()
 		}
-		docs = append(docs, doc{name: e.Name(), millis: idMillis(e.Name()), mtime: info.ModTime()})
+		docs = append(docs, doc{name: e.Name(), millis: millis, mtime: mtime})
 	}
 	if len(docs) <= r.max {
 		return
@@ -203,7 +275,10 @@ func (r *recorder) pruneRecordFiles() {
 		if docs[i].millis != docs[j].millis {
 			return docs[i].millis < docs[j].millis
 		}
-		return docs[i].mtime.Before(docs[j].mtime)
+		if !docs[i].mtime.Equal(docs[j].mtime) {
+			return docs[i].mtime.Before(docs[j].mtime)
+		}
+		return docs[i].name < docs[j].name
 	})
 	for _, d := range docs[:len(docs)-r.max] {
 		if err := os.Remove(filepath.Join(r.dir, d.name)); err != nil {
@@ -218,10 +293,17 @@ func (r *recorder) pruneRecordFiles() {
 	}
 }
 
-// idMillis returns the creation timestamp encoded in a record document name
-// (`<unixMilli>-<seq>.json`), or 0 when the name does not follow that shape.
+// idMillis returns the creation timestamp encoded in a capture file name
+// (`<unixMilli>-<seq>.json`, `.req`, or `.resp`), or 0 when the name does not
+// follow that shape.
 func idMillis(name string) int64 {
-	base := strings.TrimSuffix(name, ".json")
+	base := name
+	for _, suffix := range []string{".json", ".req", ".resp"} {
+		if strings.HasSuffix(base, suffix) {
+			base = strings.TrimSuffix(base, suffix)
+			break
+		}
+	}
 	idx := strings.Index(base, "-")
 	if idx <= 0 {
 		return 0
@@ -300,6 +382,8 @@ func (r *recorder) recentJSON(limit int) string {
 }
 
 // cleanBodies keeps the newest keep body files and removes older ones.
+// Ordering follows the creation timestamp encoded in `<unixMilli>-<seq>.req|resp`
+// (matching ArkTS cleanBodiesWith), falling back to mtime only for foreign names.
 func (r *recorder) cleanBodies(keep int) int {
 	if r.dir == "" || keep < 0 {
 		return 0
@@ -309,28 +393,38 @@ func (r *recorder) cleanBodies(keep int) int {
 		return 0
 	}
 	type fileInfo struct {
-		name  string
-		mtime time.Time
+		name   string
+		millis int64
+		mtime  time.Time
 	}
 	files := make([]fileInfo, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".req") && !strings.HasSuffix(e.Name(), ".resp") {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".req") && !strings.HasSuffix(e.Name(), ".resp")) {
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		files = append(files, fileInfo{name: e.Name(), mtime: info.ModTime()})
-	}
-	// sort by mtime ascending; keep the newest keep entries
-	for i := 0; i < len(files); i++ {
-		for j := i + 1; j < len(files); j++ {
-			if files[j].mtime.Before(files[i].mtime) {
-				files[i], files[j] = files[j], files[i]
+		millis := idMillis(e.Name())
+		var mtime time.Time
+		if millis == 0 {
+			info, err := e.Info()
+			if err != nil {
+				continue
 			}
+			mtime = info.ModTime()
 		}
+		files = append(files, fileInfo{name: e.Name(), millis: millis, mtime: mtime})
 	}
+	if len(files) <= keep {
+		return 0
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].millis != files[j].millis {
+			return files[i].millis < files[j].millis
+		}
+		if !files[i].mtime.Equal(files[j].mtime) {
+			return files[i].mtime.Before(files[j].mtime)
+		}
+		return files[i].name < files[j].name
+	})
 	removed := 0
 	for i := 0; i < len(files)-keep; i++ {
 		if err := os.Remove(filepath.Join(r.dir, files[i].name)); err == nil {

@@ -15,6 +15,8 @@ function makeAppearanceFixture() {
   let failPrefs = false;
   let lastColorMode = null;
   let failColorMode = false;
+  let lastLanguage = null;
+  let failLanguage = false;
 
   const f = fixture();
   f.stubs['@kit.ArkData'] = {
@@ -54,6 +56,10 @@ function makeAppearanceFixture() {
         setColorMode(mode) {
           if (failColorMode) throw new Error('unsupported');
           lastColorMode = mode;
+        },
+        setLanguage(lang) {
+          if (failLanguage) throw new Error('unsupported');
+          lastLanguage = lang;
         }
       };
     }
@@ -66,8 +72,10 @@ function makeAppearanceFixture() {
     appStorage: f.storage,
     getFlushed: () => flushed,
     getLastColorMode: () => lastColorMode,
+    getLastLanguage: () => lastLanguage,
     setFailPrefs: (v) => { failPrefs = v; },
-    setFailColorMode: (v) => { failColorMode = v; }
+    setFailColorMode: (v) => { failColorMode = v; },
+    setFailLanguage: (v) => { failLanguage = v; }
   };
 }
 
@@ -129,4 +137,36 @@ test('reduceMotion persists, reads synchronously for launch and publishes to App
   assert.equal(env.mod.loadReduceMotionSync(env.context), false);
   assert.equal(await env.mod.restoreReduceMotion(env.context), false);
   assert.equal(env.appStorage.get(env.mod.MOTION_STORAGE_KEY), false);
+});
+
+test('app language supports only zh-Hans and en-US with persistence and fallback', async () => {
+  const env = makeAppearanceFixture();
+  assert.deepEqual(env.mod.APP_LANGUAGES, ['zh-Hans', 'en-US']);
+  assert.equal(env.mod.parseAppLanguage('zh-Hans'), 'zh-Hans');
+  assert.equal(env.mod.parseAppLanguage('en-US'), 'en-US');
+  assert.equal(env.mod.parseAppLanguage('en'), 'en-US');
+  assert.equal(env.mod.parseAppLanguage('en_GB'), 'en-US');
+  assert.equal(env.mod.parseAppLanguage('ja-JP'), 'zh-Hans');
+  assert.equal(env.mod.languageLabel('zh-Hans'), '简体中文');
+  assert.equal(env.mod.languageLabel('en-US'), 'English');
+  assert.equal(env.mod.localize('zh-Hans', '设置', 'Settings'), '设置');
+  assert.equal(env.mod.localize('en-US', '设置', 'Settings'), 'Settings');
+
+  assert.equal(env.mod.loadAppLanguageSync(env.context), 'zh-Hans');
+  assert.equal(await env.mod.loadAppLanguage(env.context), 'zh-Hans');
+
+  await env.mod.saveAppLanguage(env.context, 'en-US');
+  assert.equal(env.mod.loadAppLanguageSync(env.context), 'en-US');
+  assert.equal(await env.mod.restoreAppLanguage(env.context), 'en-US');
+  assert.equal(env.getLastLanguage(), 'en-US');
+  assert.equal(env.appStorage.get(env.mod.LANGUAGE_STORAGE_KEY), 'en-US');
+
+  // Failing setLanguage or preferences never throws.
+  env.setFailLanguage(true);
+  assert.doesNotThrow(() => env.mod.applyAppLanguage(env.context, 'zh-Hans'));
+  assert.equal(env.appStorage.get(env.mod.LANGUAGE_STORAGE_KEY), 'zh-Hans');
+
+  env.setFailPrefs(true);
+  assert.equal(env.mod.loadAppLanguageSync(env.context), 'zh-Hans');
+  assert.equal(await env.mod.loadAppLanguage(env.context), 'zh-Hans');
 });

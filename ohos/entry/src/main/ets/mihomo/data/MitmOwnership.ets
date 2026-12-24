@@ -109,7 +109,7 @@ export function listenerOwner(kernelRunning: boolean, pageProxyRunning: boolean,
  */
 export function ownershipNotice(owner: string): string {
   if (owner === MITM_OWNER_EXTENSION) {
-    return 'VPN 运行中：解密监听由 VPN 扩展进程托管，本页不能启停它；要停止解密请先停止 VPN 再关闭抓包。名单可在此热更新。';
+    return 'VPN 运行中：解密监听由 VPN 扩展进程托管，本页不能启停它；要停止解密请先停止 VPN 再关闭抓包。';
   }
   if (owner === MITM_OWNER_CONFLICT) {
     return '页面代理与 VPN 扩展争用同一端口，正在释放页面代理。';

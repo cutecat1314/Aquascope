@@ -2747,6 +2747,10 @@
     {
       "name": "native_legacy_settings_note",
       "value": "Legacy capture settings are retired. Use the mihomo console for network, appearance and certificates."
+    },
+    {
+      "name": "pasteboard_permission_reason",
+      "value": "Used to import proxy subscription links or per-app package names from clipboard"
     }
   ]
 }

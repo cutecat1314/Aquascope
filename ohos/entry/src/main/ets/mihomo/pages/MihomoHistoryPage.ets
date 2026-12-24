@@ -70,6 +70,7 @@ export struct MihomoHistoryPage {
   @State error: string = '';
   @State notice: string = '';
   @State busy: boolean = false;
+  @State refreshing: boolean = false;
   private active: boolean = false;
   private filesDir: string = '';
   private card: NativeCardModifier = new NativeCardModifier();
@@ -176,6 +177,15 @@ export struct MihomoHistoryPage {
   }
 
   @Builder
+  swipePin(entry: HistoryEntry) {
+    Button(this.isFavorite(entry.row.id) ? '取消收藏' : '收藏', { type: ButtonType.Capsule })
+      .fontSize(NativeUiTheme.CAPTION).height(34)
+      .fontColor(Color.White).backgroundColor(this.accent)
+      .margin({ left: 8 })
+      .onClick(() => this.toggleSaved(entry.row))
+  }
+
+  @Builder
   entryRow(entry: HistoryEntry) {
     Column({ space: 5 }) {
       Row({ space: 8 }) {
@@ -193,11 +203,13 @@ export struct MihomoHistoryPage {
           .fontSize(11).fontColor($r('app.color.native_muted')).layoutWeight(1)
         Text(entry.endedAt.length === 0 ? `最后 ${clock(entry.lastSeenAt)}` : `结束 ${clock(entry.endedAt)}`)
           .fontSize(11).fontColor($r('app.color.native_muted'))
-        Button(this.isFavorite(entry.row.id) ? '★' : '☆').fontSize(16).width(32).height(32)
-          .backgroundColor(Color.Transparent).fontColor(this.accent)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.star')).fontSize(16)
+            .fontColor([this.isFavorite(entry.row.id) ? this.accent : $r('app.color.native_muted')])
+        }.width(32).height(32).backgroundColor(Color.Transparent)
           .accessibilityText(this.isFavorite(entry.row.id) ? '取消收藏' : '收藏')
           .onClick(() => this.toggleSaved(entry.row))
-      }.width('100%')
+      }.width('100%').alignItems(VerticalAlign.Center)
     }.alignItems(HorizontalAlign.Start).attributeModifier(this.card)
       .accessibilityText(`${entry.row.host} ${entry.row.type} ${entry.endedAt.length === 0 ? '进行中' : '已结束'}`)
       .onClick(() => this.openDetail(entry.row))
@@ -223,11 +235,16 @@ export struct MihomoHistoryPage {
       Row({ space: 8 }) {
         Text(`${this.entries.length} 条快照`).fontSize(12)
           .fontColor($r('app.color.native_muted')).layoutWeight(1)
-        Button('清空').fontSize(12).height(30).enabled(this.entries.length > 0)
+        Button('清空', { type: ButtonType.Capsule }).fontSize(12).height(30).enabled(this.entries.length > 0)
+          .fontColor($r('app.color.native_error')).backgroundColor($r('app.color.native_track'))
           .onClick(() => this.clearAll())
-      }.padding({ left: 16, right: 16 }).width('100%')
-      TextInput({ placeholder: '搜索 域名/IP/规则/进程/类型', text: this.query })
-        .height(34).margin({ left: 16, right: 16 })
+      }.padding({ left: 16, right: 16 }).width('100%').alignItems(VerticalAlign.Center)
+      Search({ placeholder: '搜索 域名/IP/规则/进程/类型', value: this.query })
+        .height(NativeUiTheme.SEARCH_HEIGHT)
+        .backgroundColor($r('app.color.native_surface'))
+        .placeholderColor($r('app.color.native_muted'))
+        .textFont({ size: NativeUiTheme.BODY_MEDIUM })
+        .margin({ left: 16, right: 16 })
         .onChange((value: string) => { this.query = value; })
       if (this.visibleEntries().length === 0) {
         NativeEmptyState({
@@ -240,12 +257,21 @@ export struct MihomoHistoryPage {
           onAction: () => this.reload()
         })
       } else {
-        List({ space: NativeUiTheme.LIST_SPACE }) {
-          ForEach(this.visibleEntries(), (entry: HistoryEntry) => {
-            ListItem() { this.entryRow(entry) }
-          }, (entry: HistoryEntry) => `${entry.id}:${entry.lastSeenAt}:${entry.endedAt}`)
-        }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 })
-          .scrollBar(BarState.Off)
+        Refresh({ refreshing: $$this.refreshing }) {
+          List({ space: NativeUiTheme.LIST_SPACE }) {
+            ForEach(this.visibleEntries(), (entry: HistoryEntry) => {
+              ListItem() { this.entryRow(entry) }
+                .swipeAction({ end: this.swipePin(entry) })
+            }, (entry: HistoryEntry) => `${entry.id}:${entry.lastSeenAt}:${entry.endedAt}:${this.isFavorite(entry.row.id)}`)
+          }.width('100%').height('100%').padding({ left: 16, right: 16, bottom: 16 })
+            .scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
+        }
+        .layoutWeight(1).width('100%')
+        .onRefreshing(() => {
+          this.reload();
+          this.reloadFavorites();
+          this.refreshing = false;
+        })
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.native_background'))
   }

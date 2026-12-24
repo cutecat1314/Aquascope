@@ -140,3 +140,4 @@ $ciStarted.Stop()
 $slowest = $stageTimings | Sort-Object seconds -Descending | Select-Object -First 5
 Write-Output ("CI_TOTAL {0:N2}s" -f $ciStarted.Elapsed.TotalSeconds)
 $slowest | Format-Table -AutoSize | Out-String -Width 200 | Write-Output
+exit 0

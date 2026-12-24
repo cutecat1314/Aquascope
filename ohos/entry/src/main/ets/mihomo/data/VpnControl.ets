@@ -2,7 +2,7 @@
  * VPN 开关的唯一实现：仪表页与请求页都调用这里，避免两页各写一份启动/停止流程。
  *
  * 启动前必须先释放页面进程里残留的 MITM 监听（K22：扩展会绑定同一端口），
- * 启动后轮询控制端口 /version 直到内核以同一 secret 应答。
+ * 启动后检查控制端口及 TUN 状态，失败时回收未完成的会话。
  */
 import { common } from '@kit.AbilityKit';
 import { MihomoApi } from './MihomoApi';
@@ -17,14 +17,21 @@ export interface VpnToggleOutcome {
   detail: string;
 }
 
-/** 内核应答 /version 的最长等待：60 × 500 ms = 30 s。 */
+/** 最多探测 60 轮，每轮间隔 500 ms，另加控制端口请求耗时。 */
 const READY_POLL_ROUNDS: number = 60;
 const READY_POLL_INTERVAL_MS: number = 500;
+let toggleGeneration: number = 0;
+
+function cancelledStart(): VpnToggleOutcome {
+  return { ok: false, state: '已取消', detail: '启动请求已被后续 VPN 操作取消' };
+}
 
 export async function startMihomoVpn(
   ctx: common.UIAbilityContext,
   api: MihomoApi
 ): Promise<VpnToggleOutcome> {
+  const generation: number = ++toggleGeneration;
+  let requested: boolean = false;
   try {
     const own = proxyStatus();
     let prefix: string = '';
@@ -35,48 +42,64 @@ export async function startMihomoVpn(
       }
       prefix = '已释放页面 MITM 代理端口，';
     }
+    if (generation !== toggleGeneration) return cancelledStart();
     await requestMihomo(ctx, true);
-    AppStorage.setOrCreate<boolean>('mihomoTunnelActive', true);
+    if (generation !== toggleGeneration) return cancelledStart();
+    requested = true;
+    AppStorage.setOrCreate<boolean>('mihomoTunnelActive', false);
     let ready: boolean = false;
     for (let i = 0; i < READY_POLL_ROUNDS; i++) {
       await new Promise<void>((done: () => void) => {
         setTimeout(done, READY_POLL_INTERVAL_MS);
       });
+      if (generation !== toggleGeneration) return cancelledStart();
       const probe = await api.getVersion();
       if (probe.ok) {
-        ready = true;
-        break;
+        const config = await api.getConfigs();
+        if (config.ok && config.data?.tun?.enable === true) {
+          ready = true;
+          break;
+        }
       }
     }
+    if (generation !== toggleGeneration) return cancelledStart();
     if (ready) {
+      AppStorage.setOrCreate<boolean>('mihomoTunnelActive', true);
       return {
         ok: true,
         state: '运行中',
         detail: `${prefix}mihomo VPN 已启动；连接表随流量实时刷新`
       };
     }
-    return {
-      ok: true,
-      state: '启动中',
-      detail: `${prefix}内核尚未应答控制端口（扩展可能还在初始化），稍后自动刷新`
-    };
+    throw new Error(`${prefix}等待 VPN 就绪超时，控制端口或 TUN 未就绪`);
   } catch (err) {
+    if (generation !== toggleGeneration) return cancelledStart();
+    let detail: string = err instanceof Error ? err.message : String(err);
+    if (requested) {
+      AppStorage.setOrCreate<boolean>('mihomoTunnelActive', false);
+      try {
+        await requestMihomo(ctx, false);
+      } catch (cleanupError) {
+        detail += `；回收 VPN 失败：${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
+      }
+    }
     return {
       ok: false,
       state: '启动失败',
-      detail: err instanceof Error ? err.message : String(err)
+      detail: detail
     };
   }
 }
 
 export async function stopMihomoVpn(ctx: common.UIAbilityContext): Promise<VpnToggleOutcome> {
+  ++toggleGeneration;
   try {
     await requestMihomo(ctx, false);
     AppStorage.setOrCreate<boolean>('mihomoTunnelActive', false);
     return {
       ok: true,
       state: '已停止',
-      detail: '已请求停止 VPN；扩展在 onDestroy 中停止内核'
+      detail: '已停止 TUN 并结束 VPN 扩展'
     };
   } catch (err) {
     return {

@@ -251,11 +251,10 @@ struct MihomoArchive {
 
   @Builder
   chip(label: string, primary: boolean, action: () => void) {
-    Text(label)
+    Button(label, { type: ButtonType.Capsule })
       .fontSize(NativeUiTheme.MICRO)
       .height(30)
       .padding({ left: 12, right: 12 })
-      .borderRadius(15)
       .fontColor(primary ? Color.White : $r('app.color.native_text'))
       .backgroundColor(primary ? $r('app.color.native_primary') : $r('app.color.native_track'))
       .onClick(action)
@@ -264,13 +263,13 @@ struct MihomoArchive {
   @Builder
   header() {
     Row({ space: 10 }) {
-      Button('‹')
-        .fontSize(26)
-        .fontColor($r('app.color.native_text'))
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('app.color.native_text')])
+      }
         .width(40)
         .height(40)
-        .padding(0)
         .backgroundColor(Color.Transparent)
+        .accessibilityText('返回')
         .onClick(() => { this.getUIContext().getRouter().back(); })
       Column({ space: 2 }) {
         Text('数据持久化').fontSize(NativeUiTheme.TITLE_LARGE).fontWeight(FontWeight.Bold)
@@ -301,12 +300,11 @@ struct MihomoArchive {
           .onChange((value: string) => {
             this.input = value;
           })
-        Button('保存变量')
+        Button('保存变量', { type: ButtonType.Capsule })
           .fontSize(NativeUiTheme.BODY_MEDIUM)
           .fontColor(Color.White)
           .height(40)
           .width('100%')
-          .borderRadius(12)
           .backgroundColor($r('app.color.native_primary'))
           .onClick(() => { this.saveVar(); })
         Text('只做正则提取并写入应用私有目录；不校验 Cookie 有效性，也不修改 varValue。')
@@ -455,12 +453,11 @@ struct MihomoArchive {
       .backgroundColor($r('app.color.native_surface'))
       .border({ width: 1, color: $r('app.color.native_border') })
 
-      TextInput({ text: this.queryText, placeholder: '筛选：方法、域名、路径或状态码' })
-        .fontSize(NativeUiTheme.CAPTION)
-        .height(38)
-        .borderRadius(12)
+      Search({ value: this.queryText, placeholder: '筛选：方法、域名、路径或状态码' })
+        .height(NativeUiTheme.SEARCH_HEIGHT)
         .backgroundColor($r('app.color.native_surface'))
-        .border({ width: 1, color: $r('app.color.native_border') })
+        .placeholderColor($r('app.color.native_muted'))
+        .textFont({ size: NativeUiTheme.BODY_MEDIUM })
         .onChange((value: string) => {
           this.queryText = value;
         })

@@ -15,12 +15,14 @@
  * when the tunnel starts.
  */
 import { common } from '@kit.AbilityKit';
+import pasteboard from '@ohos.pasteboard';
 import { NativeSecondaryHeader } from '../../nativeui/NativeSecondaryHeader';
 import { NativeUiStore } from '../../nativeui/NativeUiStore';
 import { NativeUiTheme } from '../../nativeui/NativeUiTheme';
 import {
   VpnAppFilter,
   isBundleName,
+  parseBundleList,
   sanitizeVpnAppFilter,
   vpnAppFilterLimitForMode
 } from '../data/VpnAppFilter';
@@ -111,6 +113,79 @@ export struct MihomoAppFilter {
     this.bundles = next;
   }
 
+  private async importFromPasteboard(): Promise<void> {
+    this.error = '';
+    this.notice = '';
+    try {
+      const data = await pasteboard.getSystemPasteboard().getData();
+      const text = data.getPrimaryText();
+      if (text === undefined || text === null || text.trim().length === 0) {
+        this.error = '剪贴板为空，请先复制一个或多个应用包名（空格/换行/逗号分隔）。';
+        return;
+      }
+      const parsed = parseBundleList(text);
+      if (parsed.length === 0) {
+        this.error = '剪贴板中未识别到有效的应用包名。';
+        return;
+      }
+      const limit = this.effectiveLimit();
+      const next = this.bundles.slice();
+      let added = 0;
+      let skipped = 0;
+      for (let i = 0; i < parsed.length; i++) {
+        const name = parsed[i];
+        if (name === this.selfBundle || next.indexOf(name) >= 0) {
+          skipped++;
+          continue;
+        }
+        if (next.length >= limit) {
+          skipped++;
+          continue;
+        }
+        next.push(name);
+        added++;
+      }
+      this.bundles = next;
+      this.notice = added > 0
+        ? `已从剪贴板导入 ${added} 个包名${skipped > 0 ? `（跳过 ${skipped} 个重复/自身/超限项）` : ''}。请点击右上角保存。`
+        : '剪贴板中的包名均已存在或超出上限。';
+    } catch (_) {
+      this.error = '读取剪贴板失败（请确认已授予剪贴板读取权限）。';
+    }
+  }
+
+  private async copyBundleList(): Promise<void> {
+    this.error = '';
+    if (this.bundles.length === 0) {
+      this.notice = '当前列表为空。';
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.bundles.join('\n'));
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.notice = `已复制 ${this.bundles.length} 个包名到剪贴板。`;
+    } catch (_) {
+      this.error = '写入剪贴板失败。';
+    }
+  }
+
+  private clearBundles(): void {
+    this.getUIContext().getPromptAction().showDialog({
+      title: '清空应用过滤列表',
+      message: `确定移除当前已添加的 ${this.bundles.length} 个应用包名吗？`,
+      buttons: [
+        { text: '取消', color: '#888888' },
+        { text: '清空', color: '#E53935' }
+      ]
+    }).then((resp) => {
+      if (resp.index === 1) {
+        this.bundles = [];
+        this.error = '';
+        this.notice = '已清空列表，请点击保存以应用变更。';
+      }
+    }).catch(() => {});
+  }
+
   private async save(): Promise<void> {
     this.error = '';
     this.notice = '';
@@ -181,8 +256,8 @@ export struct MihomoAppFilter {
         .fontColor($r('app.color.native_text'))
       Row({ space: 8 }) {
         ForEach(MODES, (item: ModeChoice) => {
-          Button(item.label).fontSize(NativeUiTheme.BODY_MEDIUM)
-            .layoutWeight(1).height(38).borderRadius(NativeUiTheme.RADIUS_PILL)
+          Button(item.label, { type: ButtonType.Capsule }).fontSize(NativeUiTheme.BODY_MEDIUM)
+            .layoutWeight(1).height(38)
             .padding({ left: 4, right: 4 })
             .fontColor(this.mode === item.key ? Color.White : $r('app.color.native_text'))
             .backgroundColor(this.mode === item.key ? this.accent : $r('app.color.native_background'))
@@ -191,7 +266,7 @@ export struct MihomoAppFilter {
               this.notice = '';
               this.error = '';
             })
-        }, (item: ModeChoice) => item.key)
+        }, (item: ModeChoice) => `${item.key}-${this.mode}`)
       }.width('100%')
       Text(this.modeDetail(this.mode)).fontSize(NativeUiTheme.CAPTION)
         .fontColor($r('app.color.native_muted')).lineHeight(18)
@@ -211,14 +286,47 @@ export struct MihomoAppFilter {
           .borderRadius(NativeUiTheme.RADIUS_SMALL).padding({ left: 12, right: 12 })
           .onChange((value: string) => this.input = value)
           .onSubmit(() => this.addBundle())
-        Button('添加').height(40).fontSize(NativeUiTheme.BODY_MEDIUM)
-          .borderRadius(NativeUiTheme.RADIUS_SMALL).backgroundColor(this.accent).fontColor(Color.White)
+        Button('添加', { type: ButtonType.Capsule }).height(40).fontSize(NativeUiTheme.BODY_MEDIUM)
+          .backgroundColor(this.accent).fontColor(Color.White)
           .onClick(() => this.addBundle())
       }.width('100%')
-      Text('系统不开放已安装应用列表和跨应用包名校验；包名可在“设置 → 应用和元服务 → 应用详情”中查看。')
+      Row({ space: 8 }) {
+        PasteButton({
+          icon: PasteIconStyle.LINES,
+          text: PasteDescription.PASTE,
+          buttonType: ButtonType.Capsule
+        })
+          .height(34)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+            if (result === PasteButtonOnClickResult.SUCCESS) {
+              void this.importFromPasteboard();
+            } else {
+              this.error = '系统未授予本次粘贴授权，请在输入框中直接粘贴包名。';
+            }
+          })
+        if (this.bundles.length > 0) {
+          Button('复制列表', { type: ButtonType.Capsule }).height(34).fontSize(NativeUiTheme.CAPTION)
+            .backgroundColor($r('app.color.native_background'))
+            .fontColor($r('app.color.native_text'))
+            .onClick(() => { void this.copyBundleList(); })
+          Button('清空', { type: ButtonType.Capsule }).height(34).fontSize(NativeUiTheme.CAPTION)
+            .backgroundColor($r('app.color.native_background'))
+            .fontColor($r('app.color.native_error'))
+            .onClick(() => this.clearBundles())
+        }
+      }.width('100%')
+      Text('系统不开放已安装应用列表和跨应用包名校验；包名可在“设置 → 应用和元服务 → 应用详情”中查看，也支持从剪贴板批量导入。')
         .fontSize(NativeUiTheme.CAPTION).fontColor($r('app.color.native_muted')).lineHeight(18)
     }.alignItems(HorizontalAlign.Start).width('100%').padding(NativeUiTheme.CARD_PADDING)
       .backgroundColor($r('app.color.native_surface')).borderRadius(NativeUiTheme.RADIUS_SMALL)
+  }
+
+  @Builder
+  private swipeRemoveBundle(name: string) {
+    Button('移除', { type: ButtonType.Capsule }).height(32).fontSize(NativeUiTheme.CAPTION)
+      .backgroundColor($r('app.color.native_error')).fontColor(Color.White)
+      .margin({ left: 8 })
+      .onClick(() => this.removeBundle(name))
   }
 
   @Builder
@@ -230,16 +338,21 @@ export struct MihomoAppFilter {
         Text(`${this.bundles.length} / ${this.effectiveLimit()}`).fontSize(NativeUiTheme.CAPTION)
           .fontColor($r('app.color.native_muted'))
       }.width('100%')
-      ForEach(this.bundles, (name: string) => {
-        Row({ space: 8 }) {
-          Text(name).fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text'))
-            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button('移除').height(30).fontSize(NativeUiTheme.CAPTION)
-            .borderRadius(NativeUiTheme.RADIUS_PILL).backgroundColor($r('app.color.native_background'))
-            .fontColor($r('app.color.native_error')).padding({ left: 12, right: 12 })
-            .onClick(() => this.removeBundle(name))
-        }.width('100%').padding({ top: 2, bottom: 2 })
-      }, (name: string) => name)
+      List({ space: 6 }) {
+        ForEach(this.bundles, (name: string) => {
+          ListItem() {
+            Row({ space: 8 }) {
+              Text(name).fontSize(NativeUiTheme.BODY_MEDIUM).fontColor($r('app.color.native_text'))
+                .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Button('移除', { type: ButtonType.Capsule }).height(30).fontSize(NativeUiTheme.CAPTION)
+                .backgroundColor($r('app.color.native_background'))
+                .fontColor($r('app.color.native_error')).padding({ left: 12, right: 12 })
+                .onClick(() => this.removeBundle(name))
+            }.width('100%').padding({ top: 2, bottom: 2 }).alignItems(VerticalAlign.Center)
+          }
+          .swipeAction({ end: this.swipeRemoveBundle(name) })
+        }, (name: string) => name)
+      }.width('100%').constraintSize({ maxHeight: 280 })
     }.alignItems(HorizontalAlign.Start).width('100%').padding(NativeUiTheme.CARD_PADDING)
       .backgroundColor($r('app.color.native_surface')).borderRadius(NativeUiTheme.RADIUS_SMALL)
   }
